@@ -8,12 +8,12 @@ name = "smf"
 version = v"0.2.1"
 
 sources = [
-    GitSource("https://github.com/danlil240/opt_solver.git",
+    GitSource("https://github.com/danlil240/smf-solver.git",
               "8ffa88d29b6ef82cd613ca3c2486e113f98da895"; tag="v$(version)"),
 ]
 
 script = raw"""
-cd $WORKSPACE/srcdir/opt_solver
+cd $WORKSPACE/srcdir/smf-solver
 
 if [[ ${target} == *-freebsd* ]]; then
     # FreeBSD has no MAP_NORESERVE, which on Linux only skips reserving swap

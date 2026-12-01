@@ -21,7 +21,7 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/danlil240/opt_solver"
+Homepage = "https://github.com/danlil240/smf-solver"
 
 [tool.scikit-build]
 cmake.source-dir = "../../solver"
