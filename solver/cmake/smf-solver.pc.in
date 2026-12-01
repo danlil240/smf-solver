@@ -6,6 +6,6 @@ includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
 Name: smf-solver
 Description: Sparse symmetric multifrontal direct linear solver (C ABI)
 Version: @PROJECT_VERSION@
-URL: https://github.com/danlil240/opt_solver
+URL: https://github.com/danlil240/smf-solver
 Libs: -L${libdir} -lsmf_c
 Cflags: -I${includedir}
