@@ -13,6 +13,37 @@ What it adds on top of that design:
 
 The code lives in `solver/`. Benchmark tooling is in `tools/bench/` and `benchmarks/`, the IPOPT integration in `tools/ipopt/`, packaging recipes in `packaging/`, and performance write-ups in `docs/performance/`.
 
+## Installing
+
+Prebuilt binaries are available for Python and Julia (MIT / Apache-2.0, no HSL licence required):
+
+- **Python (`CasADi` / `cyipopt`, Linux x86_64, macOS Apple Silicon, Windows x64):**
+
+  ```bash
+  pip install smf-solver
+  ```
+
+  ```python
+  import casadi as ca
+  import smf_solver
+
+  opts = smf_solver.casadi_options(native=False)
+  solver = ca.nlpsol("solver", "ipopt", nlp, opts)
+  ```
+
+- **Julia (`JuMP` / `Ipopt.jl`, Julia ≥ 1.11, 18 platforms):**
+
+  ```julia
+  import Pkg
+  Pkg.add(["JuMP", "Ipopt", "smf_jll"])
+
+  using JuMP, Ipopt
+  import smf_jll
+  model = Model(Ipopt.Optimizer)
+  set_attribute(model, "linear_solver", "ma97")
+  set_attribute(model, "hsllib", smf_jll.libsmf_ma97_path)
+  ```
+
 ## Building
 
 You need CMake 3.20 or later, a C++20 compiler (MSVC 2022 or clang-cl, GCC 11+ or Clang 14+), BLAS and LAPACK (MKL or OpenBLAS), and GoogleTest for the tests. SuiteSparse AMD and METIS 5 are optional but recommended, since the ordering policy relies on both.
@@ -33,7 +64,7 @@ The options most people touch:
 | `SMF_DETERMINISTIC` | OFF | Reproducible factors at every thread count |
 | `SMF_BUILD_MA97_PLUGIN` | ON | Build `libsmf_ma97` for IPOPT's dynamic loader |
 | `SMF_BUILD_IPOPT_ADAPTER` | OFF | Build the IPOPT `TSymLinearSolver` adapter |
-| `SMF_BUILD_C_API` | ON | Build shared C ABI library (`libsmf_c`, `smf_c.h`) and `pkg-config` (`smf.pc`) |
+| `SMF_BUILD_C_API` | ON | Build shared C ABI library (`libsmf_c`, `smf_c.h`) and `pkg-config` (`smf-solver.pc`) |
 | `SMF_BUILD_BENCHMARKS` | ON | Build the benchmark drivers in `solver/benchmarks/` |
 | `SMF_SANITIZE` | OFF | Build with address and UB sanitizers |
 | `SMF_MARCH` | `native` | GCC/Clang `-march=` value. `native` needs the build machine's CPU at run time; use `x86-64-v3` (AVX2 + FMA) for portable x86-64 binaries, or `none` to let the toolchain control target flags |
@@ -59,8 +90,8 @@ solver.solve(fkeep, ctrl, info, b.data(), n);    // b is overwritten with x
 
 ### Using smf from IPOPT, cyipopt, CasADi, and Julia
 
-- **Native `linear_solver=smf` (recommended):** [`tools/ipopt/smf-linear-solver/`](tools/ipopt/smf-linear-solver/) provides `IpSmfSolverInterface` and a patch for IPOPT 3.14.19 backed by `libsmf_c` (`pkg-config smf`). It supports both compile-time linking (`IPOPT_HAS_SMF`, making `smf` a built-in default solver) and runtime loading via `smflib`, works cleanly alongside full CoinHSL (no `hsllib` conflict), initializes `numneg_` properly (immune to `coin-or/Ipopt#870`), and credits `smf` in IPOPT logs.
-- **Stock IPOPT drop-in (`ma97` shim):** Point IPOPT's `hsllib` option at `libsmf_ma97` (`smf_ma97.dll` on Windows) with `linear_solver ma97`. Note that stock IPOPT 3.14.19's `Ma97SolverInterface` has an uninitialized `numneg_` bug affecting both HSL MA97 and the shim; see [`docs/ipopt-ma97-interface-numneg.md`](docs/ipopt-ma97-interface-numneg.md).
+- **Native `linear_solver=smf` (recommended):** [`tools/ipopt/smf-linear-solver/`](tools/ipopt/smf-linear-solver/) provides `IpSmfSolverInterface` and a patch for IPOPT 3.14.19 / 3.14.20 backed by `libsmf_c` (`pkg-config smf-solver`). It supports both compile-time linking (`IPOPT_HAS_SMF`, making `smf` a built-in default solver) and runtime loading via `smflib`, works cleanly alongside full CoinHSL (no `hsllib` conflict), initializes `numneg_` properly (immune to `coin-or/Ipopt#870`), and credits `smf` in IPOPT logs.
+- **Stock IPOPT drop-in (`ma97` shim):** Point IPOPT's `hsllib` option at `libsmf_ma97` (`smf_ma97.dll` on Windows) with `linear_solver ma97`. Note that stock IPOPT 3.14.19 / 3.14.20's `Ma97SolverInterface` has an uninitialized `numneg_` bug affecting both HSL MA97 and the shim; see [`docs/ipopt-ma97-interface-numneg.md`](docs/ipopt-ma97-interface-numneg.md).
 - **Packaging recipes:** Ready-to-use recipes live under [`packaging/conda-forge/`](packaging/conda-forge/) (`libsmf` + `ipopt-feedstock`), [`packaging/ipopt_jll/`](packaging/ipopt_jll/) (`smf_jll` / `Ipopt_jll` BinaryBuilder), and [`packaging/python/`](packaging/python/) (`smf-solver` for `cyipopt` and `CasADi`).
 
 #### The stock IPOPT drop-in in detail

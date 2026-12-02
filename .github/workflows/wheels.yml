@@ -95,6 +95,83 @@ jobs:
           name: wheel-linux-x86_64
           path: dist/*.whl
 
+  build-linux-arm64:
+    name: Wheel (linux-aarch64, manylinux_2_28)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build & auditwheel-repair manylinux_2_28_aarch64 wheel
+        run: |
+          mkdir -p dist
+          docker run --rm -v "$PWD:/io" -w /io quay.io/pypa/manylinux_2_28_aarch64 bash -euxo pipefail -c '
+            dnf install -y epel-release
+            dnf config-manager --set-enabled powertools
+            dnf install -y openblas-devel suitesparse-devel ninja-build
+            /opt/python/cp312-cp312/bin/python -m pip install --upgrade pip scikit-build-core
+            CMAKE_ARGS="-DSMF_MARCH=none" \
+              /opt/python/cp312-cp312/bin/python -m pip wheel ./packaging/python \
+                --no-build-isolation --no-deps -w /tmp/wheelhouse_raw
+            auditwheel repair /tmp/wheelhouse_raw/*.whl -w dist/
+            auditwheel show dist/*.whl
+          '
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify wheel metadata, clean-env import, and CasADi HS071 solve
+        run: |
+          ls -lh dist/
+          python -m pip install --upgrade pip twine pytest casadi
+          twine check dist/*.whl
+          python - <<'EOF'
+          import glob, zipfile
+          wheels = glob.glob("dist/*.whl")
+          assert len(wheels) == 1, wheels
+          whl = wheels[0]
+          print("Wheel:", whl)
+          assert "-py3-none-manylinux_" in whl and "aarch64" in whl, f"Unexpected wheel tag: {whl}"
+          with zipfile.ZipFile(whl) as zf:
+              bad = []
+              for info in zf.infolist():
+                  print(f"{info.file_size:10d}  {info.filename}")
+                  if info.filename.endswith((".a", ".lib")) or info.filename.startswith(("include/", "share/")):
+                      bad.append(info.filename)
+              assert not bad, f"Unexpected non-runtime files in wheel: {bad}"
+          EOF
+          python -m pip install --force-reinstall --no-deps dist/*.whl
+          pytest -q packaging/python/tests
+          SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
+          import os, tomllib, casadi as ca, smf_solver
+          with open("packaging/python/pyproject.toml", "rb") as fh:
+              expected_ver = tomllib.load(fh)["project"]["version"]
+          assert "_libs" in smf_solver.c_library_path() and os.path.isfile(smf_solver.c_library_path())
+          assert "_libs" in smf_solver.ma97_plugin_path() and os.path.isfile(smf_solver.ma97_plugin_path())
+          assert smf_solver.abi_version() == 1
+          assert smf_solver.version() == expected_ver, f"{smf_solver.version()!r} != {expected_ver!r}"
+          assert smf_solver.blas_backend() != "reference"
+          print("metadata OK:", smf_solver.abi_version(), smf_solver.version(), smf_solver.blas_backend())
+
+          x = ca.SX.sym("x", 4)
+          f = x[0] * x[3] * (x[0] + x[1] + x[2]) + x[2]
+          g = ca.vertcat(x[0] * x[1] * x[2] * x[3], ca.dot(x, x))
+          opts = smf_solver.casadi_options(native=False, extra_ipopt={"print_level": 0, "tol": 1e-9})
+          opts["print_time"] = False
+          solver = ca.nlpsol("hs071", "ipopt", {"x": x, "f": f, "g": g}, opts)
+          sol = solver(x0=[1, 5, 5, 1], lbx=[1]*4, ubx=[5]*4, lbg=[25, 40], ubg=[1e20, 40])
+          obj = float(sol["f"])
+          print("HS071 obj:", obj)
+          assert abs(obj - 17.014017145179) < 1e-6, f"Bad HS071 obj: {obj}"
+          EOF
+          cat smf_stats.log
+          grep -q '\[smf_ma97\]' smf_stats.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-linux-aarch64
+          path: dist/*.whl
+
   build-macos:
     name: Wheel (macos-arm64)
     runs-on: macos-latest
@@ -295,7 +372,7 @@ jobs:
 
   publish:
     name: Publish to PyPI
-    needs: [build-linux, build-macos, build-windows]
+    needs: [build-linux, build-linux-arm64, build-macos, build-windows]
     if: >-
       github.repository == 'danlil240/smf-solver' &&
       (

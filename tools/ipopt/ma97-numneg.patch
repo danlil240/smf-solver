@@ -1,8 +1,8 @@
 diff --git a/src/Algorithm/LinearSolvers/IpMa97SolverInterface.cpp b/src/Algorithm/LinearSolvers/IpMa97SolverInterface.cpp
-index 02f41ffcf..6a61ecf9d 100644
+index 02f41ffcf..b6ef1f2a1 100644
 --- a/src/Algorithm/LinearSolvers/IpMa97SolverInterface.cpp
 +++ b/src/Algorithm/LinearSolvers/IpMa97SolverInterface.cpp
-@@ -776,6 +776,7 @@ ESymSolverStatus Ma97SolverInterface::MultiSolve(
+@@ -773,6 +773,7 @@ ESymSolverStatus Ma97SolverInterface::MultiSolve(
                          "In Ma97SolverInterface::Factorization: Unhandled error. info.flag = %d\n", info.flag);
           return SYMSOLVER_FATAL_ERROR;
        }
@@ -10,16 +10,23 @@ index 02f41ffcf..6a61ecf9d 100644
        if( check_NegEVals && info.num_neg != numberOfNegEVals )
        {
           Jnlst().Printf(J_DETAILED, J_LINEAR_ALGEBRA,
+@@ -790,7 +791,6 @@ ESymSolverStatus Ma97SolverInterface::MultiSolve(
+          IpData().TimingStats().LinearSystemBackSolve().End();
+       }
+ 
+-      numneg_ = info.num_neg;
+       pivtol_changed_ = false;
+    }
+    else
 diff --git a/src/Algorithm/LinearSolvers/IpMa97SolverInterface.hpp b/src/Algorithm/LinearSolvers/IpMa97SolverInterface.hpp
-index 12a79bbe8..70502ae20 100644
+index 12a79bbe8..e8c5439a1 100644
 --- a/src/Algorithm/LinearSolvers/IpMa97SolverInterface.hpp
 +++ b/src/Algorithm/LinearSolvers/IpMa97SolverInterface.hpp
-@@ -125,7 +125,7 @@ private:
- 
-    int ndim_;            ///< Number of dimensions
-    Number* val_;         ///< Storage for variables
--   int numneg_;          ///< Number of negative pivots in last factorization
-+   int numneg_ = 0;          ///< Number of negative pivots in last factorization
-    int numdelay_;        ///< Number of delayed pivots last time we scaled
-    void* akeep_;         ///< Stores pointer to factors (only understood Fortran code!)
-    void* fkeep_;         ///< Stores pointer to factors (only understood Fortran code!)
+@@ -163,6 +163,7 @@ public:
+    Ma97SolverInterface(
+       SmartPtr<LibraryLoader> hslloader_  ///< @since 3.14.0
+    )  : val_(NULL),
++      numneg_(0),
+       numdelay_(0),
+       akeep_(NULL),
+       fkeep_(NULL),

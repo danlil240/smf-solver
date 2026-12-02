@@ -11,7 +11,7 @@ index 57da418..b4c4e83 100644
 +#######
 +
 +if test $precision$intsize = double32 ; then
-+  AC_COIN_CHK_PKG(Smf,[IpoptLib],[smf])
++  AC_COIN_CHK_PKG(Smf,[IpoptLib],[smf-solver])
 +else
 +  AM_CONDITIONAL([COIN_HAS_SMF],[false])
 +fi
