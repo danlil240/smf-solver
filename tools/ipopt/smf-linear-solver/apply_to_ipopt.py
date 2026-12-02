@@ -198,7 +198,7 @@ def main() -> None:
         "#########\n# SPRAL #\n#########",
         "#######\n# SMF #\n#######\n\n"
         "if test $precision$intsize = double32 ; then\n"
-        "  AC_COIN_CHK_PKG(Smf,[IpoptLib],[smf])\n"
+        "  AC_COIN_CHK_PKG(Smf,[IpoptLib],[smf-solver])\n"
         "else\n"
         "  AM_CONDITIONAL([COIN_HAS_SMF],[false])\n"
         "fi\n\n"

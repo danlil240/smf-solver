@@ -326,7 +326,7 @@ jobs:
           if errorlevel 1 exit /b 1
 
   ipopt-native-smf:
-    name: Native IPOPT 3.14.19 (linear_solver=smf)
+    name: Native IPOPT 3.14.20 (linear_solver=smf)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -351,17 +351,23 @@ jobs:
           cmake --build build-smf -j
           cmake --install build-smf
 
-      - name: Patch, build, and test IPOPT 3.14.19 (compile-time & runtime smf)
+      - name: Patch, build, and test IPOPT 3.14.20 (compile-time & runtime smf) + check stable/3.14
         run: |
           export PKG_CONFIG_PATH="$PWD/smf-prefix/lib/pkgconfig"
           mkdir -p /tmp/ipopt-ci && cd /tmp/ipopt-ci
-          curl -fsSL https://github.com/coin-or/Ipopt/archive/refs/tags/releases/3.14.19.tar.gz -o ipopt.tar.gz
+          curl -fsSL https://github.com/coin-or/Ipopt/archive/refs/tags/releases/3.14.20.tar.gz -o ipopt.tar.gz
           tar -xzf ipopt.tar.gz
-          SRC="$PWD/Ipopt-releases-3.14.19"
+          SRC="$PWD/Ipopt-releases-3.14.20"
 
-          # Verify patch applies cleanly
+          # Verify both patches apply cleanly to 3.14.20
           cp -a "$SRC" /tmp/ipopt-patch-check
           (cd /tmp/ipopt-patch-check && patch -p1 --dry-run < "$GITHUB_WORKSPACE/tools/ipopt/smf-linear-solver/ipopt-3.14.19-smf.patch")
+          (cd /tmp/ipopt-patch-check && patch -p1 --dry-run < "$GITHUB_WORKSPACE/tools/ipopt/ma97-numneg.patch")
+
+          # Verify both patches also apply cleanly to upstream stable/3.14 HEAD
+          git clone --depth 1 --branch stable/3.14 https://github.com/coin-or/Ipopt.git /tmp/ipopt-stable
+          git -C /tmp/ipopt-stable apply --check "$GITHUB_WORKSPACE/tools/ipopt/smf-linear-solver/ipopt-3.14.19-smf.patch"
+          git -C /tmp/ipopt-stable apply --check "$GITHUB_WORKSPACE/tools/ipopt/ma97-numneg.patch"
 
           # Apply via apply_to_ipopt.py
           python3 "$GITHUB_WORKSPACE/tools/ipopt/smf-linear-solver/apply_to_ipopt.py" "$SRC"

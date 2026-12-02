@@ -9,7 +9,7 @@ This directory provides a first-class IPOPT `SparseSymLinearSolverInterface` (`I
 3. **Zero format conversion:** `MatrixFormat()` returns `CSR_Format_0_Offset`, which for symmetric matrices is identical to smf's 0-based lower-triangular CSC — no triplet-to-CSR sort or index shifting.
 4. **Native options & honest logs:** Exposes `smf_u`, `smf_umax`, `smf_small`, `smf_nemin`, `smf_ordering`, `smf_scaling`, `smf_num_threads`, `smf_pivoting`, `smf_slack_elimination`, `smf_deterministic`, `smf_print_level`, and `smflib`, and credits `smf` in IPOPT's startup banner (`running with linear solver smf ...`).
 
-## Building IPOPT 3.14.19 with native `smf`
+## Building IPOPT 3.14.19 / 3.14.20 with native `smf`
 
 ### 1. Build and install `libsmf_c`
 
@@ -19,11 +19,11 @@ cmake --build build -j
 cmake --install build
 ```
 
-### 2. Patch IPOPT 3.14.19
+### 2. Patch IPOPT 3.14.19 / 3.14.20
 
 ```bash
-python3 tools/ipopt/smf-linear-solver/apply_to_ipopt.py /path/to/Ipopt-3.14.19
-# or: git -C /path/to/Ipopt-3.14.19 apply /path/to/ipopt-3.14.19-smf.patch
+python3 tools/ipopt/smf-linear-solver/apply_to_ipopt.py /path/to/Ipopt-3.14.20
+# or: git -C /path/to/Ipopt-3.14.20 apply /path/to/ipopt-3.14.19-smf.patch
 ```
 
 ### 3a. Compile-time linked (`smf` becomes a built-in default linear solver)
