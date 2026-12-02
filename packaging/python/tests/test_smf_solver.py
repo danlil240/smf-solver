@@ -74,6 +74,24 @@ class LoadCLibWindowsDllDirectoryTest(unittest.TestCase):
         self.assertEqual(added_dirs, [str(this_dir)])
         self.assertTrue(closed, "add_dll_directory handle should be closed after loading")
 
+    def test_ipopt_options_non_native_preloads_existing_windows_plugin(self) -> None:
+        this_file = str(pathlib.Path(__file__).resolve())
+        fake_cdll = mock.MagicMock()
+
+        with (
+            mock.patch.dict(smf_solver._PRELOADED_LIBS, {}, clear=True),
+            mock.patch.object(smf_solver, "ma97_plugin_path", return_value=this_file),
+            mock.patch.object(smf_solver.sys, "platform", "win32"),
+            mock.patch.object(smf_solver, "_load_dll_with_dir", return_value=fake_cdll) as load_mock,
+        ):
+            opts = smf_solver.ipopt_options(native=False)
+            # Second call should reuse cached preload handle
+            opts2 = smf_solver.casadi_options(native=False)
+
+        self.assertEqual(opts, {"linear_solver": "ma97", "hsllib": this_file})
+        self.assertEqual(opts2, {"ipopt": {"linear_solver": "ma97", "hsllib": this_file}})
+        load_mock.assert_called_once_with(this_file)
+
 
 if __name__ == "__main__":
     unittest.main()

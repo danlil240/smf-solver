@@ -71,8 +71,10 @@ def ma97_plugin_path() -> str:
     return _find_library("smf_ma97", "SMF_MA97_LIB")
 
 
-def _load_c_lib() -> ctypes.CDLL:
-    path = c_library_path()
+_PRELOADED_LIBS: dict[str, ctypes.CDLL] = {}
+
+
+def _load_dll_with_dir(path: str) -> ctypes.CDLL:
     dir_name = os.path.dirname(path)
     if (
         sys.platform == "win32"
@@ -81,9 +83,21 @@ def _load_c_lib() -> ctypes.CDLL:
         and os.path.isdir(dir_name)
     ):
         with os.add_dll_directory(os.path.abspath(dir_name)):
-            lib = ctypes.CDLL(path)
-    else:
-        lib = ctypes.CDLL(path)
+            return ctypes.CDLL(path)
+    return ctypes.CDLL(path)
+
+
+def _preload_windows_plugin(path: str) -> None:
+    """Preload a bundled Windows DLL via ctypes so downstream LoadLibraryA calls
+    (e.g. IPOPT's hsllib loader) find dependencies bundled by delvewheel."""
+    if sys.platform != "win32" or path in _PRELOADED_LIBS or not os.path.isfile(path):
+        return
+    _PRELOADED_LIBS[path] = _load_dll_with_dir(path)
+
+
+def _load_c_lib() -> ctypes.CDLL:
+    path = c_library_path()
+    lib = _load_dll_with_dir(path)
     lib.smf_c_abi_version.restype = ctypes.c_int
     lib.smf_c_abi_version.argtypes = []
     lib.smf_version.restype = ctypes.c_char_p
@@ -138,12 +152,16 @@ def ipopt_options(
             "smf_deterministic": "yes" if deterministic else "no",
         }
         if pass_lib_path:
-            opts["smflib"] = c_library_path()
+            c_path = c_library_path()
+            _preload_windows_plugin(c_path)
+            opts["smflib"] = c_path
         return opts
 
+    ma97_path = ma97_plugin_path()
+    _preload_windows_plugin(ma97_path)
     return {
         "linear_solver": "ma97",
-        "hsllib": ma97_plugin_path(),
+        "hsllib": ma97_path,
     }
 
 

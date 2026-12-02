@@ -1,18 +1,32 @@
-# `smf-solver` Python Package (`cyipopt` & `CasADi`)
+# `smf-solver`
 
-Bundles `libsmf_c` (for native `linear_solver="smf"`) and `libsmf_ma97` (for
-stock `cyipopt` and `CasADi` IPOPT wheels) with zero-boilerplate Python helpers.
+Prebuilt Python wheels for [smf](https://github.com/danlil240/smf-solver), a C++20 sparse symmetric multifrontal direct linear solver (Cholesky / LDLᵀ with exact inertia) designed for interior-point optimizers such as IPOPT, CasADi, and cyipopt.
 
-## Building from source
+Each wheel bundles self-contained `libsmf_c` (versioned C ABI for native `linear_solver="smf"`) and `libsmf_ma97` (drop-in MA97 plugin for stock IPOPT/CasADi/cyipopt wheels), licensed under MIT / Apache-2.0.
+
+## Installation
 
 ```bash
-pip install ./packaging/python
+pip install smf-solver
 ```
 
-For portable Linux/macOS x86_64 wheels, pass `-DSMF_MARCH=x86-64-v3`:
+## Usage with `CasADi`
 
-```bash
-CMAKE_ARGS="-DSMF_MARCH=x86-64-v3" pip wheel ./packaging/python -w dist/
+With stock PyPI `casadi` wheels (uses `libsmf_ma97` via IPOPT's `hsllib` loader — no HSL license required):
+
+```python
+import casadi as ca
+import smf_solver
+
+opts = smf_solver.casadi_options(native=False)
+solver = ca.nlpsol("solver", "ipopt", nlp, opts)
+```
+
+With an IPOPT build that includes native `linear_solver="smf"`:
+
+```python
+opts = smf_solver.casadi_options(native=True, num_threads=0)
+solver = ca.nlpsol("solver", "ipopt", nlp, opts)
 ```
 
 ## Usage with `cyipopt`
@@ -23,21 +37,25 @@ import smf_solver
 
 nlp = cyipopt.Problem(...)
 
-# With IPOPT built with native linear_solver=smf:
-for k, v in smf_solver.ipopt_options(native=True, num_threads=0).items():
+# Stock PyPI cyipopt / IPOPT:
+for k, v in smf_solver.ipopt_options(native=False).items():
     nlp.add_option(k, v)
 
-# With stock PyPI cyipopt / IPOPT (before native smf lands upstream):
-for k, v in smf_solver.ipopt_options(native=False).items():
+# IPOPT built with native linear_solver="smf":
+for k, v in smf_solver.ipopt_options(native=True, num_threads=0).items():
     nlp.add_option(k, v)
 ```
 
-## Usage with `CasADi`
+Set `SMF_NUM_THREADS` (or `OMP_NUM_THREADS`) to control thread count, and `SMF_PLUGIN_STATS=1` to confirm `smf` is serving factorizations.
 
-```python
-import casadi as ca
-import smf_solver
+## Building from source
 
-opts = smf_solver.casadi_options(native=True)   # or native=False for stock CasADi wheels
-solver = ca.nlpsol("solver", "ipopt", nlp, opts)
+```bash
+pip install ./packaging/python
+```
+
+For portable Linux x86_64 wheels, pass `-DSMF_MARCH=x86-64-v3`:
+
+```bash
+CMAKE_ARGS="-DSMF_MARCH=x86-64-v3" pip wheel ./packaging/python -w dist/
 ```
