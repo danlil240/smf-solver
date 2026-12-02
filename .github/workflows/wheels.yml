@@ -10,92 +10,50 @@ on:
       - 'solver/CMakeLists.txt'
       - '.github/workflows/wheels.yml'
   workflow_dispatch:
+    inputs:
+      publish_to_pypi:
+        description: 'Upload built wheels to PyPI via Trusted Publishing'
+        type: boolean
+        default: false
 
 jobs:
-  build-wheel:
-    name: Wheel (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-x86_64
-            os: ubuntu-latest
-            march: x86-64-v3
-          - name: macos-arm64
-            os: macos-latest
-            march: none
-          - name: windows-x64
-            os: windows-latest
-            march: ""
+  build-linux:
+    name: Wheel (linux-x86_64, manylinux_2_28)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
+      - name: Build & auditwheel-repair manylinux_2_28_x86_64 wheel
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            ninja-build libopenblas-dev libsuitesparse-dev
-
-      - name: Install macOS dependencies
-        if: runner.os == 'macOS'
-        run: brew install ninja suite-sparse libomp
-
-      - uses: mamba-org/setup-micromamba@v2
-        if: runner.os == 'Windows'
-        with:
-          environment-name: smfwhl
-          create-args: >-
-            libblas=*=*openblas
-            libopenblas<0.3.34
-            liblapack
-            libcblas
-            blas-devel
-            suitesparse
-            python=3.12
-            pip
-            pytest
-            ninja
+          mkdir -p dist
+          docker run --rm -v "$PWD:/io" -w /io quay.io/pypa/manylinux_2_28_x86_64 bash -euxo pipefail -c '
+            dnf install -y epel-release
+            dnf config-manager --set-enabled powertools
+            dnf install -y openblas-devel suitesparse-devel ninja-build
+            /opt/python/cp312-cp312/bin/python -m pip install --upgrade pip scikit-build-core
+            CMAKE_ARGS="-DSMF_MARCH=x86-64-v3" \
+              /opt/python/cp312-cp312/bin/python -m pip wheel ./packaging/python \
+                --no-build-isolation --no-deps -w /tmp/wheelhouse_raw
+            auditwheel repair /tmp/wheelhouse_raw/*.whl -w dist/
+            auditwheel show dist/*.whl
+          '
 
       - uses: actions/setup-python@v5
-        if: runner.os != 'Windows'
         with:
           python-version: '3.12'
 
-      - name: Build py3-none wheel (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          python -m pip install --upgrade pip scikit-build-core ninja pytest
-          CMAKE_ARGS="-DSMF_MARCH=${{ matrix.march }}" \
-            python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w dist/
-
-      - name: Build py3-none wheel (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          BREW_PREFIX="$(brew --prefix)"
-          python -m pip install --upgrade pip scikit-build-core ninja pytest
-          export CMAKE_ARGS="-DSMF_MARCH=${{ matrix.march }} '-DCMAKE_PREFIX_PATH=${BREW_PREFIX}/opt/suite-sparse;${BREW_PREFIX}' '-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp -I${BREW_PREFIX}/opt/libomp/include' -DOpenMP_CXX_LIB_NAMES=omp -DOpenMP_omp_LIBRARY=${BREW_PREFIX}/opt/libomp/lib/libomp.dylib"
-          python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w dist/
-
-      - name: Build py3-none wheel (Windows)
-        if: runner.os == 'Windows'
-        shell: bash -el {0}
-        run: |
-          python -m pip install --upgrade pip scikit-build-core
-          python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w dist/
-
-      - name: Verify wheel contents & runtime import
-        shell: bash -el {0}
+      - name: Verify wheel metadata, clean-env import, and CasADi HS071 solve
         run: |
           ls -lh dist/
+          python -m pip install --upgrade pip twine pytest casadi
+          twine check dist/*.whl
           python - <<'EOF'
-          import glob, sys, zipfile
+          import glob, zipfile
           wheels = glob.glob("dist/*.whl")
           assert len(wheels) == 1, wheels
           whl = wheels[0]
           print("Wheel:", whl)
-          assert "-py3-none-" in whl, f"Expected py3-none wheel, got {whl}"
+          assert "-py3-none-manylinux_" in whl and "x86_64" in whl, f"Unexpected wheel tag: {whl}"
           with zipfile.ZipFile(whl) as zf:
               bad = []
               for info in zf.infolist():
@@ -105,22 +63,259 @@ jobs:
               assert not bad, f"Unexpected non-runtime files in wheel: {bad}"
           EOF
           python -m pip install --force-reinstall --no-deps dist/*.whl
-          python - <<'EOF'
-          import os, tomllib, smf_solver
+          pytest -q packaging/python/tests
+          SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
+          import os, tomllib, casadi as ca, smf_solver
           with open("packaging/python/pyproject.toml", "rb") as fh:
               expected_ver = tomllib.load(fh)["project"]["version"]
-          print("c_library_path:", smf_solver.c_library_path())
-          print("ma97_plugin_path:", smf_solver.ma97_plugin_path())
           assert "_libs" in smf_solver.c_library_path() and os.path.isfile(smf_solver.c_library_path())
           assert "_libs" in smf_solver.ma97_plugin_path() and os.path.isfile(smf_solver.ma97_plugin_path())
-          print("abi:", smf_solver.abi_version(), "ver:", smf_solver.version(), "blas:", smf_solver.blas_backend())
           assert smf_solver.abi_version() == 1
           assert smf_solver.version() == expected_ver, f"{smf_solver.version()!r} != {expected_ver!r}"
-          assert smf_solver.blas_backend() != "reference", "Expected OpenBLAS/system BLAS, got reference"
+          assert smf_solver.blas_backend() != "reference"
+          print("metadata OK:", smf_solver.abi_version(), smf_solver.version(), smf_solver.blas_backend())
+
+          # HS071 nonlinear optimization through stock CasADi + bundled libsmf_ma97
+          x = ca.SX.sym("x", 4)
+          f = x[0] * x[3] * (x[0] + x[1] + x[2]) + x[2]
+          g = ca.vertcat(x[0] * x[1] * x[2] * x[3], ca.dot(x, x))
+          opts = smf_solver.casadi_options(native=False, extra_ipopt={"print_level": 0, "tol": 1e-9})
+          opts["print_time"] = False
+          solver = ca.nlpsol("hs071", "ipopt", {"x": x, "f": f, "g": g}, opts)
+          sol = solver(x0=[1, 5, 5, 1], lbx=[1]*4, ubx=[5]*4, lbg=[25, 40], ubg=[1e20, 40])
+          obj = float(sol["f"])
+          print("HS071 obj:", obj)
+          assert abs(obj - 17.014017145179) < 1e-6, f"Bad HS071 obj: {obj}"
           EOF
-          pytest -q packaging/python/tests
+          cat smf_stats.log
+          grep -q '\[smf_ma97\]' smf_stats.log
 
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-${{ matrix.name }}
+          name: wheel-linux-x86_64
           path: dist/*.whl
+
+  build-macos:
+    name: Wheel (macos-arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Use conda-forge libamd + llvm-openmp (built for macOS 11.0+, BSD/Apache)
+      # instead of Homebrew bottles (which target the host OS version, e.g. 26.0)
+      # while keeping Apple Accelerate as BLAS/LAPACK.
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: smfwhl
+          create-args: >-
+            libamd
+            llvm-openmp
+            ninja
+            python=3.12
+            pip
+
+      - name: Build & delocate-repair macOS arm64 wheel
+        shell: bash -el {0}
+        run: |
+          python -m pip install --upgrade pip scikit-build-core delocate
+          export MACOSX_DEPLOYMENT_TARGET=14.0
+          export CMAKE_ARGS="-DSMF_MARCH=none -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_FIND_FRAMEWORK=FIRST -DCMAKE_PREFIX_PATH=${CONDA_PREFIX} -DCMAKE_INSTALL_RPATH=${CONDA_PREFIX}/lib '-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp -I${CONDA_PREFIX}/include' -DOpenMP_CXX_LIB_NAMES=omp -DOpenMP_omp_LIBRARY=${CONDA_PREFIX}/lib/libomp.dylib"
+          python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w wheelhouse_raw/
+          DYLD_FALLBACK_LIBRARY_PATH="${CONDA_PREFIX}/lib" delocate-wheel -w dist/ -v wheelhouse_raw/*.whl
+          delocate-listdeps --depending dist/*.whl
+          rm -rf "${CONDA_PREFIX}"
+
+      # Verify in a completely separate standard Python (no conda env active)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify wheel metadata, clean-env import, and CasADi HS071 solve
+        run: |
+          ls -lh dist/
+          python -m pip install --upgrade pip twine pytest casadi
+          twine check dist/*.whl
+          python - <<'EOF'
+          import glob, zipfile
+          wheels = glob.glob("dist/*.whl")
+          assert len(wheels) == 1, wheels
+          whl = wheels[0]
+          print("Wheel:", whl)
+          assert "-py3-none-macosx_" in whl and "arm64" in whl, f"Unexpected wheel tag: {whl}"
+          with zipfile.ZipFile(whl) as zf:
+              bad = []
+              for info in zf.infolist():
+                  print(f"{info.file_size:10d}  {info.filename}")
+                  if info.filename.endswith((".a", ".lib")) or info.filename.startswith(("include/", "share/")):
+                      bad.append(info.filename)
+              assert not bad, f"Unexpected non-runtime files in wheel: {bad}"
+          EOF
+          python -m pip install --force-reinstall --no-deps dist/*.whl
+          pytest -q packaging/python/tests
+          SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
+          import os, tomllib, casadi as ca, smf_solver
+          with open("packaging/python/pyproject.toml", "rb") as fh:
+              expected_ver = tomllib.load(fh)["project"]["version"]
+          assert "_libs" in smf_solver.c_library_path() and os.path.isfile(smf_solver.c_library_path())
+          assert "_libs" in smf_solver.ma97_plugin_path() and os.path.isfile(smf_solver.ma97_plugin_path())
+          assert smf_solver.abi_version() == 1
+          assert smf_solver.version() == expected_ver, f"{smf_solver.version()!r} != {expected_ver!r}"
+          assert smf_solver.blas_backend() != "reference"
+          print("metadata OK:", smf_solver.abi_version(), smf_solver.version(), smf_solver.blas_backend())
+
+          x = ca.SX.sym("x", 4)
+          f = x[0] * x[3] * (x[0] + x[1] + x[2]) + x[2]
+          g = ca.vertcat(x[0] * x[1] * x[2] * x[3], ca.dot(x, x))
+          opts = smf_solver.casadi_options(native=False, extra_ipopt={"print_level": 0, "tol": 1e-9})
+          opts["print_time"] = False
+          solver = ca.nlpsol("hs071", "ipopt", {"x": x, "f": f, "g": g}, opts)
+          sol = solver(x0=[1, 5, 5, 1], lbx=[1]*4, ubx=[5]*4, lbg=[25, 40], ubg=[1e20, 40])
+          obj = float(sol["f"])
+          print("HS071 obj:", obj)
+          assert abs(obj - 17.014017145179) < 1e-6, f"Bad HS071 obj: {obj}"
+          EOF
+          cat smf_stats.log
+          grep -q '\[smf_ma97\]' smf_stats.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-macos-arm64
+          path: dist/*.whl
+
+  build-windows:
+    name: Wheel (windows-x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Build with clang-cl + llvm-openmp + OpenBLAS (<0.3.34 for Zen4/5 runners)
+      # + BSD-3-Clause libamd, then bundle all runtime DLLs with delvewheel so the
+      # wheel needs neither Visual Studio's libomp140 nor a conda environment.
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: smfwhl
+          init-shell: cmd.exe
+          create-args: >-
+            clang>=19
+            llvm-openmp
+            blas-devel=*=*openblas
+            libblas=*=*openblas
+            libcblas=*=*openblas
+            liblapack=*=*openblas
+            libopenblas<0.3.34
+            libamd
+            cmake
+            ninja
+            python=3.12
+            pip
+
+      - name: Build & delvewheel-repair win_amd64 wheel
+        shell: cmd /C call {0}
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          call micromamba activate smfwhl
+          if errorlevel 1 exit /b 1
+          set "INCLUDE=%CONDA_PREFIX%\Library\include;%INCLUDE%"
+          set "LIB=%CONDA_PREFIX%\Library\lib;%LIB%"
+          set "CC=clang-cl.exe"
+          set "CXX=clang-cl.exe"
+          python -m pip install --upgrade pip scikit-build-core delvewheel
+          if errorlevel 1 exit /b 1
+          set "CMAKE_GENERATOR=Ninja"
+          set "CMAKE_ARGS=-DCMAKE_C_COMPILER=clang-cl.exe -DCMAKE_CXX_COMPILER=clang-cl.exe -DSMF_DEPS_DLL_DIR= -DSMF_MSVC_ARCH="
+          python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w wheelhouse_raw
+          if errorlevel 1 exit /b 1
+          for %%w in (wheelhouse_raw\*.whl) do (
+            delvewheel show --analyze-existing --add-path "%CONDA_PREFIX%\Library\bin" "%%w"
+            if errorlevel 1 exit /b 1
+            delvewheel repair --analyze-existing --add-path "%CONDA_PREFIX%\Library\bin" -w dist "%%w"
+            if errorlevel 1 exit /b 1
+          )
+
+      # Verify in a completely separate standard Python (no micromamba on PATH)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify wheel metadata, clean-env import, and CasADi HS071 solve
+        shell: bash
+        run: |
+          ls -lh dist/
+          python -m pip install --upgrade pip twine pytest casadi
+          twine check dist/*.whl
+          python - <<'EOF'
+          import glob, zipfile
+          wheels = glob.glob("dist/*.whl")
+          assert len(wheels) == 1, wheels
+          whl = wheels[0]
+          print("Wheel:", whl)
+          assert "-py3-none-win_amd64" in whl, f"Unexpected wheel tag: {whl}"
+          with zipfile.ZipFile(whl) as zf:
+              bad = []
+              for info in zf.infolist():
+                  print(f"{info.file_size:10d}  {info.filename}")
+                  if info.filename.endswith((".a", ".lib")) or info.filename.startswith(("include/", "share/")):
+                      bad.append(info.filename)
+                  if "libomp140" in info.filename.lower():
+                      bad.append(info.filename)
+              assert not bad, f"Unexpected files in wheel: {bad}"
+          EOF
+          python -m pip install --force-reinstall --no-deps dist/*.whl
+          pytest -q packaging/python/tests
+          SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
+          import os, tomllib, casadi as ca, smf_solver
+          with open("packaging/python/pyproject.toml", "rb") as fh:
+              expected_ver = tomllib.load(fh)["project"]["version"]
+          assert "_libs" in smf_solver.c_library_path() and os.path.isfile(smf_solver.c_library_path())
+          assert "_libs" in smf_solver.ma97_plugin_path() and os.path.isfile(smf_solver.ma97_plugin_path())
+          assert smf_solver.abi_version() == 1
+          assert smf_solver.version() == expected_ver, f"{smf_solver.version()!r} != {expected_ver!r}"
+          assert smf_solver.blas_backend() != "reference"
+          print("metadata OK:", smf_solver.abi_version(), smf_solver.version(), smf_solver.blas_backend())
+
+          x = ca.SX.sym("x", 4)
+          f = x[0] * x[3] * (x[0] + x[1] + x[2]) + x[2]
+          g = ca.vertcat(x[0] * x[1] * x[2] * x[3], ca.dot(x, x))
+          opts = smf_solver.casadi_options(native=False, extra_ipopt={"print_level": 0, "tol": 1e-9})
+          opts["print_time"] = False
+          solver = ca.nlpsol("hs071", "ipopt", {"x": x, "f": f, "g": g}, opts)
+          sol = solver(x0=[1, 5, 5, 1], lbx=[1]*4, ubx=[5]*4, lbg=[25, 40], ubg=[1e20, 40])
+          obj = float(sol["f"])
+          print("HS071 obj:", obj)
+          assert abs(obj - 17.014017145179) < 1e-6, f"Bad HS071 obj: {obj}"
+          EOF
+          cat smf_stats.log
+          grep -q '\[smf_ma97\]' smf_stats.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-windows-x64
+          path: dist/*.whl
+
+  publish:
+    name: Publish to PyPI
+    needs: [build-linux, build-macos, build-windows]
+    if: >-
+      github.repository == 'danlil240/smf-solver' &&
+      (
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+        (github.event_name == 'workflow_dispatch' && inputs.publish_to_pypi == true)
+      )
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/smf-solver
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify downloaded wheels
+        run: ls -lh dist/
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
