@@ -50,5 +50,5 @@ Then at runtime in IPOPT / CasADi / cyipopt / JuMP:
 linear_solver smf
 smflib /path/to/libsmf_c.so   # optional if libsmf_c is on LD_LIBRARY_PATH / rpath
 smf_num_threads 0             # 0 = auto (SMF_NUM_THREADS / OMP_NUM_THREADS / P-cores)
-smf_scaling auto              # auto | dynamic | none | matching | equilibration
+smf_scaling dynamic           # dynamic (default) | auto | none | matching | equilibration
 ```

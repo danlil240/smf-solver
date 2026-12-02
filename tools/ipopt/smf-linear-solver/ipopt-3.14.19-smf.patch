@@ -217,7 +217,7 @@ new file mode 100755
 index 0000000..8cd68a3
 --- /dev/null
 +++ b/src/Algorithm/LinearSolvers/IpSmfSolverInterface.cpp
-@@ -0,0 +1,491 @@
+@@ -0,0 +1,525 @@
 +// Copyright (C) 2026 smf authors
 +// All Rights Reserved.
 +// This code is published under the Eclipse Public License.
@@ -244,7 +244,7 @@ index 0000000..8cd68a3
 +     rescale_(false),
 +     scaling_(NULL),
 +     umax_(1e-4),
-+     scaling_mode_(SCALE_MODE_AUTO),
++     scaling_mode_(SCALE_MODE_DYNAMIC),
 +     smfloader_(smfloader),
 +     smf_c_abi_version_fn_(NULL),
 +     smf_version_fn_(NULL),
@@ -383,9 +383,9 @@ index 0000000..8cd68a3
 +   roptions->AddStringOption5(
 +      "smf_scaling",
 +      "Scaling strategy for smf.",
-+      "auto",
-+      "auto", "Native smf unscaled-first with scale-on-delay rescue",
++      "dynamic",
 +      "dynamic", "Start unscaled, switch to reused MC64 matching on high delays or quality increase",
++      "auto", "Native smf unscaled-first with scale-on-delay rescue",
 +      "none", "Disable scaling",
 +      "matching", "Always apply MC64-style max-product matching scaling",
 +      "equilibration", "Apply Ruiz equilibration scaling");
@@ -562,7 +562,15 @@ index 0000000..8cd68a3
 +   smf_ipm_info_t info;
 +   /* Deferred analysis (values == NULL) so smf's matching trial sees real KKT values
 +    * on the first factorization call. */
++   if( HaveIpData() )
++   {
++      IpData().TimingStats().LinearSystemSymbolicFactorization().Start();
++   }
 +   const int rc = smf_ipm_analyse_fn_(session_, dim, ia, ja, NULL, &control_, &info);
++   if( HaveIpData() )
++   {
++      IpData().TimingStats().LinearSystemSymbolicFactorization().End();
++   }
 +   if( rc != SMF_OK )
 +   {
 +      Jnlst().Printf(J_ERROR, J_LINEAR_ALGEBRA,
@@ -595,6 +603,7 @@ index 0000000..8cd68a3
 +   {
 +      smf_ipm_control_t fc = control_;
 +      double* scale_ptr = NULL;
++      const bool did_rescale = (scaling_mode_ == SCALE_MODE_DYNAMIC && dynamic_active_ && rescale_);
 +
 +      if( scaling_mode_ == SCALE_MODE_DYNAMIC )
 +      {
@@ -617,11 +626,18 @@ index 0000000..8cd68a3
 +         }
 +      }
 +
++      if( HaveIpData() )
++      {
++         IpData().TimingStats().LinearSystemFactorization().Start();
++      }
 +      const int rc = smf_ipm_factor_fn_(session_, SMF_INDEF, val_, &fc, &info, scale_ptr);
++      if( HaveIpData() )
++      {
++         IpData().TimingStats().LinearSystemFactorization().End();
++      }
 +
 +      /* Always update numneg_ BEFORE inertia checks (immune to coin-or/Ipopt#870). */
 +      numneg_ = info.num_neg;
-+      numdelay_ = info.num_delay;
 +      pivtol_changed_ = false;
 +
 +      if( rc == SMF_ERR_SINGULAR || rc == SMF_ERR_INEXACT_INERTIA )
@@ -642,11 +658,21 @@ index 0000000..8cd68a3
 +         return SYMSOLVER_FATAL_ERROR;
 +      }
 +
-+      if( scaling_mode_ == SCALE_MODE_DYNAMIC && !dynamic_active_ &&
-+          info.num_delay > static_cast<int>(0.05 * ndim_) )
++      /* Match IPOPT Ma97SolverInterface SWITCH_OD_ND_REUSE: track the delay count
++       * of the last rescaled factorization and trigger a fresh MC64 request whenever
++       * delays jump by > 5% of n (so smf's cascade guard can honour it once the
++       * front-work cascade activates). */
++      if( scaling_mode_ == SCALE_MODE_DYNAMIC )
 +      {
-+         dynamic_active_ = true;
-+         rescale_ = true;
++         if( did_rescale )
++         {
++            numdelay_ = info.num_delay;
++         }
++         if( info.num_delay - numdelay_ > static_cast<int>(0.05 * ndim_) )
++         {
++            dynamic_active_ = true;
++            rescale_ = true;
++         }
 +      }
 +
 +      if( check_NegEVals && numberOfNegEVals != numneg_ )
@@ -658,7 +684,15 @@ index 0000000..8cd68a3
 +      }
 +   }
 +
++   if( HaveIpData() )
++   {
++      IpData().TimingStats().LinearSystemBackSolve().Start();
++   }
 +   const int rc = smf_ipm_solve_fn_(session_, SMF_SOLVE_FULL, nrhs, rhs_vals, ndim_, &control_, &info);
++   if( HaveIpData() )
++   {
++      IpData().TimingStats().LinearSystemBackSolve().End();
++   }
 +   if( rc != SMF_OK )
 +   {
 +      Jnlst().Printf(J_ERROR, J_LINEAR_ALGEBRA,

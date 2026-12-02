@@ -1,2 +1,4 @@
 # Files executed inside WSL/Linux must keep LF line endings.
 solver/benchmarks/wsl/* text eol=lf
+packaging/mittelmann/*.sh text eol=lf
+packaging/mittelmann/*.nl text eol=lf
