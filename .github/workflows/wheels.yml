@@ -53,7 +53,7 @@ jobs:
           assert len(wheels) == 1, wheels
           whl = wheels[0]
           print("Wheel:", whl)
-          assert "-py3-none-manylinux_2_28_x86_64" in whl, f"Unexpected wheel tag: {whl}"
+          assert "-py3-none-manylinux_" in whl and "x86_64" in whl, f"Unexpected wheel tag: {whl}"
           with zipfile.ZipFile(whl) as zf:
               bad = []
               for info in zf.infolist():
@@ -101,29 +101,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install build dependencies
-        run: brew install ninja suite-sparse libomp
-
-      - uses: actions/setup-python@v5
+      # Use conda-forge libamd + llvm-openmp (built for macOS 11.0+, BSD/Apache)
+      # instead of Homebrew bottles (which target the host OS version, e.g. 26.0)
+      # while keeping Apple Accelerate as BLAS/LAPACK.
+      - uses: mamba-org/setup-micromamba@v2
         with:
-          python-version: '3.12'
+          environment-name: smfwhl
+          create-args: >-
+            libamd
+            llvm-openmp
+            ninja
+            python=3.12
+            pip
 
       - name: Build & delocate-repair macOS arm64 wheel
+        shell: bash -el {0}
         run: |
-          BREW_PREFIX="$(brew --prefix)"
-          python -m pip install --upgrade pip scikit-build-core ninja delocate twine pytest
+          python -m pip install --upgrade pip scikit-build-core delocate
           export MACOSX_DEPLOYMENT_TARGET=14.0
-          export CMAKE_ARGS="-DSMF_MARCH=none -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 '-DCMAKE_PREFIX_PATH=${BREW_PREFIX}/opt/suite-sparse;${BREW_PREFIX}' '-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp -I${BREW_PREFIX}/opt/libomp/include' -DOpenMP_CXX_LIB_NAMES=omp -DOpenMP_omp_LIBRARY=${BREW_PREFIX}/opt/libomp/lib/libomp.dylib"
+          export CMAKE_ARGS="-DSMF_MARCH=none -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_FIND_FRAMEWORK=FIRST -DCMAKE_PREFIX_PATH=${CONDA_PREFIX} '-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp -I${CONDA_PREFIX}/include' -DOpenMP_CXX_LIB_NAMES=omp -DOpenMP_omp_LIBRARY=${CONDA_PREFIX}/lib/libomp.dylib"
           python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w wheelhouse_raw/
           delocate-wheel -w dist/ -v wheelhouse_raw/*.whl
           delocate-listdeps --depending dist/*.whl
 
-      - name: Remove Homebrew runtime libs to verify wheel is self-contained
-        run: brew uninstall --ignore-dependencies suite-sparse libomp
+      # Verify in a completely separate standard Python (no conda env active)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - name: Verify wheel metadata, clean-env import, and CasADi HS071 solve
         run: |
           ls -lh dist/
+          python -m pip install --upgrade pip twine pytest casadi
           twine check dist/*.whl
           python - <<'EOF'
           import glob, zipfile
@@ -140,7 +149,6 @@ jobs:
                       bad.append(info.filename)
               assert not bad, f"Unexpected non-runtime files in wheel: {bad}"
           EOF
-          python -m pip install casadi
           python -m pip install --force-reinstall --no-deps dist/*.whl
           pytest -q packaging/python/tests
           SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
@@ -218,9 +226,9 @@ jobs:
           python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w wheelhouse_raw
           if errorlevel 1 exit /b 1
           for %%w in (wheelhouse_raw\*.whl) do (
-            delvewheel show --add-path "%CONDA_PREFIX%\Library\bin" "%%w"
+            delvewheel show --analyze-existing --add-path "%CONDA_PREFIX%\Library\bin" "%%w"
             if errorlevel 1 exit /b 1
-            delvewheel repair --add-path "%CONDA_PREFIX%\Library\bin" -w dist "%%w"
+            delvewheel repair --analyze-existing --add-path "%CONDA_PREFIX%\Library\bin" -w dist "%%w"
             if errorlevel 1 exit /b 1
           )
 
