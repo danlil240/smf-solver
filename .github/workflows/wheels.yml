@@ -119,10 +119,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip scikit-build-core delocate
           export MACOSX_DEPLOYMENT_TARGET=14.0
-          export CMAKE_ARGS="-DSMF_MARCH=none -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_FIND_FRAMEWORK=FIRST -DCMAKE_PREFIX_PATH=${CONDA_PREFIX} '-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp -I${CONDA_PREFIX}/include' -DOpenMP_CXX_LIB_NAMES=omp -DOpenMP_omp_LIBRARY=${CONDA_PREFIX}/lib/libomp.dylib"
+          export CMAKE_ARGS="-DSMF_MARCH=none -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_FIND_FRAMEWORK=FIRST -DCMAKE_PREFIX_PATH=${CONDA_PREFIX} -DCMAKE_INSTALL_RPATH=${CONDA_PREFIX}/lib '-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp -I${CONDA_PREFIX}/include' -DOpenMP_CXX_LIB_NAMES=omp -DOpenMP_omp_LIBRARY=${CONDA_PREFIX}/lib/libomp.dylib"
           python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w wheelhouse_raw/
-          delocate-wheel -w dist/ -v wheelhouse_raw/*.whl
+          DYLD_FALLBACK_LIBRARY_PATH="${CONDA_PREFIX}/lib" delocate-wheel -w dist/ -v wheelhouse_raw/*.whl
           delocate-listdeps --depending dist/*.whl
+          rm -rf "${CONDA_PREFIX}"
 
       # Verify in a completely separate standard Python (no conda env active)
       - uses: actions/setup-python@v5
