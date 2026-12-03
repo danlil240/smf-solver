@@ -36,7 +36,8 @@ public:
   ErrorCode analyse(const CscLower &A, std::span<const Int> perm);
 
   /// Factor the values of the analysed pattern, given in A's entry order.
-  /// Success, SingularMatrix at a zero or non-finite pivot (zero_pivot()
+  /// Success, SingularMatrix at a zero or non-finite pivot or one whose
+  /// reciprocal overflows (zero_pivot()
   /// tells which), IllegalValue for a wrong number of values,
   /// NotInitialised before analyse().
   ErrorCode factor(std::span<const double> values);

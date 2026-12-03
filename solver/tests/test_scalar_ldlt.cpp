@@ -157,6 +157,14 @@ TEST(ScalarLdlt, ZeroPivotStopsTheFactorization) {
     EXPECT_EQ(f.num_negative(), 1);
 }
 
+TEST(ScalarLdlt, PivotWithOverflowingReciprocalStops) {
+    const CscLower A = from_map(1, {{{0, 0}, 1e-310}});
+    ScalarLdlt f;
+    ASSERT_EQ(f.analyse(A), ErrorCode::Success);
+    EXPECT_EQ(f.factor(A.values), ErrorCode::SingularMatrix);
+    EXPECT_EQ(f.zero_pivot(), 0);
+}
+
 TEST(ScalarLdlt, RejectsBadInput) {
     ScalarLdlt f;
     std::vector<double> none;
@@ -348,6 +356,53 @@ TEST(ScalarLdltSolver, CopiedFactorKeepStaysValid) {
     ASSERT_EQ(solver.factor(*ak, std::span<const double>(A.values), c, info, fk, nws), FactorStatus::Success);
     EXPECT_LT(solver_error(solver, A0, old, c), 1e-9);
     EXPECT_LT(solver_error(solver, A, fk, c), 1e-9);
+}
+
+TEST(ScalarLdltSolver, DiagonalRegularizationTakesTheMultifrontalPath) {
+    // [[2,1],[1,-2]] with signs (+,-) and tolerance 0.5 (max|A| = 2) is
+    // [[3,1],[1,-3]]: the right-hand side (4,-2) gives (1,1).
+    const CscLower A = from_map(2, {{{0, 0}, 2.0}, {{0, 1}, 1.0}, {{1, 1}, -2.0}});
+    const std::vector<int8_t> signs = {1, -1};
+    Control c = scalar_control();
+    c.scaling = ScalingMethod::None;
+    c.reg_diag_sign = signs.data();
+    c.reg_diag_tol = 0.5;
+    Solver solver;
+    Info info;
+    auto ak = solver.analyse(A, c, info);
+    ASSERT_TRUE(ak);
+    FactorKeep fk;
+    NumericWorkspace nws;
+    ASSERT_EQ(solver.factor(*ak, std::span<const double>(A.values), c, info, fk, nws), FactorStatus::Success);
+    EXPECT_EQ(info.scalar_path, 0);
+    EXPECT_EQ(info.scalar_fallbacks, 0);
+    std::vector<double> b = {4.0, -2.0};
+    SolveWorkspace sws;
+    ASSERT_EQ(solver.solve(fk, c, info, b.data(), 2, 1, sws), 0);
+    EXPECT_NEAR(b[0], 1.0, 1e-12);
+    EXPECT_NEAR(b[1], 1.0, 1e-12);
+}
+
+TEST(ScalarLdltSolver, TimingsAreRecorded) {
+    const CscLower A = quasi_definite(60, 30, 9);
+    const Control c = scalar_control();
+    Solver solver;
+    Info info;
+    auto ak = solver.analyse(A, c, info);
+    ASSERT_TRUE(ak);
+    FactorKeep fk;
+    NumericWorkspace nws;
+    info.factor_seconds = 1e9; // a stale value from another factorization
+    ASSERT_EQ(solver.factor(*ak, std::span<const double>(A.values), c, info, fk, nws), FactorStatus::Success);
+    ASSERT_EQ(info.scalar_path, 1);
+    EXPECT_GE(info.factor_seconds, 0.0);
+    EXPECT_LT(info.factor_seconds, 1e3);
+    info.solve_seconds = 5.0; // solves accumulate
+    std::vector<double> b(static_cast<std::size_t>(A.n), 1.0);
+    SolveWorkspace sws;
+    ASSERT_EQ(solver.solve(fk, c, info, b.data(), static_cast<int>(A.n), 1, sws), 0);
+    EXPECT_GE(info.solve_seconds, 5.0);
+    EXPECT_LT(info.solve_seconds, 6.0);
 }
 
 TEST(ScalarLdltSolver, OffByDefault) {

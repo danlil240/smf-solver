@@ -182,13 +182,15 @@ ErrorCode ScalarLdlt::factor(std::span<const double> values) {
       lx[pe] = l;
     }
     d[k] = dk;
-    if (dk == 0.0 || !is_finite_fast(dk)) {
+    // A subnormal pivot's reciprocal overflows: as unusable as a zero.
+    const double inv = 1.0 / dk;
+    if (dk == 0.0 || !is_finite_fast(dk) || !is_finite_fast(inv)) {
       // Rows past k were not reached; y holds nothing of row k any more.
       zero_pivot_ = S.perm[z(k)];
       return ErrorCode::SingularMatrix;
     }
     neg += dk < 0.0 ? 1 : 0;
-    dinv[k] = 1.0 / dk;
+    dinv[k] = inv;
   }
   num_neg_ = neg;
   factored_ = true;

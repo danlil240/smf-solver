@@ -464,7 +464,8 @@ struct Control {
     // the multifrontal path instead, and later ones of that analysis stay
     // on it (Info::scalar_fallbacks). Scaling and pivot_u do not apply to
     // the scalar factor; a solve with it takes SolveJob::Full only. Not
-    // taken with a slack plan or max_negative_pivots >= 0. Pays off below
+    // taken with a slack plan, diagonal regularization (reg_diag_sign) or
+    // max_negative_pivots >= 0. Pays off below
     // roughly ten thousand unknowns when the fronts stay small; larger or
     // denser factors are faster through the fronts' BLAS.
     bool           scalar_ldlt = false;

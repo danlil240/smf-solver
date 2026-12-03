@@ -749,14 +749,17 @@ bool factor_scalar(const AnalysisKeep &ak, const FactorValues *values, const Con
   fkeep.scalar_active = false;
   const std::size_t nnz = ak.cleaned.row_idx.size();
   const bool mapped = values && values->original_layout && !ak.orig_to_clean_idx.empty();
+  // Diagonal regularization is the multifrontal factorization's (it adds
+  // to the values after its scaling).
   if (!ctrl.scalar_ldlt || !ak.scalar || ctrl.max_negative_pivots >= 0 ||
-      fkeep.scalar_rejected_analysis == ak.serial ||
+      ctrl.reg_diag_sign != nullptr || fkeep.scalar_rejected_analysis == ak.serial ||
       (values ? (values->data == nullptr ||
                  values->size != (mapped ? ak.orig_to_clean_idx.size() : nnz))
               : ak.cleaned.values.size() != nnz)) {
     if (fkeep.scalar && fkeep.scalar_analysis != ak.serial) fkeep.scalar.reset();
     return false;
   }
+  const auto t0 = std::chrono::steady_clock::now();
   // Refactorizations write into this FactorKeep's own numbers; a copy of
   // the FactorKeep shares them until one of the two factors again.
   if (!fkeep.scalar || fkeep.scalar_analysis != ak.serial || fkeep.scalar.use_count() > 1) {
@@ -826,6 +829,7 @@ bool factor_scalar(const AnalysisKeep &ak, const FactorValues *values, const Con
   info.actual_factor_entries = f.factor_entries() + n;
   info.threads_used = 1;
   info.status = ErrorCode::Success;
+  info.factor_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   st = FactorStatus::Success;
   return true;
 }
@@ -848,7 +852,9 @@ int scalar_solve(const FactorKeep &fkeep, const Control &ctrl, Info &info, doubl
     return static_cast<int>(ErrorCode::SingularMatrix);
   }
   (void)ctrl;
+  const auto t0 = std::chrono::steady_clock::now();
   for (int r = 0; r < nrhs; ++r) f.solve(b + static_cast<std::ptrdiff_t>(r) * ldb, ws.tmp);
+  info.solve_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   info.status = ErrorCode::Success;
   return 0;
 }
