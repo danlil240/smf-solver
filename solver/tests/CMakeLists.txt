@@ -485,6 +485,10 @@ if(WIN32)
 endif()
 add_test(NAME DispatchPolicy COMMAND test_dispatch_policy)
 
+add_executable(test_scalar_ldlt test_scalar_ldlt.cpp)
+target_link_libraries(test_scalar_ldlt PRIVATE smf GTest::gtest_main)
+add_test(NAME ScalarLdlt COMMAND test_scalar_ldlt)
+
 add_executable(test_lean_engine test_lean_engine.cpp)
 target_link_libraries(test_lean_engine PRIVATE smf GTest::gtest_main)
 add_test(NAME LeanEngine COMMAND test_lean_engine)

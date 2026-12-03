@@ -455,6 +455,19 @@ struct Control {
     // planner), but its analysis costs more on short sequences and on
     // matrices whose reduced matrix factors no cheaper (PGLib AC-OPF).
     SlackElimination slack_elimination = SlackElimination::Off;
+    // Scalar LDL^T (scalar_ldlt.hpp) for small, very sparse systems: analyse()
+    // also prepares a column-by-column factorization in its own ordering,
+    // without fronts or pivoting, and factor() takes it. It is exact only
+    // for positive definite and quasi-definite matrices (a KKT matrix with
+    // regularized diagonal blocks). At a zero or non-finite pivot (or a
+    // negative one of a positive definite matrix) the factorization runs
+    // the multifrontal path instead, and later ones of that analysis stay
+    // on it (Info::scalar_fallbacks). Scaling and pivot_u do not apply to
+    // the scalar factor; a solve with it takes SolveJob::Full only. Not
+    // taken with a slack plan or max_negative_pivots >= 0. Pays off below
+    // roughly ten thousand unknowns when the fronts stay small; larger or
+    // denser factors are faster through the fronts' BLAS.
+    bool           scalar_ldlt = false;
     double         slack_min_share = 0.2;
     double         slack_update_limit = 1e15;
     // A full solve through the plan is checked on the full matrix: when its

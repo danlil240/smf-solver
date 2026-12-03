@@ -5,6 +5,7 @@
 #include "smf/determinism.hpp"
 #include "smf/factor_indef.hpp"
 #include "smf/ldlt_kernel.hpp"
+#include "smf/scalar_ldlt.hpp"
 #include "smf/scaling.hpp"
 #include "smf/scaling_matching.hpp"
 #include "smf/slack_elimination.hpp"
@@ -737,6 +738,123 @@ static bool factor_slack(const Solver &solver, const AnalysisKeep &ak, std::vect
   return true;
 }
 
+namespace {
+
+// Control::scalar_ldlt: factor `values` (null: the analysed matrix's own)
+// with the analysis' scalar factorization. True when it produced fkeep's
+// factor (st is then Success); false to run the multifrontal path, after a
+// pivot it could not take (info.scalar_fallbacks) or when it does not apply.
+bool factor_scalar(const AnalysisKeep &ak, const FactorValues *values, const Control &ctrl,
+                   Info &info, FactorKeep &fkeep, FactorStatus &st) {
+  fkeep.scalar_active = false;
+  const std::size_t nnz = ak.cleaned.row_idx.size();
+  const bool mapped = values && values->original_layout && !ak.orig_to_clean_idx.empty();
+  if (!ctrl.scalar_ldlt || !ak.scalar || ctrl.max_negative_pivots >= 0 ||
+      fkeep.scalar_rejected_analysis == ak.serial ||
+      (values ? (values->data == nullptr ||
+                 values->size != (mapped ? ak.orig_to_clean_idx.size() : nnz))
+              : ak.cleaned.values.size() != nnz)) {
+    if (fkeep.scalar && fkeep.scalar_analysis != ak.serial) fkeep.scalar.reset();
+    return false;
+  }
+  // Refactorizations write into this FactorKeep's own numbers; a copy of
+  // the FactorKeep shares them until one of the two factors again.
+  if (!fkeep.scalar || fkeep.scalar_analysis != ak.serial || fkeep.scalar.use_count() > 1) {
+    auto sf = std::make_shared<ScalarFactor>();
+    sf->ldlt = *ak.scalar;
+    fkeep.scalar = std::move(sf);
+    fkeep.scalar_analysis = ak.serial;
+  }
+  ScalarLdlt &f = fkeep.scalar->ldlt;
+  // The values in the cleaned entry order: the caller's array when it is
+  // already in that order, else summed into the factor's own copy.
+  std::span<const double> cv;
+  if (!values) {
+    cv = ak.cleaned.values;
+  } else if (!mapped) {
+    cv = std::span<const double>(values->data, values->size);
+  } else {
+    std::vector<double> &own = fkeep.scalar->values;
+    own.assign(nnz, 0.0);
+    for (std::size_t k = 0; k < values->size; ++k) {
+      const Int c = ak.orig_to_clean_idx[k];
+      if (c >= 0) own[static_cast<std::size_t>(c)] += values->data[k];
+    }
+    cv = own;
+  }
+  const bool posdef = ctrl.matrix_type == MatrixType::RealSymmetricPositiveDefinite;
+  if (f.factor(cv) != ErrorCode::Success || (posdef && f.num_negative() > 0)) {
+    fkeep.scalar.reset();
+    fkeep.scalar_rejected_analysis = ak.serial;
+    info.scalar_fallbacks = 1;
+    return false;
+  }
+  const Int n = ak.n;
+  fkeep.scalar_active = true;
+  fkeep.n = n;
+  fkeep.analysis = &ak;
+  fkeep.status = FactorStatus::Success;
+  fkeep.perm.assign(ak.perm.begin(), ak.perm.end());
+  fkeep.iperm.assign(ak.iperm.begin(), ak.iperm.end());
+  // Nothing of an earlier multifrontal factor in here is current any more.
+  fkeep.setup_analysis = 0;
+  fkeep.is_posdef = false;
+  fkeep.use_banded_spd = false;
+  fkeep.inline_d = false;
+  fkeep.static_pivots = 0;
+  fkeep.static_path = false;
+  fkeep.pivot_growth = 0.0;
+  fkeep.scale.clear();
+  fkeep.solve_steps.clear();
+  fkeep.diag_entries.clear();
+  fkeep.diag_merge.reset();
+  fkeep.inv_diag.clear();
+  fkeep.inv_diag_offset.clear();
+  fkeep.dinv.clear();
+  fkeep.dinv_kind.clear();
+  fkeep.dinv_offset.clear();
+  fkeep.solve_small_fronts = false;
+  fkeep.solve_threads = 1;
+  info.scalar_path = 1;
+  info.num_negative = f.num_negative();
+  info.num_positive = n - f.num_negative();
+  info.num_zero = 0;
+  info.numerical_rank = n;
+  info.delayed_pivots = 0;
+  info.static_pivots = 0;
+  info.two_by_two_pivots = 0;
+  info.actual_factor_entries = f.factor_entries() + n;
+  info.threads_used = 1;
+  info.status = ErrorCode::Success;
+  st = FactorStatus::Success;
+  return true;
+}
+
+// The solve with a scalar factor: full solves only, a right-hand side at a
+// time.
+int scalar_solve(const FactorKeep &fkeep, const Control &ctrl, Info &info, double *b, int n,
+                 int nrhs, int ldb, SolveWorkspace &ws, SolveJob job) {
+  const ScalarLdlt &f = fkeep.scalar->ldlt;
+  if (n <= 0 || nrhs <= 0 || b == nullptr || ldb < n || n != static_cast<int>(f.order())) {
+    info.status = ErrorCode::IllegalValue;
+    return static_cast<int>(ErrorCode::IllegalValue);
+  }
+  if (job != SolveJob::Full) {
+    info.status = ErrorCode::FeatureNotAvailable;
+    return static_cast<int>(ErrorCode::FeatureNotAvailable);
+  }
+  if (fkeep.status != FactorStatus::Success || !f.factored()) {
+    info.status = ErrorCode::SingularMatrix;
+    return static_cast<int>(ErrorCode::SingularMatrix);
+  }
+  (void)ctrl;
+  for (int r = 0; r < nrhs; ++r) f.solve(b + static_cast<std::ptrdiff_t>(r) * ldb, ws.tmp);
+  info.status = ErrorCode::Success;
+  return 0;
+}
+
+} // namespace
+
 FactorStatus Solver::factor(const AnalysisKeep &ak_in, const Control &ctrl,
                             Info &info, FactorKeep &fkeep) const {
   info.scaling_used = 0;
@@ -751,12 +869,16 @@ FactorStatus Solver::factor(const AnalysisKeep &ak_in, const Control &ctrl,
   info.pivot_growth = 0.0;
   FactorStatus st;
   fkeep.slack.reset();
+  fkeep.scalar_active = false;
   info.slack_pairs = 0;
   info.slack_fallbacks = 0;
+  info.scalar_path = 0;
+  info.scalar_fallbacks = 0;
   if (ak_in.slack) {
     NumericWorkspace ws;
     if (factor_slack(*this, ak_in, ak_in.cleaned.values, ctrl, info, fkeep, ws, st)) return st;
   }
+  if (!ak_in.slack && factor_scalar(ak_in, nullptr, ctrl, info, fkeep, st)) return st;
   // A factorization off the slack plan takes the full matrix's own analysis.
   const AnalysisKeep &ak = slack_full_analysis(ak_in);
   if (ctrl.matrix_type == MatrixType::RealSymmetricPositiveDefinite) {
@@ -787,12 +909,20 @@ FactorStatus Solver::factor(const AnalysisKeep &ak_in, const CscLower &updated,
   info.pivot_growth = 0.0;
   FactorStatus st;
   fkeep.slack.reset();
+  fkeep.scalar_active = false;
   info.slack_pairs = 0;
   info.slack_fallbacks = 0;
+  info.scalar_path = 0;
+  info.scalar_fallbacks = 0;
   if (ak_in.slack) {
     FactorValues fv;
     if (factor_slack(*this, ak_in, resolve_factor_values(ak_in, updated, fv) ? cleaned_values(ak_in, fv) : std::vector<double>{},
                      ctrl, info, fkeep, ws, st))
+      return st;
+  }
+  if (!ak_in.slack && ctrl.scalar_ldlt && ak_in.scalar) {
+    FactorValues fv;
+    if (resolve_factor_values(ak_in, updated, fv) && factor_scalar(ak_in, &fv, ctrl, info, fkeep, st))
       return st;
   }
   // A factorization off the slack plan takes the full matrix's own analysis.
@@ -831,9 +961,13 @@ FactorStatus Solver::factor(const AnalysisKeep &ak_in, std::span<const double> v
   info.pivot_growth = 0.0;
   FactorStatus st;
   fkeep.slack.reset();
+  fkeep.scalar_active = false;
   info.slack_pairs = 0;
   info.slack_fallbacks = 0;
+  info.scalar_path = 0;
+  info.scalar_fallbacks = 0;
   if (ak_in.slack && factor_slack(*this, ak_in, cleaned_values(ak_in, fv), ctrl, info, fkeep, ws, st)) return st;
+  if (!ak_in.slack && factor_scalar(ak_in, &fv, ctrl, info, fkeep, st)) return st;
   // A factorization off the slack plan takes the full matrix's own analysis.
   const AnalysisKeep &ak = slack_full_analysis(ak_in);
   if (ctrl.matrix_type == MatrixType::RealSymmetricPositiveDefinite) {
@@ -1303,6 +1437,7 @@ int slack_solve(const FactorKeep &fkeep, const Control &ctrl, Info &info, double
 int solve_impl(const FactorKeep &fkeep, const Control &ctrl, Info &info, double *b, int n, int nrhs,
                int ldb, SolveWorkspace &ws, SolveJob job) {
   if (fkeep.slack) return slack_solve(fkeep, ctrl, info, b, n, nrhs, ldb, ws, job);
+  if (fkeep.scalar_active && fkeep.scalar) return scalar_solve(fkeep, ctrl, info, b, n, nrhs, ldb, ws, job);
   return solve_core(fkeep, ctrl, info, b, n, nrhs, ldb, ws, job);
 }
 

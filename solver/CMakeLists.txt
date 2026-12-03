@@ -595,6 +595,7 @@ add_library(smf STATIC
     src/auction_matching.cpp
     src/refinement.cpp
     src/dispatch_policy.cpp
+    src/scalar_ldlt.cpp
     src/solver.cpp
     src/workspace.cpp
     src/parallel/task_tree.cpp

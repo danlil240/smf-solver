@@ -88,6 +88,11 @@ struct Info {
     /// a pair's pivot failed and it took the full matrix.
     int          slack_pairs         = 0;
     int          slack_fallbacks     = 0;
+    /// Control::scalar_ldlt: factor() sets scalar_path to 1 when the scalar
+    /// factorization produced this factor, scalar_fallbacks to 1 when it
+    /// stopped at a pivot and the multifrontal path took over.
+    int          scalar_path         = 0;
+    int          scalar_fallbacks    = 0;
     /// Solve: refinement steps the slack path's accuracy check took, and 1
     /// when it then solved with the full matrix's factor instead.
     int          slack_refine_steps  = 0;

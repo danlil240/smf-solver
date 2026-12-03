@@ -1,8 +1,10 @@
 #include "smf/diagnostics.hpp"
+#include "smf/scalar_ldlt.hpp"
 
 namespace smf {
 
 LongInt count_factor_entries(const FactorKeep &fkeep) {
+  if (fkeep.scalar_active && fkeep.scalar) return fkeep.scalar->ldlt.factor_entries();
   return fkeep.use_banded_spd ? static_cast<LongInt>(fkeep.band_factor.size())
                               : static_cast<LongInt>(fkeep.factor_values.used());
 }
