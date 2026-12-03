@@ -2,7 +2,7 @@
 
 Prebuilt Python wheels for [smf](https://github.com/danlil240/smf-solver), a C++20 sparse symmetric multifrontal direct linear solver (Cholesky / LDLᵀ with exact inertia) designed for interior-point optimizers such as IPOPT, CasADi, and cyipopt.
 
-Each wheel bundles self-contained `libsmf_c` (versioned C ABI for native `linear_solver="smf"`) and `libsmf_ma97` (drop-in MA97 plugin for stock IPOPT/CasADi/cyipopt wheels), licensed under MIT / Apache-2.0.
+Each wheel bundles self-contained `libsmf_c` (versioned C ABI for native `linear_solver="smf"`) and `libsmf_ma97` (drop-in MA97 plugin for stock IPOPT builds, such as PyPI `casadi` wheels and conda-forge `cyipopt`), licensed under MIT / Apache-2.0.
 
 ## Installation
 
@@ -31,13 +31,20 @@ solver = ca.nlpsol("solver", "ipopt", nlp, opts)
 
 ## Usage with `cyipopt`
 
+PyPI only has a source distribution of `cyipopt`, so the usual binary install is conda-forge, with `smf-solver` added by pip in the same environment:
+
+```bash
+conda install -c conda-forge cyipopt
+pip install smf-solver
+```
+
 ```python
 import cyipopt
 import smf_solver
 
 nlp = cyipopt.Problem(...)
 
-# Stock PyPI cyipopt / IPOPT:
+# Stock conda-forge cyipopt / IPOPT:
 for k, v in smf_solver.ipopt_options(native=False).items():
     nlp.add_option(k, v)
 

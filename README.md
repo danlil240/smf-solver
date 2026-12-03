@@ -31,6 +31,8 @@ Prebuilt binaries are available for Python and Julia (MIT / Apache-2.0, no HSL l
   solver = ca.nlpsol("solver", "ipopt", nlp, opts)
   ```
 
+  For `cyipopt`, install it from conda-forge (PyPI only has a source distribution of it), then pass `smf_solver.ipopt_options(native=False)` to `add_option`; see [`packaging/python/`](packaging/python/).
+
 - **Julia (`JuMP` / `Ipopt.jl`, Julia ≥ 1.11, 18 platforms):**
 
   ```julia
