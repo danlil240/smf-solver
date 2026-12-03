@@ -39,12 +39,23 @@ struct SolveWorkspace;
 
 /// Result of SPD or indefinite multifrontal factorization.
 struct SlackFactor;
+struct ScalarFactor; // scalar_ldlt.hpp
 
 struct FactorKeep {
   /// A factorization through the analysis' slack plan (slack_elimination.hpp):
   /// the pairs' inverses; every other member is then the reduced matrix's
   /// factor (its order SlackPlan::nr). Null: the matrix's own factor.
   std::shared_ptr<SlackFactor> slack;
+  /// Control::scalar_ldlt: the scalar factor. With scalar_active it is this
+  /// FactorKeep's factor (of the analysis scalar_analysis, by serial) and
+  /// the multifrontal members below hold nothing current except n, perm,
+  /// iperm, status and analysis. scalar_rejected_analysis: the analysis
+  /// whose scalar factorization stopped at a pivot; later factorizations of
+  /// it into this FactorKeep go straight to the multifrontal path.
+  std::shared_ptr<ScalarFactor> scalar;
+  bool scalar_active = false;
+  std::uint64_t scalar_analysis = 0;
+  std::uint64_t scalar_rejected_analysis = 0;
   /// Packed L columns (per supernode, col-major), at factor_col_ptr /
   /// SolveStep::factor_offset from data(). Tree-parallel factorizations write
   /// it in per-thread slices (FactorStore), so it may have gaps: size() is the

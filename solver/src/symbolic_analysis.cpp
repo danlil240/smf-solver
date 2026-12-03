@@ -8,6 +8,7 @@
 #include "smf/ldlt_kernel.hpp"
 #include "smf/ordering.hpp"
 #include "smf/ordering_parallel_nd.hpp"
+#include "smf/scalar_ldlt.hpp"
 #include "smf/scaling_matching.hpp"
 #include "smf/solver.hpp"
 #include "smf/supernode.hpp"
@@ -1278,6 +1279,12 @@ namespace smf
             control.matrix_type == MatrixType::RealSymmetricIndefinite &&
             keep->cleaned.values.size() == keep->cleaned.row_idx.size() &&
             info.ordering_used != static_cast<int>(OrderingMethod::Matching);
+
+        if (control.scalar_ldlt && keep->perm.size() == static_cast<std::size_t>(keep->n)) {
+            auto scalar = std::make_shared<ScalarLdlt>();
+            if (scalar->analyse(keep->cleaned, keep->perm) == ErrorCode::Success)
+                keep->scalar = std::move(scalar);
+        }
 
         // Step 9: record timing (after the keep is assembled, so the phases
         // partition analyse_seconds).

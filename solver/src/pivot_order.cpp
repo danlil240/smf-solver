@@ -5,7 +5,8 @@ namespace smf {
 RealizedOrder realized_pivot_order(const AnalysisKeep &ak, const FactorKeep &fk) {
   RealizedOrder out;
   const std::size_t n = static_cast<std::size_t>(ak.n);
-  if (fk.is_posdef) {
+  // The scalar factor pivots in the analysis order, 1x1 only.
+  if (fk.is_posdef || fk.scalar_active) {
     out.perm.assign(ak.perm.begin(), ak.perm.end());
     return out;
   }

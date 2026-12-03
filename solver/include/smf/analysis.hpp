@@ -21,6 +21,7 @@ inline std::uint64_t next_analysis_serial() noexcept {
 
 /// All symbolic analysis outputs needed by the factorization phase.
 struct SlackPlan;  // slack_elimination.hpp
+class ScalarLdlt;  // scalar_ldlt.hpp
 
 struct AnalysisKeep {
     /// Identifies this analysis (a copy is the same analysis): FactorKeep
@@ -97,6 +98,10 @@ struct AnalysisKeep {
     /// apply. This keep's own analysis is the full matrix's, kept for the
     /// factorizations that take it.
     std::shared_ptr<const SlackPlan> slack;
+    /// Control::scalar_ldlt: the scalar factorization's analysis of
+    /// `cleaned` in this analysis' order (perm); a FactorKeep's scalar
+    /// factor starts as a copy. Null when not asked for.
+    std::shared_ptr<const ScalarLdlt> scalar;
     /// Factorizations in a row that took the full matrix because a pair's
     /// pivot failed; from kSlackMaxFallbacks on, factor() stops trying the
     /// plan (mutable for the same reason as matching_reanalysis).
