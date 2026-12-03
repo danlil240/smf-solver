@@ -426,6 +426,40 @@ inline void copy_short(const double *src, double *dst, std::size_t n) noexcept {
   for (; i < n; ++i) dst[i] = src[i];
 }
 
+// The same for a front's row ids and pivot tags: one memmove call each per
+// front is a measurable share of a factorization made of small fronts. Long
+// lists keep the library copy.
+constexpr std::size_t kInlineCopyMax = 64;
+inline void copy_ids(const Int *src, Int *dst, std::size_t n) noexcept {
+  if (n > kInlineCopyMax) {
+    std::copy(src, src + n, dst);
+    return;
+  }
+  std::size_t i = 0;
+#if defined(__AVX2__)
+  static_assert(sizeof(Int) == 4);
+  for (; i + 8 <= n; i += 8)
+    _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + i),
+                        _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + i)));
+#endif
+  for (; i < n; ++i) dst[i] = src[i];
+}
+inline void copy_tags(const int8_t *src, std::vector<int8_t> &dst, std::size_t n) {
+  if (n > kInlineCopyMax) {
+    dst.assign(src, src + n);
+    return;
+  }
+  if (dst.size() != n) dst.resize(n);
+  int8_t *d = dst.data();
+  std::size_t i = 0;
+#if defined(__AVX2__)
+  for (; i + 16 <= n; i += 16)
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(d + i),
+                     _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i)));
+#endif
+  for (; i < n; ++i) d[i] = src[i];
+}
+
 // Kernel workspace (doubles) of a front: ldlt_factor_front's, or with APTP
 // the larger of APTP's plus its canary and the TPP fallback's.
 std::size_t front_work_need(int f, int num_elig, const LdltKernelParams &prm,
@@ -731,10 +765,19 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
       // The small-front layout: rows [f, fe) zero, and the rows above the
       // diagonal its kernels write (down to the 4-row boundary) finite.
       const std::size_t fe = (sf + 3) & ~std::size_t{3};
+#if defined(__AVX2__)
+      // fe - r0 is a multiple of 4: whole vectors, no call per column.
+      const __m256d zero = _mm256_setzero_pd();
+      for (std::size_t j = 0; j < sf; ++j) {
+        double *const col = Fa + j * lda;
+        for (std::size_t r = j & ~std::size_t{3}; r < fe; r += 4) _mm256_storeu_pd(col + r, zero);
+      }
+#else
       for (std::size_t j = 0; j < sf; ++j) {
         const std::size_t r0 = j & ~std::size_t{3};
         std::fill_n(Fa + j * lda + r0, fe - r0, 0.0);
       }
+#endif
     } else {
       for (std::size_t j = 0; j < sf; ++j) {
         std::fill_n(F + j * sf + j, sf - j, 0.0);
@@ -918,30 +961,46 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
     // L is unit lower, so its diagonal slots keep D (FactorKeep::inline_d):
     // d on the diagonal, a 2x2 block's off-diagonal in the strictly upper
     // slot (c, c + 1), which no triangular kernel reads.
+    // One entry per pivot (none for a 2x2 block's second column): sized for
+    // p_store up front and written in place through a pointer, then trimmed.
+    const auto put = [](DiagSolveEntry *e, int8_t tag, int8_t was_zero, Int row0, Int row1, double d00,
+                        double d10v, double d11) {
+      e->tag = tag;
+      e->was_zero = was_zero;
+      e->row0 = row0;
+      e->row1 = row1;
+      e->d00 = d00;
+      e->d10 = d10v;
+      e->d11 = d11;
+    };
+    std::vector<DiagSolveEntry> &diag = *P.diag;
+    const std::size_t diag0 = diag.size();
+    diag.resize(diag0 + static_cast<std::size_t>(p_store));
+    DiagSolveEntry *de = diag.data() + diag0;
     double d10 = 0.0;
     for (int c = 0; c < p_store; ++c) {
       double *Lc = F + static_cast<std::size_t>(c) * sf;
       const int8_t tag = tags[c];
       if (tag == 0) {
-        P.diag->push_back(DiagSolveEntry{1, 1, rows[c], 0, 0.0, 0.0, 0.0});
+        put(de++, 1, 1, rows[c], 0, 0.0, 0.0, 0.0);
         std::fill_n(Lc + c + 1, f - c - 1, 0.0);
         Lc[c] = 0.0;
       } else if (tag == 2) {
-        P.diag->push_back(DiagSolveEntry{
-            2, 0, rows[c], rows[c + 1], Lc[c], Lc[c + 1], Lc[sf + c + 1]});
+        put(de++, 2, 0, rows[c], rows[c + 1], Lc[c], Lc[c + 1], Lc[sf + c + 1]);
         ++st.two_by_two_pivots;
         finite_d = finite_d && is_finite_fast(Lc[c]) && is_finite_fast(Lc[c + 1]) &&
                    is_finite_fast(Lc[sf + c + 1]);
         d10 = Lc[c + 1];
         Lc[c + 1] = 0.0;
       } else if (tag == 1) {
-        P.diag->push_back(DiagSolveEntry{1, 0, rows[c], 0, Lc[c], 0.0, 0.0});
+        put(de++, 1, 0, rows[c], 0, Lc[c], 0.0, 0.0);
         finite_d = finite_d && is_finite_fast(Lc[c]);
       }
       std::fill_n(Lc, c, 0.0);
       if (tag == -1) Lc[c - 1] = d10;
     }
-    fkeep.pivot_types[si].assign(tags, tags + p_store);
+    diag.resize(static_cast<std::size_t>(de - diag.data()));
+    copy_tags(tags, fkeep.pivot_types[si], static_cast<std::size_t>(p_store));
   }
   fkeep.factor_col_ptr[si] = static_cast<LongInt>(P.fo);
   SolveStep step;
@@ -951,7 +1010,7 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   step.f = f;
   P.steps->push_back(step);
   grow(*P.sri, P.ro + sf, P.growths);
-  std::copy(rows, rows + f, P.sri->data() + P.ro);
+  copy_ids(rows, P.sri->data() + P.ro, sf);
   P.fo += sf * static_cast<std::size_t>(p_store);
   P.ro += sf;
 
@@ -964,7 +1023,7 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
     h.node = s;
     h.ld = static_cast<int>(lda);
     h.off = p;
-    std::copy(rows + p, rows + f, h.rows);
+    copy_ids(rows + p, h.rows, static_cast<std::size_t>(q));
     ws.cb_owner[si] = me;
     ws.cb_value_off[si] = static_cast<LongInt>(P.cv_top);
     ws.cb_row_off[si] = static_cast<LongInt>(P.cr_top);
@@ -1021,7 +1080,7 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
                               copy_threads);
       dst += sq * (sq + 1) / 2;
     }
-    std::copy(rows + p, rows + f, dst_rows);
+    copy_ids(rows + p, dst_rows, sq);
     ws.cb_size[si] = q;
     ws.cb_delayed[si] = num_elig - p;
     st.delayed += num_elig - p;
