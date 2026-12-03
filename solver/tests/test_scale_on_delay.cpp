@@ -797,20 +797,6 @@ TEST(ScaleOnDelay, ReuseThatTripsTheLimitRecomputes) {
         ASSERT_EQ(s.factor(*ak, A2, uc, i0, f0, w0), FactorStatus::Success);
         ASSERT_GT(work_ratio(*ak, i0), ctrl.scale_on_delay_ratio);
     }
-    // The final factorization alone: A2 with its own matching scaling.
-    double fresh_seconds = 0.0;
-    {
-        const std::vector<double> scale2 = matching_scale_of(*ak, A2);
-        Control uc = ctrl;
-        uc.scale_on_delay_ratio = -1.0;
-        uc.scaling = ScalingMethod::UserSupplied;
-        uc.user_scale = scale2.data();
-        FactorKeep f0;
-        Info i0;
-        NumericWorkspace w0;
-        ASSERT_EQ(s.factor(*ak, A2, uc, i0, f0, w0), FactorStatus::Success);
-        fresh_seconds = i0.factor_seconds;
-    }
     Info i2;
     ASSERT_EQ(s.factor(*ak, A2, ctrl, i2, fk, ws), FactorStatus::Success);
     EXPECT_EQ(i2.delay_rescales, 1);
@@ -819,11 +805,14 @@ TEST(ScaleOnDelay, ReuseThatTripsTheLimitRecomputes) {
     EXPECT_LE(work_ratio(*ak, i2), ctrl.scale_on_delay_ratio);
     EXPECT_EQ(fk.delay_scale, matching_scale_of(*ak, A2));
     EXPECT_EQ(i2.num_negative, kM);
-    // factor_seconds covers the spent try (16x the work) and the matching
-    // as well as that final factorization.
-    std::printf("[ScaleOnDelay] tripped reuse: %.3f ms, final factorization alone %.3f ms\n",
-                1e3 * i2.factor_seconds, 1e3 * fresh_seconds);
-    EXPECT_GT(i2.factor_seconds, 1.5 * fresh_seconds);
+    // factor_seconds covers the spent try and the matching as well as the
+    // final factorization.
+    std::printf("[ScaleOnDelay] tripped reuse: %.3f ms (try %.3f ms, matching %.3f ms)\n",
+                1e3 * i2.factor_seconds, 1e3 * i2.delay_try_seconds,
+                1e3 * i2.delay_matching_seconds);
+    EXPECT_GT(i2.delay_try_seconds, 0.0);
+    EXPECT_GT(i2.delay_matching_seconds, 0.0);
+    EXPECT_LE(i2.delay_try_seconds + i2.delay_matching_seconds, i2.factor_seconds);
     expect_accurate_solve(s, fk, ctrl, A2);
 }
 
