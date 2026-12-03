@@ -397,6 +397,13 @@ endif()
 add_test(NAME IpmRegularized COMMAND test_ipm_regularized)
 set_tests_properties(IpmRegularized PROPERTIES TIMEOUT 60)
 
+# --- IpmSession shifted scalar path ---
+
+add_executable(test_ipm_scalar test_ipm_scalar.cpp)
+target_link_libraries(test_ipm_scalar PRIVATE smf GTest::gtest_main)
+add_test(NAME IpmScalar COMMAND test_ipm_scalar)
+set_tests_properties(IpmScalar PROPERTIES TIMEOUT 60)
+
 # --- Benchmark adapters tests ---
 
 add_executable(test_benchmark_adapters

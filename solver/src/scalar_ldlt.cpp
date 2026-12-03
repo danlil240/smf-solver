@@ -139,11 +139,22 @@ ErrorCode ScalarLdlt::build(const CscLower &A, std::vector<Int> perm) {
   return ErrorCode::Success;
 }
 
-ErrorCode ScalarLdlt::factor(std::span<const double> values) {
+double ScalarLdlt::factor_work() const noexcept {
+  double w = 0.0;
+  if (!sym_) return w;
+  for (std::size_t j = 0; j + 1 < sym_->lp.size(); ++j) {
+    const double c = static_cast<double>(sym_->lp[j + 1] - sym_->lp[j]);
+    w += c * c;
+  }
+  return w;
+}
+
+ErrorCode ScalarLdlt::factor(std::span<const double> values, std::span<const double> diag_shift) {
   if (!sym_) return ErrorCode::NotInitialised;
   factored_ = false;
   const Symbolic &S = *sym_;
-  if (values.size() != S.nz) return ErrorCode::IllegalValue;
+  if (values.size() != S.nz || (!diag_shift.empty() && diag_shift.size() != z(S.n)))
+    return ErrorCode::IllegalValue;
   num_neg_ = 0;
   zero_pivot_ = -1;
   const Int n = n_;
@@ -166,11 +177,14 @@ ErrorCode ScalarLdlt::factor(std::span<const double> values) {
   // once the row is done.
   const Int *const adiag = S.adiag.data();
   double *const d = d_.data();
+  const Int *const perm = S.perm.data();
+  const double *const shift = diag_shift.empty() ? nullptr : diag_shift.data();
   for (Int k = 0; k < n; ++k) {
     const Int ae = ap[k + 1], re = rp[k + 1];
     for (Int q = ap[k]; q < ae; ++q) y[ac[q]] = v[asrc[q]];
     const Int ds = adiag[k];
     double dk = ds >= 0 ? v[ds] : 0.0;
+    if (shift) dk += shift[perm[k]];
     for (Int q = rp[k]; q < re; ++q) {
       const Int j = rj[q];
       const double yj = y[j];

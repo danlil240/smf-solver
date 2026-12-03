@@ -260,6 +260,12 @@ struct PluginStats
         ipm.static_pivots += st.static_pivots;
         ipm.flops_avoided += st.flops_avoided;
         ipm.reanalyse_seconds += st.reanalyse_seconds;
+        ipm.scalar_kept += st.scalar_kept;
+        ipm.scalar_breakdowns += st.scalar_breakdowns;
+        ipm.scalar_wrong_inertia += st.scalar_wrong_inertia;
+        ipm.scalar_checked += st.scalar_checked;
+        ipm.scalar_stalled += st.scalar_stalled;
+        ipm.scalar_refine_steps += st.scalar_refine_steps;
     }
     ~PluginStats()
     {
@@ -283,6 +289,10 @@ struct PluginStats
                      "flops_avoided=%.6e\n",
                      sessions, ipm.factorizations, ipm.accepted, ipm.aborted, ipm.reanalyses_tried,
                      ipm.reanalyses_adopted, ipm.reanalyses_reverted, ipm.reanalyse_seconds, ipm.flops_avoided);
+        std::fprintf(stderr,
+                     "[smf_ma97] scalar: kept=%d breakdowns=%d wrong_inertia=%d (checked %d) stalled=%d refine_steps=%ld\n",
+                     ipm.scalar_kept, ipm.scalar_breakdowns, ipm.scalar_wrong_inertia, ipm.scalar_checked, ipm.scalar_stalled,
+                     ipm.scalar_refine_steps);
     }
 };
 static PluginStats g_stats;

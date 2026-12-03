@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <cmath>
 
 namespace smf {
 
@@ -53,6 +54,15 @@ ErrorCode IpmSession::analyse(const CscLower& pattern, std::span<const double> v
   input_nnz_ = 0;
   reg_sign_.clear();
   refine_mat_ = RefineMatrix{};
+  scalar_ = ScalarLdlt{};
+  scalar_off_ = false;
+  scalar_active_ = false;
+  scalar_unconfirmed_ = false;
+  scalar_failures_ = 0;
+  scalar_agreed_ = 0;
+  scalar_wrong_in_row_ = 0;
+  scalar_constraints_ = 0;
+  scalar_diag_.clear();
 
   mat_.n = pattern.n;
   mat_.col_ptr = pattern.col_ptr;
@@ -150,6 +160,7 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
   aborted_ = false;
   pending_accept_ = false;
   last_spd_ok_ = false;
+  scalar_active_ = false;
   // Every factor() replaces (or invalidates) the session's factor.
   ++factor_generation_;
   if (mat_.n <= 0) {
@@ -230,12 +241,164 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
     limit = *expected;
 
   ++stats_.factorizations;
+  if (try_scalar()) return IpmFactorStatus::Ok;
   const IpmFactorStatus result = run_factor(limit);
+  // The scalar factor's count differed from the constraint rows': its own
+  // fault when the exact factorization has that count.
+  if (scalar_unconfirmed_ && result == IpmFactorStatus::Ok) {
+    if (info_.num_negative == scalar_constraints_) {
+      scalar_agreed_ = 0;
+      scalar_failure();
+    } else {
+      ++scalar_agreed_;
+    }
+  }
+  scalar_unconfirmed_ = false;
   if (result == IpmFactorStatus::WrongInertia) {
     ++stats_.aborted;
     stats_.flops_avoided += info_.aborted_flops_skipped;
   }
   return result;
+}
+
+void IpmSession::scalar_failure() {
+  if (++scalar_failures_ >= ipm_.scalar_max_failures) scalar_off_ = true;
+}
+
+bool IpmSession::try_scalar() {
+  scalar_unconfirmed_ = false;
+  if (!(ipm_.scalar_shift > 0.0) || scalar_off_ || ipm_.static_mode != StaticMode::Off || ipm_.reanalyse ||
+      !ak_ || ak_->slack || factor_ctrl_.matrix_type == MatrixType::RealSymmetricPositiveDefinite ||
+      (factor_ctrl_.scaling != ScalingMethod::None && factor_ctrl_.scaling != ScalingMethod::UserSupplied))
+    return false;
+  const auto t0 = std::chrono::steady_clock::now();
+  const CscLower& A = ak_->cleaned;
+  const std::size_t n = static_cast<std::size_t>(mat_.n);
+  // The values in the cleaned pattern's order (duplicates summed).
+  if (ak_->orig_to_clean_idx.empty()) {
+    scalar_values_.assign(mat_.values.begin(), mat_.values.end());
+  } else {
+    scalar_values_.assign(A.row_idx.size(), 0.0);
+    for (std::size_t k = 0; k < mat_.values.size(); ++k)
+      if (const Int c = ak_->orig_to_clean_idx[k]; c >= 0)
+        scalar_values_[static_cast<std::size_t>(c)] += mat_.values[k];
+  }
+  if (scalar_diag_.empty()) {
+    // A matching order pairs a constraint with a variable, which the
+    // shifted factor does not need: AMD there, else the analysis' order.
+    const ErrorCode ec = info_.ordering_used == static_cast<int>(OrderingMethod::Matching)
+                             ? scalar_.analyse(A)
+                             : scalar_.analyse(A, ak_->perm);
+    if (ec != ErrorCode::Success || scalar_.factor_work() > ipm_.scalar_max_work) {
+      scalar_ = ScalarLdlt{};
+      scalar_off_ = true;
+      return false;
+    }
+    std::vector<double> diag(n, 0.0);
+    for (std::size_t j = 0; j < n; ++j)
+      for (Int p = A.col_ptr[j]; p < A.col_ptr[j + 1]; ++p)
+        if (A.row_idx[static_cast<std::size_t>(p)] == static_cast<Int>(j))
+          diag[j] = scalar_values_[static_cast<std::size_t>(p)];
+    scalar_diag_.resize(n);
+    scalar_constraints_ = 0;
+    for (std::size_t j = 0; j < n; ++j) {
+      const bool constraint = !(diag[j] > 0.0);
+      scalar_constraints_ += constraint ? 1 : 0;
+      scalar_diag_[j] = constraint ? -ipm_.scalar_shift : ipm_.scalar_shift;
+    }
+  }
+  if (scalar_.factor(scalar_values_, scalar_diag_) != ErrorCode::Success) {
+    ++stats_.scalar_breakdowns;
+    scalar_failure();
+    return false;
+  }
+  if (scalar_.num_negative() != scalar_constraints_) {
+    ++stats_.scalar_wrong_inertia;
+    ++scalar_wrong_in_row_;
+    if (scalar_agreed_ < ipm_.scalar_confirm || scalar_wrong_in_row_ % ipm_.scalar_confirm_every == 0) {
+      ++stats_.scalar_checked;
+      scalar_unconfirmed_ = true;
+      return false;
+    }
+  } else {
+    scalar_wrong_in_row_ = 0;
+  }
+  ++stats_.scalar_kept;
+  scalar_active_ = true;
+  solvable_ = true;
+  pending_accept_ = true;
+  info_.status = ErrorCode::Success;
+  info_.factor_status = FactorStatus::Success;
+  info_.scalar_path = 1;
+  info_.num_negative = static_cast<int>(scalar_.num_negative());
+  info_.num_positive = static_cast<int>(mat_.n) - info_.num_negative;
+  info_.num_zero = 0;
+  info_.numerical_rank = static_cast<int>(mat_.n);
+  info_.inertia_exact = true;
+  info_.delayed_pivots = 0;
+  info_.static_pivots = 0;
+  info_.two_by_two_pivots = 0;
+  info_.actual_factor_entries = scalar_.factor_entries() + mat_.n;
+  info_.actual_flops = 2.0 * scalar_.factor_work();
+  info_.front_work = 0.0;
+  info_.aborted_flops_skipped = 0.0;
+  info_.threads_used = 1;
+  info_.factor_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  return true;
+}
+
+bool IpmSession::scalar_solve(double* b, int nrhs) {
+  const CscLower& A = ak_->cleaned;
+  const std::size_t n = static_cast<std::size_t>(mat_.n);
+  const Int* const cp = A.col_ptr.data();
+  const Int* const ri = A.row_idx.data();
+  const double* const v = scalar_values_.data();
+  scalar_x_.assign(b, b + n * static_cast<std::size_t>(nrhs));
+  scalar_r_.resize(n);
+  double* const r = scalar_r_.data();
+  for (int k = 0; k < nrhs; ++k) {
+    const double* const rhs = b + n * static_cast<std::size_t>(k);
+    double* const x = scalar_x_.data() + n * static_cast<std::size_t>(k);
+    double bn = 0.0;
+    for (std::size_t i = 0; i < n; ++i) bn = std::max(bn, std::fabs(rhs[i]));
+    // IPOPT's residual ratio; leaves b - A x in r. Not finite: a huge value.
+    const auto ratio = [&] {
+      std::copy(rhs, rhs + n, r);
+      for (std::size_t c = 0; c < n; ++c) {
+        const double xc = x[c];
+        double s = 0.0;
+        const Int pe = cp[c + 1];
+        for (Int p = cp[c]; p < pe; ++p) {
+          const std::size_t i = static_cast<std::size_t>(ri[p]);
+          if (i != c) r[i] -= v[p] * xc;
+          s += v[p] * x[i];
+        }
+        r[c] -= s;
+      }
+      double rn = 0.0, xn = 0.0, bad = 0.0;
+      for (std::size_t i = 0; i < n; ++i) {
+        rn = std::max(rn, std::fabs(r[i]));
+        xn = std::max(xn, std::fabs(x[i]));
+        bad += 0.0 * (r[i] + x[i]);  // NaN when either is not finite
+      }
+      if (bad != 0.0) return HUGE_VAL;
+      const double den = std::min(xn, 1e6 * bn) + bn;
+      return den > 0.0 ? rn / den : 0.0;
+    };
+    scalar_.solve(x, scalar_work_);
+    double now = ratio();
+    for (int it = 0; now > ipm_.scalar_refine_tol; ++it) {
+      if (it == ipm_.scalar_refine_max || now == HUGE_VAL) return false;
+      const double before = now;
+      scalar_.solve(r, scalar_work_);
+      for (std::size_t i = 0; i < n; ++i) x[i] += r[i];
+      ++stats_.scalar_refine_steps;
+      now = ratio();
+      if (now > ipm_.scalar_refine_tol && !(now < 0.5 * before)) return false;
+    }
+  }
+  std::copy(scalar_x_.begin(), scalar_x_.end(), b);
+  return true;
 }
 
 IpmFactorStatus IpmSession::run_factor(int max_negative_pivots) {
@@ -387,6 +550,28 @@ int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
   // Safety: the caller wants to solve with a factor that stopped early (a
   // wrong expectation). Factor the same values in full first.
   if (aborted_ && ak_) run_factor(-1);
+  if (scalar_active_) {
+    if (b == nullptr || n != mat_.n || nrhs < 1) {
+      solve_info_.status = ErrorCode::IllegalValue;
+      return static_cast<int>(ErrorCode::IllegalValue);
+    }
+    if (job == SolveJob::Full) {
+      if (scalar_solve(b, nrhs)) {
+        solve_info_.status = ErrorCode::Success;
+        if (pending_accept_) {
+          ++stats_.accepted;
+          pending_accept_ = false;
+          if (ipm_.learn_inertia) expected_neg_ = info_.num_negative;
+        }
+        return 0;
+      }
+      ++stats_.scalar_stalled;
+      scalar_failure();
+    }
+    // Continue with the multifrontal factor of the same values.
+    scalar_active_ = false;
+    run_factor(-1);
+  }
   if (!solvable_) {
     solve_info_.status = ErrorCode::NotInitialised;
     return static_cast<int>(ErrorCode::NotInitialised);

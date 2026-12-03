@@ -137,6 +137,7 @@ Plugin settings come from environment variables, each read once per process:
 | `SMF_NUM_THREADS` | Thread count. Unset: `OMP_NUM_THREADS`, else the machine's performance cores |
 | `SMF_PIVOTING=static` | Fast mode, see below |
 | `SMF_SLACK_ELIM=on` | Slack-pair elimination, see below |
+| `SMF_IPM_SCALAR=1` | Shifted scalar factorization for small, very sparse problems, see below |
 | `SMF_PLUGIN_STATS=1` | Call statistics on stderr (`2`: one line per factorization) |
 
 IPOPT's `ma97_*` options (ordering, scaling, pivot threshold) reach smf as they would reach MA97.
@@ -206,6 +207,12 @@ The library itself reads no environment variables. Only the plugin and the harne
 | Benchmark harness | `SMF_SLACK_ELIM=on` on every track (it runs only on the ipopt tracks' thresholds) |
 
 The C API keeps the default threshold `pivot_u = 0.01`, where the elimination never runs.
+
+### Opt-in shifted scalar factorization
+
+`SMF_IPM_SCALAR=1` (in C++, `IpmControl::scalar_shift = 1e-8`; off by default) makes the IPOPT plugin try a scalar LDLᵀ without fronts or pivoting first. It shifts the diagonal by 1e-8, up on primal rows and down on constraint rows, and refines each solution against the unshifted matrix. A pivot breakdown, a refinement that stalls, or an inertia that the multifrontal factorization contradicts falls back to multifrontal. After three such failures the pattern stays multifrontal. The scalar path does not run while slack-pair elimination is active.
+
+Use it together with `SMF_SLACK_ELIM=auto`. On 27 held-out runs of five robotics planners (1 thread, KKT systems of 6k to 73k unknowns), adding it to that setting took IPOPT's total time to 0.83x as a geometric mean, with all runs solved. The gain came from the two planners where slack elimination does not apply (0.66x on each); the other three did not change. With slack elimination off the mean was 0.81x, but one planner (quadrotor in a forest) needed 1.33x the iterations and 1.19x the time. The solutions are less exact than the default's, so IPOPT can take another path and, on nonconvex problems, reach another local solution.
 
 ## Where it stands
 
