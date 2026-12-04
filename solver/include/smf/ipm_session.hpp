@@ -71,6 +71,7 @@ struct IpmStats {
   int scalar_wrong_inertia = 0;    // negative count not the constraint rows'
   int scalar_checked = 0;          // of those, decided by the multifrontal factorization
   int scalar_stalled = 0;          // a solve whose refinement missed the target: refactored
+  int scalar_contradicted = 0;     // refactored for a solve, with another inertia than factor() reported
   long scalar_refine_steps = 0;
 };
 
@@ -153,11 +154,18 @@ struct IpmStats {
 ///    its own refinement sets a smaller one. When the refinement
 ///    stalls, the same values are factored by the multifrontal path and
 ///    the solve is repeated with that factor. Partial solves do the same.
+///    The exact inertia may then differ from the one factor() reported (an
+///    eigenvalue smaller than the shift). The solve still succeeds, as it
+///    solves the caller's system, but the factor is not accepted or learned
+///    from, IpmStats::scalar_contradicted counts it, and inertia() is the
+///    exact one from then on: a caller that can still reject the step
+///    compares it after solve().
 /// A breakdown, a stall, and a negative count the multifrontal factor does
 /// not confirm are failures; after scalar_max_failures of them the pattern
 /// stays on the multifrontal path. Not used for positive definite matrices,
-/// with a scaling to be computed, a slack plan, re-analysis or a static
-/// mode. A scale passed for reuse is not applied to the scalar factor.
+/// with a scaling to be computed, diagonal regularization (Control::
+/// reg_diag_sign), a slack plan, re-analysis or a static mode. A scale passed
+/// for reuse is not applied to the scalar factor.
 ///
 /// Control::pivoting = Pivoting::Static (the opt-in fast mode, any static
 /// mode): every full solve with a static-path factor (FactorKeep::

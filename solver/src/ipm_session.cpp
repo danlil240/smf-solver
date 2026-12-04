@@ -269,6 +269,7 @@ bool IpmSession::try_scalar() {
   scalar_unconfirmed_ = false;
   if (!(ipm_.scalar_shift > 0.0) || scalar_off_ || ipm_.static_mode != StaticMode::Off || ipm_.reanalyse ||
       !ak_ || ak_->slack || factor_ctrl_.matrix_type == MatrixType::RealSymmetricPositiveDefinite ||
+      (factor_ctrl_.reg_diag_sign != nullptr && factor_ctrl_.reg_diag_tol > 0.0) ||
       (factor_ctrl_.scaling != ScalingMethod::None && factor_ctrl_.scaling != ScalingMethod::UserSupplied))
     return false;
   const auto t0 = std::chrono::steady_clock::now();
@@ -570,7 +571,14 @@ int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
     }
     // Continue with the multifrontal factor of the same values.
     scalar_active_ = false;
+    const int reported = info_.num_negative;
     run_factor(-1);
+    // The exact inertia is not the one factor() reported: the solve is
+    // right for these values, but the caller never accepted this inertia.
+    if (solvable_ && (info_.num_negative != reported || info_.num_zero != 0)) {
+      ++stats_.scalar_contradicted;
+      pending_accept_ = false;
+    }
   }
   if (!solvable_) {
     solve_info_.status = ErrorCode::NotInitialised;

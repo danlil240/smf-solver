@@ -204,6 +204,54 @@ TEST(IpmScalar, StalledRefinementRefactorsThenGivesUp) {
     EXPECT_EQ(s.info().scalar_path, 1);
 }
 
+TEST(IpmScalar, ContradictedInertiaIsNotAccepted) {
+    // The second matrix' first eigenvalue is negative, but smaller than the
+    // shift that makes its pivot positive.
+    CscLower A;
+    A.n = 2;
+    A.col_ptr = {0, 1, 2};
+    A.row_idx = {0, 1};
+    A.values = {1.0, -1.0};
+    IpmSession s;
+    ASSERT_EQ(s.analyse(A, {}, ipopt_like(), scalar_on()), ErrorCode::Success);
+    ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+    std::vector<double> b{1.0, 1.0};
+    ASSERT_EQ(s.solve(b.data(), 2, 1), 0);
+    EXPECT_EQ(s.stats().accepted, 1);
+    A.values[0] = -1e-10;
+    ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+    ASSERT_EQ(s.info().scalar_path, 1);
+    EXPECT_EQ(s.inertia().negative, 1);
+    b = {1.0, 1.0};
+    ASSERT_EQ(s.solve(b.data(), 2, 1), 0);
+    EXPECT_NEAR(b[0] * 1e-10, -1.0, 1e-12);
+    EXPECT_NEAR(b[1], -1.0, 1e-12);
+    EXPECT_EQ(s.inertia().negative, 2);
+    EXPECT_EQ(s.stats().scalar_contradicted, 1);
+    EXPECT_EQ(s.stats().accepted, 1);
+    EXPECT_EQ(s.expected_negatives(), 1);
+}
+
+TEST(IpmScalar, NotWithDiagonalRegularization) {
+    CscLower A;
+    A.n = 2;
+    A.col_ptr = {0, 1, 2};
+    A.row_idx = {0, 1};
+    A.values = {1.0, -1.0};
+    const std::vector<int8_t> sign{1, -1};
+    Control c = ipopt_like();
+    c.reg_diag_sign = sign.data();
+    c.reg_diag_tol = 1.0;
+    IpmSession s;
+    ASSERT_EQ(s.analyse(A, {}, c, scalar_on()), ErrorCode::Success);
+    ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+    EXPECT_EQ(s.info().scalar_path, 0);
+    std::vector<double> b{1.0, 1.0};
+    ASSERT_EQ(s.solve(b.data(), 2, 1), 0);
+    EXPECT_NEAR(b[0], 0.5, 1e-12);
+    EXPECT_NEAR(b[1], -0.5, 1e-12);
+}
+
 TEST(IpmScalar, PartialSolvesUseTheMultifrontalFactor) {
     const CscLower A = saddle(kNx, kM, 7);
     const std::size_t n = static_cast<std::size_t>(A.n);
