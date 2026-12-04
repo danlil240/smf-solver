@@ -264,24 +264,26 @@ template <int W> bool LaneSolver<W>::violation_at_most(int w, double limit, doub
     return true;
 }
 
-/// A distance lost to rounding moves the bound, as in IPOPT. Returns whether one did.
+/// A distance lost to rounding moves the bound, as in IPOPT, but at least to the next number. Returns whether one did.
 template <int W> bool LaneSolver<W>::move_bounds(T smallest) {
     alignas(64) double v[W];
     smallest.store(v);
     bool moved = false;
     for (int w = 0; w < W; ++w) {
-        const double least = kEpsilon * std::min(1.0, mu_[w]);
+        const double least = least_distance(mu_[w]);
         if (v[w] >= least || (lanes_[w].phase != Phase::Iterate && lanes_[w].phase != Phase::Refactor)) continue;
         moved = true;
         const auto fix = [&](const Array &v_, const std::vector<int> &index, const Array &bound, const Array &z,
                              double sign) {
             for (int k = 0; k < count(index); ++k) {
                 double &b = at(bound, k, w);
-                const double q = sign * (b - at(v_, index[static_cast<std::size_t>(k)], w));
+                const double value = at(v_, index[static_cast<std::size_t>(k)], w), q = sign * (b - value);
                 if (q >= least) continue;
                 const double room = std::pow(kEpsilon, 0.75) * std::max(1.0, std::fabs(b)) + std::max(q, 0.0);
                 const double wanted = std::min(std::max(mu_[w] / at(z, k, w), least), room);
                 b += sign * (wanted - q);
+                if (sign * (b - value) < least)
+                    b = std::nextafter(value, sign * std::numeric_limits<double>::infinity());
             }
         };
         fix(x, m_.x_lower, bxl, zxl, -1.0);

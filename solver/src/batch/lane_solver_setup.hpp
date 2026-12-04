@@ -165,7 +165,9 @@ template <int W> void LaneSolver<W>::finish(int w, Status status) {
     const Lane &l = lanes_[w];
     const auto problem = static_cast<std::size_t>(l.problem);
     if (!solved_[problem]) {
-        if (status == Status::RestorationFailed && l.kept.any) {
+        const bool no_way_on =
+            status == Status::RestorationFailed || status == Status::TinyStep || status == Status::StepFailed;
+        if (no_way_on && l.kept.any) {
             keep_point(w, false);
             status = Status::Acceptable;
         }

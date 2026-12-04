@@ -342,8 +342,12 @@ private:
     void leave_restoration(int w);
     void best_np(int w, double mu);
     void reset_np(int w);
+    /// Smallest distance to a bound that counts. A smaller one was lost to rounding: it says nothing about the
+    /// multiplier, and move_bounds() moves the bound.
+    static double least_distance(double mu) { return kEpsilon * std::min(1.0, mu); }
     static void clamp_multiplier(double &z, double mu, double distance) {
-        const double c = mu / std::max(distance, kTiny);
+        if (distance < least_distance(mu)) return;
+        const double c = mu / distance;
         z = std::min(std::max(z, c / kSigma), c * kSigma);
     }
 };

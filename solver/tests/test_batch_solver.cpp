@@ -301,6 +301,43 @@ TEST(BatchSolver, RestorationPhase) {
     EXPECT_LT(kkt_error(s, d, r), 1e-5);
 }
 
+struct FarBounds { // x[0] and the row end on their bounds
+    static constexpr int num_vars = 3, num_params = 1, num_rows = 1;
+    template <class T, class P> static void eval(const T *x, const P *, T &f, T *g) {
+        const T a = x[2] - 1.0;
+        f = 2.0 * x[0] + 3.0 * x[1] + a * a;
+        g[0] = x[1] + x[2];
+    }
+    static Data data(double bound) {
+        return {{bound + 5.0, bound + 5.0, 0}, {bound, -kInf, -kInf}, {kInf, kInf, kInf}, {bound}, {kInf}, {0}};
+    }
+};
+
+// Close to the solution, the distance to a large bound is less than the spacing of the numbers there.
+TEST(BatchSolver, DistancesLostToRounding) {
+    std::vector<Data> d;
+    for (const double bound : {1.0, 1e4, 1e6, 1e7, -1e7, 1e8, -1e8, 1e9}) d.push_back(FarBounds::data(bound));
+    for (const int lanes : {1, 4}) {
+        Options o;
+        o.lanes = lanes;
+        o.race = false;
+        BatchSolver solver(single<FarBounds>(), d[0], o);
+        const std::vector<Result> r = solver.solve(problems(d));
+        for (std::size_t i = 0; i < d.size(); ++i) {
+            const double bound = d[i].x_lower[0];
+            EXPECT_TRUE(r[i].ok());
+            EXPECT_EQ(r[i].starts, 1);
+            EXPECT_NEAR(r[i].x[0], bound, 2e-4);
+            EXPECT_NEAR(r[i].x[1] + r[i].x[2], bound, 2e-4);
+            EXPECT_NEAR(r[i].x_lower_mult[0], 2.0, 1e-6);
+            EXPECT_NEAR(r[i].row_mult[0], -3.0, 1e-6);
+            if (std::fabs(bound) < 5e7) { // beyond, the spacing times the multiplier is more than the tolerance
+                EXPECT_EQ(std::string(to_string(r[i].status)), std::string(to_string(Status::Solved)));
+            }
+        }
+    }
+}
+
 struct Logarithm {
     static constexpr int num_vars = 1, num_params = 1, num_rows = 1;
     template <class T, class P> static void eval(const T *x, const P *p, T &f, T *g) {

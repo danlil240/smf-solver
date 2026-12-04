@@ -545,10 +545,10 @@ template <int W> void LaneSolver<W>::accept(const bool *accepted) {
         ratio = select(M::from(renewed), longest, ratio);
     }
     const T alpha_z = select(am, select(ta < ratio, ta / ratio, one), zero), lowest = 1.0 / kSigma, highest = kSigma,
-            tiny = kTiny;
+            least = T(kEpsilon) * min(one, mu);
     const auto next = [&](T z, T distance, T step, T new_distance) SMF_BATCH_INLINE_LAMBDA {
-        const T z1 = fma(alpha_z, (mu - z * (distance + step)) / distance, z), c = mu / max(new_distance, tiny);
-        return select(am, min(max(z1, c * lowest), c * highest), z);
+        const T z1 = fma(alpha_z, (mu - z * (distance + step)) / distance, z), c = mu / new_distance;
+        return select(am, select(new_distance < least, z1, min(max(z1, c * lowest), c * highest)), z);
     };
     each(x_segments_, [&]<bool LOWER, bool UPPER>(int i, int l, int u) {
         const T q = get(trial_x, i), d = get(step_x, i), before = get(x, i);
