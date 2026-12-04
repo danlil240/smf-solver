@@ -22,18 +22,26 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ninja-build libopenblas-dev libsuitesparse-dev pkg-config python3-pytest
+            ninja-build libopenblas-dev libsuitesparse-dev pkg-config python3-pytest python3-venv
+
+      # For the block functions that test_batch_casadi generates while building.
+      - name: Install CasADi
+        run: |
+          python3 -m venv "$RUNNER_TEMP/casadi"
+          "$RUNNER_TEMP/casadi/bin/pip" install casadi numpy
 
       - name: Configure & build
         run: |
           cmake -S solver -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$PWD/install" \
+            -DPython3_EXECUTABLE="$RUNNER_TEMP/casadi/bin/python" \
             -DSMF_USE_MKL=OFF \
             -DSMF_MARCH=x86-64-v3 \
             -DSMF_BUILD_C_API=ON \
             -DSMF_BUILD_MA97_PLUGIN=ON \
             -DSMF_BUILD_TESTS=ON \
+            -DSMF_BUILD_BATCH=ON \
             -DSMF_BUILD_BENCHMARKS=OFF
           cmake --build build -j
 
@@ -89,6 +97,42 @@ jobs:
           cmake --build /tmp/smf_cmake_consumer/build
           LD_LIBRARY_PATH="$PWD/install/lib" /tmp/smf_cmake_consumer/build/app
 
+          # C++ consumer of the static libraries
+          mkdir -p /tmp/smf_cxx_consumer
+          cat > /tmp/smf_cxx_consumer/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.20)
+          project(smf_cxx_consumer CXX)
+          set(CMAKE_CXX_STANDARD 20)
+          find_package(smf CONFIG REQUIRED)
+          add_executable(app main.cpp)
+          target_link_libraries(app PRIVATE smf::smf_batch)
+          EOF
+          cat > /tmp/smf_cxx_consumer/main.cpp <<'EOF'
+          #include <smf/batch/block_function.hpp>
+          #include <cstdio>
+          struct Closest {
+            static constexpr int num_vars = 2, num_params = 2, num_rows = 1;
+            template <class T, class P> static void eval(const T *x, const P *p, T &objective, T *row) {
+              objective = (x[0] - p[0]) * (x[0] - p[0]) + (x[1] - p[1]) * (x[1] - p[1]);
+              row[0] = x[0] * x[0] + x[1] * x[1];
+            }
+          };
+          int main() {
+            using namespace smf::batch;
+            const Structure s{2, 1, 2, {block_type<Closest>()}, {{0, {0, 1}, {0}, {0, 1}}}};
+            const std::vector<double> start{2, 2}, lo{-1e20, -1e20}, up{1e20, 1e20}, row_lo{1}, row_up{1e20}, target{0.3, 0.4};
+            const std::vector<Problem> problems(5, Problem{start, lo, up, row_lo, row_up, target});
+            for (const Result &r : BatchSolver(s, problems[0]).solve(problems)) {
+              std::printf("%.9f %.9f\n", r.x[0], r.x[1]);
+              if (!r.ok() || std::abs(r.x[0] - 0.6) > 1e-6 || std::abs(r.x[1] - 0.8) > 1e-6) return 1;
+            }
+            return 0;
+          }
+          EOF
+          cmake -S /tmp/smf_cxx_consumer -B /tmp/smf_cxx_consumer/build -G Ninja             -DCMAKE_PREFIX_PATH="$PWD/install"
+          cmake --build /tmp/smf_cxx_consumer/build
+          /tmp/smf_cxx_consumer/build/app
+
           # Verify SMF_INSTALL_STATIC_LIBS=OFF omits static archives while keeping CMake config working
           cmake -S solver -B build -DSMF_INSTALL_STATIC_LIBS=OFF -DCMAKE_INSTALL_PREFIX="$PWD/install-shared"
           cmake --install build
@@ -143,6 +187,7 @@ jobs:
             -DSMF_BUILD_C_API=ON \
             -DSMF_BUILD_MA97_PLUGIN=ON \
             -DSMF_BUILD_TESTS=ON \
+            -DSMF_BUILD_BATCH=ON \
             -DSMF_BUILD_BENCHMARKS=OFF
           cmake --build build -j
 
@@ -212,6 +257,7 @@ jobs:
             -DSMF_BUILD_C_API=ON \
             -DSMF_BUILD_MA97_PLUGIN=ON \
             -DSMF_BUILD_TESTS=ON \
+            -DSMF_BUILD_BATCH=ON \
             -DSMF_BUILD_BENCHMARKS=OFF
           cmake --build build --config Release --parallel
 
@@ -277,6 +323,7 @@ jobs:
             -DSMF_BUILD_MA97_PLUGIN=ON ^
             -DSMF_INSTALL_STATIC_LIBS=OFF ^
             -DSMF_BUILD_TESTS=ON ^
+            -DSMF_BUILD_BATCH=ON ^
             -DSMF_BUILD_BENCHMARKS=OFF ^
             -DSMF_DEPS_DLL_DIR= ^
             -DSMF_MSVC_ARCH=

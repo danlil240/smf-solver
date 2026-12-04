@@ -44,6 +44,7 @@ option(SMF_BUILD_IPOPT_ADAPTER "Build smf IPOPT TSymLinearSolver adapter" OFF)
 option(SMF_BUILD_C_API         "Build shared C ABI library (libsmf_c) and pkg-config file" ON)
 option(SMF_BUILD_CHOLMOD_COMPARE "Build CHOLMOD comparison tests (ON if CHOLMOD found)" OFF)
 option(SMF_BUILD_MA97_PLUGIN   "Build libsmf_ma97.so HSL MA97 plugin (IPOPT dynamic loader)" ON)
+option(SMF_BUILD_BATCH         "Build smf_batch, a solver for many nonlinear programs of one structure" OFF)
 option(SMF_REQUIRE_BENCHMARK_BASELINES "Fail configuration/execution when required benchmark baselines are missing" OFF)
 set(SMF_REQUIRED_BASELINES "" CACHE STRING "Semicolon-separated list of required baseline solvers when SMF_REQUIRE_BENCHMARK_BASELINES=ON")
 
@@ -689,6 +690,48 @@ target_compile_definitions(smf PRIVATE
     $<$<BOOL:${SMF_MKL_HAS_GEMMTR}>:SMF_MKL_HAS_GEMMTR=1>
 )
 
+# ---- Batch NLP solver (optional) ----------------------------------------
+# smf_batch solves many nonlinear programs of one structure at a time, one per
+# SIMD lane. Its lane width follows the instruction set of the build.
+if(SMF_BUILD_BATCH)
+    find_package(Threads REQUIRED)
+    add_library(smf_batch STATIC
+        src/batch/batch_solver.cpp
+        src/batch/cache.cpp
+        src/batch/condensed_kkt.cpp
+        src/batch/lane_ldlt.cpp
+        src/batch/lane_solver_1.cpp
+        src/batch/lane_solver_2.cpp
+        src/batch/lane_solver_4.cpp
+        src/batch/lane_solver_8.cpp
+        src/batch/model.cpp)
+    target_include_directories(smf_batch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(smf_batch PUBLIC smf ${CMAKE_THREAD_LIBS_INIT})
+    set_property(TARGET smf_batch PROPERTY POSITION_INDEPENDENT_CODE ON)
+    # A lane's result must not depend on how wide the registers are, so the
+    # compiler may not fuse multiplications and additions on its own.
+    if(NOT MSVC)
+        set(SMF_BATCH_NO_CONTRACTION -ffp-contract=off)
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        set(SMF_BATCH_NO_CONTRACTION /clang:-ffp-contract=off)
+    endif()
+    target_compile_options(smf_batch PRIVATE ${SMF_BATCH_NO_CONTRACTION})
+
+    # Block functions generated from CasADi expressions: one test and one benchmark.
+    if(SMF_BUILD_TESTS OR SMF_BUILD_BENCHMARKS)
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            execute_process(COMMAND ${Python3_EXECUTABLE} -c "import casadi, numpy"
+                RESULT_VARIABLE _smf_casadi OUTPUT_QUIET ERROR_QUIET)
+        endif()
+        if(DEFINED _smf_casadi AND _smf_casadi EQUAL 0)
+            set(SMF_PYTHON_HAS_CASADI TRUE)
+        else()
+            set(SMF_PYTHON_HAS_CASADI FALSE)
+            message(STATUS "smf: Python 3 with CasADi and NumPy not found -- test_batch_casadi and bench_batch_planners disabled")
+        endif()
+    endif()
+endif()
 
 if(SMF_BUILD_TESTS)
     add_subdirectory(tests)
@@ -758,6 +801,12 @@ if(SMF_INSTALL_STATIC_LIBS)
     if(TARGET smf_metis)
         list(APPEND _smf_dev_install_targets smf_metis)
     endif()
+    if(TARGET smf_batch)
+        list(APPEND _smf_dev_install_targets smf_batch)
+        set(_smf_header_filter "")
+    else()
+        set(_smf_header_filter PATTERN "batch" EXCLUDE)
+    endif()
     install(TARGETS ${_smf_dev_install_targets} EXPORT smfTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT development
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT development
@@ -780,7 +829,8 @@ endif()
 if(SMF_INSTALL_STATIC_LIBS)
     install(DIRECTORY include/
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-        COMPONENT development)
+        COMPONENT development
+        ${_smf_header_filter})
 elseif(TARGET smf_c)
     install(FILES include/smf/smf_c.h
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/smf
@@ -805,6 +855,19 @@ install(EXPORT smfTargets
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/smf
     COMPONENT development)
 
+set(SMF_LINKS_OPENMP OFF)
+if(SMF_ENABLE_OPENMP AND TARGET OpenMP::OpenMP_CXX)
+    set(SMF_LINKS_OPENMP ON)
+endif()
+set(SMF_LINKS_SYSTEM_METIS OFF)
+if(SMF_HAS_METIS AND NOT SMF_METIS_THREADSAFE)
+    set(SMF_LINKS_SYSTEM_METIS ON)
+endif()
+if(SMF_INSTALL_STATIC_LIBS)
+    install(FILES cmake/FindSuiteSparseAMD.cmake cmake/FindMETIS.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/smf
+        COMPONENT development)
+endif()
 configure_package_config_file(
     cmake/smfConfig.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/smfConfig.cmake
@@ -867,6 +930,7 @@ message(STATUS "  Build tests   : ${SMF_BUILD_TESTS}")
 message(STATUS "  Build benchmarks: ${SMF_BUILD_BENCHMARKS}")
 message(STATUS "  C API wrapper : ${SMF_BUILD_C_API}")
 message(STATUS "  MA97 plugin   : ${SMF_BUILD_MA97_PLUGIN}")
+message(STATUS "  Batch solver  : ${SMF_BUILD_BATCH}")
 message(STATUS "  CHOLMOD tests : ${SMF_BUILD_CHOLMOD_COMPARE}")
 message(STATUS "  Sanitizers    : ${SMF_SANITIZE}")
 message(STATUS "")

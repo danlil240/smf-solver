@@ -567,3 +567,32 @@ add_test(NAME PhaseTrace COMMAND test_phase_trace)
 add_executable(test_slack_elimination test_slack_elimination.cpp)
 target_link_libraries(test_slack_elimination PRIVATE smf GTest::gtest_main)
 add_test(NAME SlackElimination COMMAND test_slack_elimination)
+
+# --- Batch solver (SMF_BUILD_BATCH) ---
+
+if(SMF_BUILD_BATCH)
+    foreach(_test math ldlt solver)
+        add_executable(test_batch_${_test} test_batch_${_test}.cpp)
+        target_include_directories(test_batch_${_test} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+        target_compile_options(test_batch_${_test} PRIVATE ${SMF_BATCH_NO_CONTRACTION})
+        target_link_libraries(test_batch_${_test} PRIVATE smf_batch GTest::gtest_main)
+    endforeach()
+    add_test(NAME BatchMath COMMAND test_batch_math)
+    add_test(NAME BatchLdlt COMMAND test_batch_ldlt)
+    add_test(NAME BatchSolver COMMAND test_batch_solver)
+
+    # Generated block functions: needs Python with CasADi at build time.
+    set(_blocks_py ${PROJECT_SOURCE_DIR}/../tools/batch)
+    if(SMF_PYTHON_HAS_CASADI AND EXISTS ${_blocks_py}/casadi_blocks.py)
+        set(_blocks_hpp ${CMAKE_CURRENT_BINARY_DIR}/generated/generated_blocks.hpp)
+        add_custom_command(OUTPUT ${_blocks_hpp}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/batch_casadi_blocks.py ${_blocks_py} ${_blocks_hpp}
+            DEPENDS batch_casadi_blocks.py ${_blocks_py}/casadi_blocks.py
+            VERBATIM)
+        add_executable(test_batch_casadi test_batch_casadi.cpp ${_blocks_hpp})
+        target_include_directories(test_batch_casadi PRIVATE
+            ${CMAKE_CURRENT_BINARY_DIR}/generated ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+        target_link_libraries(test_batch_casadi PRIVATE smf_batch GTest::gtest_main)
+        add_test(NAME BatchCasadi COMMAND test_batch_casadi)
+    endif()
+endif()
