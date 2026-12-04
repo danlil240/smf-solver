@@ -47,9 +47,9 @@ namespace {
 /// and the factor.
 std::size_t bytes_per_lane(const Model &m, const CondensedKkt &kkt) {
     const auto z = [](int n) { return static_cast<std::size_t>(n); };
-    const std::size_t vectors = 9 * z(m.num_free) + 11 * z(m.num_ineq) + 10 * z(m.num_rows) + 3 * z(m.num_bounds()) +
-                                z(m.num_params) + 3 * z(kkt.size());
-    return sizeof(double) * (vectors + z(m.num_jac) + z(m.num_hess) + kkt.entries() + kkt.symbolic().panel_size +
+    const std::size_t vectors = 7 * z(m.num_free) + 6 * z(m.num_ineq) + 5 * z(m.num_rows) + z(m.num_eq) +
+                                2 * z(m.num_bounds()) + z(m.num_params) + 3 * z(kkt.size());
+    return sizeof(double) * (vectors + z(m.num_jac) + z(m.num_hess) + kkt.sums() + kkt.symbolic().panel_size +
                              kkt.symbolic().schur_size);
 }
 

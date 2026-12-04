@@ -445,8 +445,9 @@ TEST(BatchSolver, ResultsDoNotDependOnTheBatch) {
 TEST(BatchSolver, LanesThatSuitTheCache) {
     const int all[] = {1, 2, 4, 8}, only_wide[] = {4, 8};
     EXPECT_EQ(choose_lanes(all, 100, 0), 8); // unknown cache
-    EXPECT_EQ(choose_lanes(all, 100, 800), 8);
-    EXPECT_EQ(choose_lanes(all, 100, 799), 4);
+    EXPECT_EQ(choose_lanes(all, 100, 1068), 8);
+    EXPECT_EQ(choose_lanes(all, 100, 1064), 4);
+    EXPECT_EQ(choose_lanes(all, 100, 400), 4);
     EXPECT_EQ(choose_lanes(all, 100, 399), 2);
     EXPECT_EQ(choose_lanes(all, 100, 100), 2);
     EXPECT_EQ(choose_lanes(all, 100, 99), 1);

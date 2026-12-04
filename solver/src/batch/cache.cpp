@@ -110,9 +110,10 @@ std::size_t cache_per_thread(int threads) {
 }
 
 int choose_lanes(std::span<const int> available, std::size_t bytes_per_lane, std::size_t cache) {
+    const auto limit = [&](int w) { return w > 4 ? cache / 4 * 3 : w == 2 ? 2 * cache : cache; };
     int lanes = available.front();
     for (const int w : available)
-        if (!cache || static_cast<std::size_t>(w) * bytes_per_lane <= (w == 2 ? 2 * cache : cache)) lanes = w;
+        if (!cache || static_cast<std::size_t>(w) * bytes_per_lane <= limit(w)) lanes = w;
     return lanes;
 }
 

@@ -47,12 +47,14 @@ public:
     }
 
     /// Gradient of f (all variables), Jacobian of the scaled rows, and Hessian of weight * f + sum mult_i * scaled row
-    /// i. The last entry of J and H collects what belongs to fixed variables. H may be null.
+    /// i. The last entry of J and H collects what belongs to fixed variables. adjoint: J' mult, for all variables.
+    /// H and adjoint may be null.
     void derivatives(const double *x, const double *params, const double *scale, const double *weight,
-                     const double *mult, double *gradient, double *J, double *H) {
+                     const double *mult, double *gradient, double *J, double *H, double *adjoint = nullptr) {
         const double *arg[4] = {vars_.data(), params_.data(), weight, rows_.data()};
         double *res[3] = {gradient_.data(), jac_.data(), hess_.data()};
         std::memset(gradient, 0, static_cast<std::size_t>(m_.num_vars) * W * sizeof(double));
+        if (adjoint) std::memset(adjoint, 0, static_cast<std::size_t>(m_.num_vars) * W * sizeof(double));
         if (H) std::memset(H, 0, static_cast<std::size_t>(m_.num_hess + 1) * W * sizeof(double));
         for (const Model::Use &u : m_.uses) {
             const BlockType &t = m_.types[static_cast<std::size_t>(u.type)];
@@ -65,6 +67,15 @@ public:
             const int *const ja = m_.jac_at.data() + u.jac, *const jr = t.jac_row.data();
             for (int e = 0, n = static_cast<int>(t.jac_row.size()); e < n; ++e)
                 put(J, ja[e], get(jac_.data(), e) * get(scale, row[jr[e]]));
+            if (adjoint) { // entries of one column mostly follow each other
+                const int *const jc = t.jac_col.data();
+                for (int e = 0, n = static_cast<int>(t.jac_row.size()); e < n;) {
+                    const int c = jc[e];
+                    T sum = get(adjoint, var[c]);
+                    for (; e < n && jc[e] == c; ++e) sum = fma(get(jac_.data(), e), get(rows_.data(), jr[e]), sum);
+                    put(adjoint, var[c], sum);
+                }
+            }
             if (!H) continue;
             const int *const ha = m_.hess_at.data() + u.hess;
             for (int e = 0, n = static_cast<int>(t.hess_row.size()); e < n; ++e)
