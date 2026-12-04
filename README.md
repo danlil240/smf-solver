@@ -219,7 +219,13 @@ For small, very sparse KKT systems, smf can try a scalar LDLᵀ without fronts o
 | C API | `ctrl.scalar = SMF_SCALAR_AUTO;` (or `SMF_SCALAR_ON`) before `smf_ipm_analyse` |
 | C++ | `IpmControl::scalar_shift = 1e-8`, `IpmControl::scalar_auto = true` |
 
-Use `auto`. It leaves the scalar path off when inequality slack pairs make up at least 20% of the rows (`slack_min_share`), whether slack elimination is on or not. On 27 runs of five robotics planners (i9-12900K, 1 thread, `ma97` plugin, slack elimination off, KKT systems of 6k to 73k unknowns, all solved), `auto` took IPOPT's total time to 0.86x as a geometric mean: 0.65x on a car on a track, 0.78x on a drone swap, and the same iterations as off on the other three. Always on, the mean was 0.87x, but IPOPT took other paths on those three and the truck-trailer planner needed 1.14x the time. The rule has only been tested on these robotics problems.
+If you turn it on, use `auto`, and check it on your own problems first: it can make a problem that solves normally fail (see below). It leaves the scalar path off when inequality slack pairs make up at least 20% of the rows (`slack_min_share`), whether slack elimination is on or not. On 27 runs of five robotics planners (i9-12900K, 1 thread, `ma97` plugin, slack elimination off, KKT systems of 6k to 73k unknowns, all solved), `auto` took IPOPT's total time to 0.86x as a geometric mean: 0.65x on a car on a track, 0.78x on a drone swap, and the same iterations as off on the other three. Always on, the mean was 0.87x, but IPOPT took other paths on those three and the truck-trailer planner needed 1.14x the time.
+
+On 8 PGLib AC-OPF cases and 31 of the smaller Mittelmann AMPL-NLP problems (i9-12900K, 1 thread, OpenBLAS, `ma97` plugin), `auto` is not safe enough to be the default:
+
+- `rocket_12800` fails. It solves in 30 iterations and 1.7 s with the path off. With `auto` IPOPT takes another path from the first iteration and ends in a multifrontal factorization with so many delayed pivots that the run was stopped after 120 s. IPOPT's time limit cannot interrupt that factorization, and the rule does not exclude the problem because it has no inequality slacks.
+- The other 38 problems all solve to the same objective, in 0.98x the time as a geometric mean. `auto` used the scalar path on 9 of them (0.92x; best 0.81x, worst 1.03x) and on none of the PGLib cases.
+- Always on, the PGLib cases took 1.60x the time.
 
 The solutions are less exact than the default's, so IPOPT can take another path and, on nonconvex problems, reach another local solution. The shifted factor can also miss a negative eigenvalue smaller than the shift. When the first solve after the factorization uncovers that, `linear_solver=smf` rejects the step. Through the `ma97` plugin, or when a later refinement solve uncovers it, IPOPT can still use that one step.
 
