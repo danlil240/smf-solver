@@ -137,7 +137,7 @@ Plugin settings come from environment variables, each read once per process:
 | `SMF_NUM_THREADS` | Thread count. Unset: `OMP_NUM_THREADS`, else the machine's performance cores |
 | `SMF_PIVOTING=static` | Fast mode, see below |
 | `SMF_SLACK_ELIM=on` | Slack-pair elimination, see below |
-| `SMF_IPM_SCALAR=1` | Shifted scalar factorization for small, very sparse problems, see below |
+| `SMF_IPM_SCALAR=auto` | Shifted scalar factorization for small, very sparse problems (`1`: always try it), see below |
 | `SMF_PLUGIN_STATS=1` | Call statistics on stderr (`2`: one line per factorization) |
 
 IPOPT's `ma97_*` options (ordering, scaling, pivot threshold) reach smf as they would reach MA97.
@@ -210,9 +210,18 @@ The C API keeps the default threshold `pivot_u = 0.01`, where the elimination ne
 
 ### Opt-in shifted scalar factorization
 
-`SMF_IPM_SCALAR=1` (in C++, `IpmControl::scalar_shift = 1e-8`; off by default) makes the IPOPT plugin try a scalar LDLᵀ without fronts or pivoting first. It shifts the diagonal by 1e-8, up on primal rows and down on constraint rows, and refines each solution against the unshifted matrix. A pivot breakdown, a refinement that stalls, or an inertia that the multifrontal factorization contradicts falls back to multifrontal. After three such failures the pattern stays multifrontal. The scalar path does not run while slack-pair elimination is active.
+For small, very sparse KKT systems, smf can try a scalar LDLᵀ without fronts or pivoting first. It shifts the diagonal by 1e-8, up on primal rows and down on constraint rows, and refines each solution against the unshifted matrix. A pivot breakdown, a refinement that stalls, or an inertia that the multifrontal factorization contradicts falls back to multifrontal. After three such failures the pattern stays multifrontal. The scalar path does not run while slack-pair elimination is active. It is off by default.
 
-Use it together with `SMF_SLACK_ELIM=auto`. On 27 held-out runs of five robotics planners (1 thread, KKT systems of 6k to 73k unknowns), adding it to that setting took IPOPT's total time to 0.83x as a geometric mean, with all runs solved. The gain came from the two planners where slack elimination does not apply (0.66x on each); the other three did not change. With slack elimination off the mean was 0.81x, but one planner (quadrotor in a forest) needed 1.33x the iterations and 1.19x the time. The solutions are less exact than the default's, so IPOPT can take another path and, on nonconvex problems, reach another local solution.
+| Interface | Setting |
+|---|---|
+| IPOPT, `linear_solver=smf` | option `smf_scalar_ldlt auto` (or `on`) |
+| IPOPT plugin (`ma97`) | environment `SMF_IPM_SCALAR=auto` (or `1`) |
+| C API | `ctrl.scalar = SMF_SCALAR_AUTO;` (or `SMF_SCALAR_ON`) before `smf_ipm_analyse` |
+| C++ | `IpmControl::scalar_shift = 1e-8`, `IpmControl::scalar_auto = true` |
+
+Use `auto`. It leaves the scalar path off when inequality slack pairs make up at least 20% of the rows (`slack_min_share`), whether slack elimination is on or not. On 27 runs of five robotics planners (i9-12900K, 1 thread, `ma97` plugin, slack elimination off, KKT systems of 6k to 73k unknowns, all solved), `auto` took IPOPT's total time to 0.86x as a geometric mean: 0.65x on a car on a track, 0.78x on a drone swap, and the same iterations as off on the other three. Always on, the mean was 0.87x, but IPOPT took other paths on those three and the truck-trailer planner needed 1.14x the time. The rule has only been tested on these robotics problems.
+
+The solutions are less exact than the default's, so IPOPT can take another path and, on nonconvex problems, reach another local solution. The shifted factor can also miss a negative eigenvalue smaller than the shift. When the first solve after the factorization uncovers that, `linear_solver=smf` rejects the step. Through the `ma97` plugin, or when a later refinement solve uncovers it, IPOPT can still use that one step.
 
 ## Where it stands
 

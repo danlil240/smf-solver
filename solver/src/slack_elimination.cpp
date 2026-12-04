@@ -21,28 +21,27 @@ namespace {
 // block adds k(k+1)/2 entries to the reduced matrix.
 constexpr Int kMaxPairStates = 8;
 
-} // namespace
-
-std::shared_ptr<const SlackPlan> build_slack_plan(const CscLower &A, const Control &ctrl) {
-    if (ctrl.slack_elimination == SlackElimination::Off ||
-        ctrl.matrix_type != MatrixType::RealSymmetricIndefinite || A.n <= 0)
-        return nullptr;
+// The slack/multiplier pairs of A, in plan.pairs / b_slot / b_row (original
+// row indices), with each row's diagonal slot (-1: none) and role (0: none,
+// 1: slack, 2: multiplier, 3: a pair's state). False when there are none or
+// they are fewer than `need` of the rows.
+bool find_slack_pairs(const CscLower &A, double need, SlackPlan &plan, std::vector<LongInt> &diag,
+                      std::vector<std::int8_t> &role) {
     const Int n = A.n;
     const std::size_t sn = static_cast<std::size_t>(n);
     // Cheap bound first (O(n)): a slack's lower column holds at most its
     // diagonal and one entry, so the pairs are at most the columns of at
     // most two entries. Most matrices stop here.
-    const double need = ctrl.slack_elimination == SlackElimination::Auto ? ctrl.slack_min_share : 0.0;
     {
         Int shortcols = 0;
         for (Int j = 0; j < n; ++j)
             shortcols += A.col_ptr[static_cast<std::size_t>(j) + 1] - A.col_ptr[static_cast<std::size_t>(j)] <= 2;
-        if (shortcols == 0 || 2.0 * static_cast<double>(shortcols) < need * static_cast<double>(n)) return nullptr;
+        if (shortcols == 0 || 2.0 * static_cast<double>(shortcols) < need * static_cast<double>(n)) return false;
     }
     // Symmetric adjacency (off-diagonal) with each edge's cleaned slot, and
     // the diagonal slots.
     std::vector<Int> deg(sn, 0);
-    std::vector<LongInt> diag(sn, -1);
+    diag.assign(sn, -1);
     for (Int j = 0; j < n; ++j)
         for (Int p = A.col_ptr[static_cast<std::size_t>(j)]; p < A.col_ptr[static_cast<std::size_t>(j) + 1]; ++p) {
             const Int i = A.row_idx[static_cast<std::size_t>(p)];
@@ -55,7 +54,7 @@ std::shared_ptr<const SlackPlan> build_slack_plan(const CscLower &A, const Contr
     {
         Int cand = 0;  // degree-1 columns with a diagonal: the possible slacks
         for (std::size_t i = 0; i < sn; ++i) cand += deg[i] == 1 && diag[i] >= 0;
-        if (cand == 0 || 2.0 * static_cast<double>(cand) < need * static_cast<double>(n)) return nullptr;
+        if (cand == 0 || 2.0 * static_cast<double>(cand) < need * static_cast<double>(n)) return false;
     }
     std::vector<LongInt> aptr(sn + 1, 0);
     for (std::size_t i = 0; i < sn; ++i) aptr[i + 1] = aptr[i] + deg[i];
@@ -76,9 +75,7 @@ std::shared_ptr<const SlackPlan> build_slack_plan(const CscLower &A, const Contr
     // Pairs: s of degree 1 with a stored diagonal; its neighbour y of degree
     // at most kMaxPairStates + 1, neither already in a pair, and none of y's
     // other neighbours a degree-1 column (another pair's slack).
-    std::vector<std::int8_t> role(sn, 0);
-    auto plan = std::make_shared<SlackPlan>();
-    plan->n_full = n;
+    role.assign(sn, 0);
     for (Int s = 0; s < n; ++s) {
         const std::size_t ss = static_cast<std::size_t>(s);
         if (deg[ss] != 1 || diag[ss] < 0 || role[ss] != 0) continue;
@@ -98,24 +95,46 @@ std::shared_ptr<const SlackPlan> build_slack_plan(const CscLower &A, const Contr
         pr.ss = diag[ss];
         pr.ys = aslot[static_cast<std::size_t>(aptr[ss])];
         pr.yy = diag[sy];
-        pr.b0 = static_cast<LongInt>(plan->b_slot.size());
+        pr.b0 = static_cast<LongInt>(plan.b_slot.size());
         for (LongInt q = aptr[sy]; q < aptr[sy + 1]; ++q) {
             const Int w = anb[static_cast<std::size_t>(q)];
             if (w == s) continue;
-            plan->b_slot.push_back(aslot[static_cast<std::size_t>(q)]);
-            plan->b_row.push_back(w);  // original index, mapped below
+            plan.b_slot.push_back(aslot[static_cast<std::size_t>(q)]);
+            plan.b_row.push_back(w);
         }
-        pr.nb = static_cast<Int>(static_cast<LongInt>(plan->b_slot.size()) - pr.b0);
+        pr.nb = static_cast<Int>(static_cast<LongInt>(plan.b_slot.size()) - pr.b0);
         role[ss] = 1;
         role[sy] = 2;
         // Its states stay in the reduced matrix: never a later pair's slack
         // or multiplier.
-        for (Int t = 0; t < pr.nb; ++t) role[static_cast<std::size_t>(plan->b_row[static_cast<std::size_t>(pr.b0 + t)])] = 3;
-        plan->pairs.push_back(pr);
+        for (Int t = 0; t < pr.nb; ++t) role[static_cast<std::size_t>(plan.b_row[static_cast<std::size_t>(pr.b0 + t)])] = 3;
+        plan.pairs.push_back(pr);
     }
-    const double share = 2.0 * static_cast<double>(plan->pairs.size()) / static_cast<double>(n);
-    if (plan->pairs.empty() ||
-        (ctrl.slack_elimination == SlackElimination::Auto && share < ctrl.slack_min_share))
+    const double share = 2.0 * static_cast<double>(plan.pairs.size()) / static_cast<double>(n);
+    return !plan.pairs.empty() && share >= need;
+}
+
+} // namespace
+
+bool slack_pairs_reach(const CscLower &A, double share) {
+    SlackPlan plan;
+    std::vector<LongInt> diag;
+    std::vector<std::int8_t> role;
+    return A.n > 0 && find_slack_pairs(A, share, plan, diag, role);
+}
+
+std::shared_ptr<const SlackPlan> build_slack_plan(const CscLower &A, const Control &ctrl) {
+    if (ctrl.slack_elimination == SlackElimination::Off ||
+        ctrl.matrix_type != MatrixType::RealSymmetricIndefinite || A.n <= 0)
+        return nullptr;
+    const Int n = A.n;
+    const std::size_t sn = static_cast<std::size_t>(n);
+    auto plan = std::make_shared<SlackPlan>();
+    plan->n_full = n;
+    std::vector<LongInt> diag;
+    std::vector<std::int8_t> role;
+    if (!find_slack_pairs(A, ctrl.slack_elimination == SlackElimination::Auto ? ctrl.slack_min_share : 0.0, *plan,
+                          diag, role))
         return nullptr;
 
     std::vector<Int> red(sn, -1);

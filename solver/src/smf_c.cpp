@@ -331,6 +331,7 @@ void smf_ipm_default_control(smf_ipm_control_t* ctrl) {
     ctrl->scaling              = SMF_SCALE_AUTO;
     ctrl->pivoting             = SMF_PIVOTING_THRESHOLD;
     ctrl->slack_elimination    = SMF_SLACK_OFF;
+    ctrl->scalar               = SMF_SCALAR_OFF;
     ctrl->nemin                = 8;
     ctrl->num_threads          = 0;
     ctrl->deterministic        = 0;
@@ -358,6 +359,7 @@ static bool validate_and_apply_ipm_control(const smf_ipm_control_t* c,
     if (!std::isfinite(c->small) || c->small <= 0.0) return false;
     if (!std::isfinite(c->multiplier) || c->multiplier <= 0.0) return false;
     if (c->nemin <= 0 || c->num_threads < 0) return false;
+    if (c->scalar != SMF_SCALAR_OFF && c->scalar != SMF_SCALAR_ON && c->scalar != SMF_SCALAR_AUTO) return false;
 
     out = smf::Control{};
     out.matrix_type = (mtype == SMF_POSDEF)
@@ -553,7 +555,11 @@ int smf_ipm_analyse(smf_ipm_session_t        session,
         }
 
         const smf::BlasThreadGuard blas(smf_ctrl.num_threads);
-        const smf::IpmControl ipm_ctrl{};
+        smf::IpmControl ipm_ctrl;
+        if (ctrl && ctrl->scalar != SMF_SCALAR_OFF) {
+            ipm_ctrl.scalar_shift = 1e-8;
+            ipm_ctrl.scalar_auto = ctrl->scalar == SMF_SCALAR_AUTO;
+        }
         const smf::ErrorCode ec = session->session.analyse(session->mat, val_span, smf_ctrl, ipm_ctrl);
         if (ec != smf::ErrorCode::Success) {
             const int rc = map_error(ec);
@@ -715,6 +721,7 @@ int smf_ipm_factor(smf_ipm_session_t        session,
             info->inertia_exact   = si.inertia_exact ? 1 : 0;
             info->threads_used    = si.threads_used;
             info->static_pivots   = si.static_pivots;
+            info->scalar_path     = si.scalar_path;
             info->num_factor      = static_cast<int64_t>(si.actual_factor_entries);
             info->num_flops       = static_cast<int64_t>(si.actual_flops);
             info->analyse_seconds = analyse_s;
@@ -802,6 +809,12 @@ int smf_ipm_solve(smf_ipm_session_t        session,
         if (info) {
             info->status        = SMF_OK;
             info->solve_seconds = solve_s;
+            const smf::InertiaCounts in = session->session.inertia();
+            info->num_pos       = in.positive;
+            info->num_neg       = in.negative;
+            info->num_zero      = in.zero;
+            info->matrix_rank   = n - in.zero;
+            info->scalar_path   = session->session.info().scalar_path;
         }
         return SMF_OK;
     } catch (...) {

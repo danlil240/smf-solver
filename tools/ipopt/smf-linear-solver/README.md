@@ -7,7 +7,7 @@ This directory provides a first-class IPOPT `SparseSymLinearSolverInterface` (`I
 1. **Works alongside full CoinHSL:** IPOPT removes the `hsllib` option when compiled against full CoinHSL (`No such IPOPT option: hsllib`). Native `linear_solver=smf` uses compile-time linking (`IPOPT_HAS_SMF`) or its own `smflib` option (`libsmf_c.so` / `libsmf_c.dylib` / `smf_c.dll`), completely independent of `hsllib` and HSL.
 2. **Immune to `coin-or/Ipopt#870` (`numneg_` bug):** `SmfSolverInterface` initializes `numneg_(0)` in its constructor and updates `numneg_ = info.num_neg` before every inertia check.
 3. **Zero format conversion:** `MatrixFormat()` returns `CSR_Format_0_Offset`, which for symmetric matrices is identical to smf's 0-based lower-triangular CSC — no triplet-to-CSR sort or index shifting.
-4. **Native options & honest logs:** Exposes `smf_u`, `smf_umax`, `smf_small`, `smf_nemin`, `smf_ordering`, `smf_scaling`, `smf_num_threads`, `smf_pivoting`, `smf_slack_elimination`, `smf_deterministic`, `smf_print_level`, and `smflib`, and credits `smf` in IPOPT's startup banner (`running with linear solver smf ...`).
+4. **Native options & honest logs:** Exposes `smf_u`, `smf_umax`, `smf_small`, `smf_nemin`, `smf_ordering`, `smf_scaling`, `smf_num_threads`, `smf_pivoting`, `smf_slack_elimination`, `smf_scalar_ldlt`, `smf_deterministic`, `smf_print_level`, and `smflib`, and credits `smf` in IPOPT's startup banner (`running with linear solver smf ...`).
 
 ## Building IPOPT 3.14.19 / 3.14.20 with native `smf`
 
@@ -51,4 +51,5 @@ linear_solver smf
 smflib /path/to/libsmf_c.so   # optional if libsmf_c is on LD_LIBRARY_PATH / rpath
 smf_num_threads 0             # 0 = auto (SMF_NUM_THREADS / OMP_NUM_THREADS / P-cores)
 smf_scaling dynamic           # dynamic (default) | auto | none | matching | equilibration
+smf_scalar_ldlt auto          # off (default) | on | auto: scalar LDL^T first on small, sparse KKT systems
 ```

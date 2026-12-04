@@ -132,6 +132,10 @@ struct SlackFactor {
 /// (On), or the reduction does not apply.
 std::shared_ptr<const SlackPlan> build_slack_plan(const CscLower &cleaned, const Control &ctrl);
 
+/// Whether the pattern has slack/multiplier pairs and they are at least
+/// `share` of its rows (SlackElimination::Auto's test, without a plan).
+bool slack_pairs_reach(const CscLower &cleaned, double share);
+
 /// analyse() through a slack plan: when it applies (indefinite, an auto
 /// ordering, pivot_u <= kSlackMaxPivotU, enough pairs), the plan with the
 /// reduced matrix's analysis, attached to an analysis of the full matrix in
