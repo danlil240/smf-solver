@@ -118,6 +118,8 @@ struct Plugin {
                     const ma97_control_d *, ma97_info_d *, int *) = nullptr;
     void (*factor)(int, const int *, const int *, const double *, void **,
                    void **, const ma97_control_d *, ma97_info_d *, double *) = nullptr;
+    void (*solve)(int, int, double *, int, void **, void **,
+                  const ma97_control_d *, ma97_info_d *) = nullptr;
     void (*finalise)(void **, void **) = nullptr;
 
     bool load() {
@@ -138,8 +140,9 @@ struct Plugin {
         default_control = reinterpret_cast<decltype(default_control)>(sym("ma97_default_control_d"));
         analyse = reinterpret_cast<decltype(analyse)>(sym("ma97_analyse_d"));
         factor = reinterpret_cast<decltype(factor)>(sym("ma97_factor_d"));
+        solve = reinterpret_cast<decltype(solve)>(sym("ma97_solve_d"));
         finalise = reinterpret_cast<decltype(finalise)>(sym("ma97_finalise_d"));
-        return default_control && analyse && factor && finalise;
+        return default_control && analyse && factor && solve && finalise;
     }
     ~Plugin() {
 #ifdef _WIN32
@@ -260,5 +263,40 @@ TEST(Ma97PluginAbi, InexactInertiaReportsFailure) {
     EXPECT_EQ(requested.flag, 0);
     EXPECT_EQ(requested.num_delay, 0);
     EXPECT_EQ(requested.num_neg, 120);
+}
+
+// The shifted scalar factor (SMF_IPM_SCALAR) sees an eigenvalue smaller than
+// its shift with the wrong sign. The solve that finds out reports the exact
+// negative count and is no failure, which IPOPT would take as fatal.
+TEST(Ma97PluginAbi, ScalarSolveReportsTheExactInertia) {
+    set_env("SMF_IPM_SCALAR", "1");
+    Plugin plugin;
+    ASSERT_TRUE(plugin.load());
+    const int ptr[] = {0, 1, 2}, row[] = {0, 1};
+    const double convex[] = {1.0, -1.0}, flipped[] = {-5e-9, -1.0};
+    ma97_control_d ctrl{};
+    ma97_info_d info{};
+    plugin.default_control(&ctrl);
+    ctrl.f_arrays = 0;
+    ctrl.ordering = 1;
+    ctrl.scaling = 0;
+    void *akeep = nullptr;
+    void *fkeep = nullptr;
+    plugin.analyse(1, 2, ptr, row, nullptr, &akeep, &ctrl, &info, nullptr);
+    set_env("SMF_IPM_SCALAR", "");
+    EXPECT_EQ(info.flag, 0);
+    plugin.factor(4, ptr, row, convex, &akeep, &fkeep, &ctrl, &info, nullptr);
+    EXPECT_EQ(info.flag, 0);
+    EXPECT_EQ(info.num_neg, 1);
+    plugin.factor(4, ptr, row, flipped, &akeep, &fkeep, &ctrl, &info, nullptr);
+    EXPECT_EQ(info.flag, 0);
+    EXPECT_EQ(info.num_neg, 1);
+    double x[] = {1.0, 1.0};
+    plugin.solve(0, 1, x, 2, &akeep, &fkeep, &ctrl, &info);
+    EXPECT_EQ(info.flag, 0);
+    EXPECT_EQ(info.num_neg, 2);
+    EXPECT_NEAR(x[0] * 5e-9, -1.0, 1e-12);
+    EXPECT_NEAR(x[1], -1.0, 1e-12);
+    plugin.finalise(&akeep, &fkeep);
 }
 #endif

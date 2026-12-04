@@ -40,7 +40,11 @@ public:
   /// reciprocal overflows (zero_pivot()
   /// tells which), IllegalValue for a wrong number of values,
   /// NotInitialised before analyse().
-  ErrorCode factor(std::span<const double> values);
+  ///
+  /// `diag_shift`: empty, or n values in A's numbering added to the diagonal
+  /// (an entry A does not store counts as zero), so that a saddle point
+  /// matrix can be factored as a quasi-definite one.
+  ErrorCode factor(std::span<const double> values, std::span<const double> diag_shift = {});
 
   /// Solve A x = b in place for one right-hand side. `work` is n doubles of
   /// scratch, grown when it is shorter.
@@ -49,6 +53,9 @@ public:
   Int order() const noexcept { return n_; }
   /// Entries of L below the diagonal.
   LongInt factor_entries() const noexcept { return sym_ ? static_cast<LongInt>(sym_->li.size()) : 0; }
+  /// Multiply-adds of one factorization: the sum of the squared column
+  /// lengths of L.
+  double factor_work() const noexcept;
   /// Negative pivots of the last factorization.
   Int num_negative() const noexcept { return num_neg_; }
   /// Column (in A's numbering) of the pivot that stopped the last

@@ -7,6 +7,7 @@
 #include "smf/factor_posdef.hpp"
 #include "smf/info.hpp"
 #include "smf/refinement.hpp"
+#include "smf/scalar_ldlt.hpp"
 #include "smf/solver.hpp"
 #include "smf/types.hpp"
 #include "smf/workspace.hpp"
@@ -44,6 +45,15 @@ struct IpmControl {
   // (cops_elec_200 fails).
   bool       static_as_zero         = false;
   double     reg_rho                = 1e-8;  // Regularized: rho relative to max|A| after scaling
+  // Feature 4, the shifted scalar path (off at 0): an absolute diagonal shift,
+  // + on primal and - on constraint rows; see IpmSession.
+  double     scalar_shift           = 0.0;
+  double     scalar_refine_tol      = 1e-6;  // residual ratio a scalar solve must reach (IPOPT refines further)
+  int        scalar_refine_max      = 5;     // refinement steps it gets for that
+  int        scalar_confirm         = 2;     // wrong counts checked by the exact factorization first
+  int        scalar_confirm_every   = 5;     // and then this many in a row are checked once
+  int        scalar_max_failures    = 3;     // failures before the pattern stays multifrontal
+  double     scalar_max_work        = 5e7;   // ScalarLdlt::factor_work() above which it is not used
 };
 
 enum class IpmFactorStatus { Ok, WrongInertia, Singular, Error };
@@ -54,6 +64,15 @@ struct IpmStats {
   long static_pivots = 0;  // Info::static_pivots summed over the complete factorizations
   double flops_avoided = 0.0;  // predicted flops of the fronts skipped by aborts
   double reanalyse_seconds = 0.0;  // wall time of the re-analyses (inside factor())
+  // Feature 4. Every factorization is either kept on the scalar path or run
+  // by the multifrontal one.
+  int scalar_kept = 0;             // scalar factors reported to the caller
+  int scalar_breakdowns = 0;       // an unusable pivot
+  int scalar_wrong_inertia = 0;    // negative count not the constraint rows'
+  int scalar_checked = 0;          // of those, decided by the multifrontal factorization
+  int scalar_stalled = 0;          // a solve whose refinement missed the target: refactored
+  int scalar_contradicted = 0;     // refactored for a solve, with another inertia than factor() reported
+  long scalar_refine_steps = 0;
 };
 
 /// One KKT pattern factorized repeatedly by an interior-point method.
@@ -112,6 +131,41 @@ struct IpmStats {
 ///    Control::refinement_max_iters classical steps (RefineMethod::Classical
 ///    whatever Control::refine_method says: the plugin's semantics stay
 ///    those of the refinement before FGMRES).
+///
+/// Feature 4, IpmControl::scalar_shift > 0: small KKT systems are factored by
+/// the scalar LDL^T (scalar_ldlt.hpp) of A + shift * S, S = +1 on primal and
+/// -1 on constraint rows, instead of the multifrontal path. The rows are
+/// classified at the first factor() after analyse(): a zero, missing or
+/// negative diagonal is a constraint. The shifted factor is never trusted
+/// on its own:
+///  - an unusable pivot runs the multifrontal factorization of the same
+///    values;
+///  - its inertia is taken as it is when its negative pivots are as many as
+///    the constraint rows, the count an interior-point method accepts. Any
+///    other count is checked by the multifrontal factorization, whose
+///    inertia is then reported, until scalar_confirm checks of the pattern
+///    agreed that the inertia is wrong; after that only every
+///    scalar_confirm_every-th wrong count in a row is (a caller that keeps
+///    raising its regularization gets the exact answer);
+///  - every full solve is refined against A until |b - A x| / (min(|x|,
+///    1e6 |b|) + |b|) <= scalar_refine_tol (inf norms). The default is
+///    loose: IPOPT refines every step itself, against its full system, to
+///    1e-10, and each of its steps gains this factor again. A caller without
+///    its own refinement sets a smaller one. When the refinement
+///    stalls, the same values are factored by the multifrontal path and
+///    the solve is repeated with that factor. Partial solves do the same.
+///    The exact inertia may then differ from the one factor() reported (an
+///    eigenvalue smaller than the shift). The solve still succeeds, as it
+///    solves the caller's system, but the factor is not accepted or learned
+///    from, IpmStats::scalar_contradicted counts it, and inertia() is the
+///    exact one from then on: a caller that can still reject the step
+///    compares it after solve().
+/// A breakdown, a stall, and a negative count the multifrontal factor does
+/// not confirm are failures; after scalar_max_failures of them the pattern
+/// stays on the multifrontal path. Not used for positive definite matrices,
+/// with a scaling to be computed, diagonal regularization (Control::
+/// reg_diag_sign), a slack plan, re-analysis or a static mode. A scale passed
+/// for reuse is not applied to the scalar factor.
 ///
 /// Control::pivoting = Pivoting::Static (the opt-in fast mode, any static
 /// mode): every full solve with a static-path factor (FactorKeep::
@@ -215,6 +269,24 @@ class IpmSession {
   void drop_previous_analysis();
   // Copy input values (input entry order) into mat_ (through entry_map_).
   void load_values(std::span<const double> values);
+  // Feature 4. try_scalar: factor mat_'s values on the scalar path; true when
+  // the factor is kept. scalar_solve: solve and refine nrhs right-hand sides
+  // in place; false (b untouched) when a refinement stalled.
+  bool try_scalar();
+  bool scalar_solve(double* b, int nrhs);
+  void scalar_failure();
+  ScalarLdlt scalar_;                  // analysed on ak_->cleaned's pattern
+  bool scalar_off_ = false;            // given up for this pattern
+  bool scalar_active_ = false;         // the last factor() kept a scalar factor
+  bool scalar_unconfirmed_ = false;    // wrong count: judge by the multifrontal inertia
+  int scalar_agreed_ = 0;              // checks that agreed, since the last one that did not
+  int scalar_wrong_in_row_ = 0;        // wrong counts since the last right one
+  int scalar_failures_ = 0;
+  int scalar_constraints_ = 0;
+  std::vector<double> scalar_diag_;    // +-shift per row
+  std::vector<double> scalar_values_;  // the values in ak_->cleaned's order
+  std::vector<double> scalar_x_, scalar_r_, scalar_work_;
+
   bool regularized() const { return ipm_.static_mode == StaticMode::Regularized; }
 
   // Feature 3b state (StaticMode::Regularized). mat_ is the input pattern

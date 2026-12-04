@@ -260,6 +260,13 @@ struct PluginStats
         ipm.static_pivots += st.static_pivots;
         ipm.flops_avoided += st.flops_avoided;
         ipm.reanalyse_seconds += st.reanalyse_seconds;
+        ipm.scalar_kept += st.scalar_kept;
+        ipm.scalar_breakdowns += st.scalar_breakdowns;
+        ipm.scalar_wrong_inertia += st.scalar_wrong_inertia;
+        ipm.scalar_checked += st.scalar_checked;
+        ipm.scalar_stalled += st.scalar_stalled;
+        ipm.scalar_contradicted += st.scalar_contradicted;
+        ipm.scalar_refine_steps += st.scalar_refine_steps;
     }
     ~PluginStats()
     {
@@ -283,6 +290,10 @@ struct PluginStats
                      "flops_avoided=%.6e\n",
                      sessions, ipm.factorizations, ipm.accepted, ipm.aborted, ipm.reanalyses_tried,
                      ipm.reanalyses_adopted, ipm.reanalyses_reverted, ipm.reanalyse_seconds, ipm.flops_avoided);
+        std::fprintf(stderr,
+                     "[smf_ma97] scalar: kept=%d breakdowns=%d wrong_inertia=%d (checked %d) stalled=%d contradicted=%d refine_steps=%ld\n",
+                     ipm.scalar_kept, ipm.scalar_breakdowns, ipm.scalar_wrong_inertia, ipm.scalar_checked, ipm.scalar_stalled,
+                     ipm.scalar_contradicted, ipm.scalar_refine_steps);
     }
 };
 static PluginStats g_stats;
@@ -952,6 +963,7 @@ extern "C"
         int rc = 0;
         const smf::BlasThreadGuard blas(fw->ctrl.num_threads);
 
+        const bool scalar_before = session.info().scalar_path == 1;
         const auto t_solve = std::chrono::steady_clock::now();
         if (ldx == n)
         {
@@ -974,9 +986,13 @@ extern "C"
             }
         }
 
-        // A solve after an aborted factor completed it first: report the
-        // full inertia from now on.
-        if (fw->aborted && rc == 0)
+        // A solve after an aborted factor completed it first, and one that
+        // stalled on the scalar path refactored: report the exact inertia
+        // from now on. A contradicted scalar inertia is no failure: IPOPT
+        // takes a negative flag here as fatal (during its refinement it ends
+        // the run), and the step does solve its system.
+        const bool refactored = scalar_before && session.info().scalar_path == 0;
+        if ((fw->aborted || refactored) && rc == 0)
         {
             const smf::InertiaCounts in = session.inertia();
             fw->num_neg = in.negative;
@@ -984,7 +1000,8 @@ extern "C"
             fw->num_two = static_cast<int>(std::count_if(de.begin(), de.end(), [](const auto& d) { return d.tag == 2; }));
             fw->aborted = false;
             if (g_stats.trace)
-                std::fprintf(stderr, "[smf_ma97] completed aborted factor %ld before a solve: neg=%d\n",
+                std::fprintf(stderr, "[smf_ma97] %s factor %ld before a solve: neg=%d\n",
+                             refactored ? "replaced scalar" : "completed aborted",
                              fw->state ? fw->state->last_factor_id : 0L, fw->num_neg);
         }
 
