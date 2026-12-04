@@ -68,6 +68,7 @@ The options most people touch:
 | `SMF_BUILD_IPOPT_ADAPTER` | OFF | Build the IPOPT `TSymLinearSolver` adapter |
 | `SMF_BUILD_C_API` | ON | Build shared C ABI library (`libsmf_c`, `smf_c.h`) and `pkg-config` (`smf-solver.pc`) |
 | `SMF_BUILD_BENCHMARKS` | ON | Build the benchmark drivers in `solver/benchmarks/` |
+| `SMF_BUILD_BATCH` | OFF | Build `smf_batch`, an interior-point solver for batches of similar problems ([below](#batches-of-similar-problems-opt-in)) |
 | `SMF_SANITIZE` | OFF | Build with address and UB sanitizers |
 | `SMF_MARCH` | `native` | GCC/Clang `-march=` value. `native` needs the build machine's CPU at run time; use `x86-64-v3` (AVX2 + FMA) for portable x86-64 binaries, or `none` to let the toolchain control target flags |
 
@@ -213,6 +214,58 @@ The C API keeps the default threshold `pivot_u = 0.01`, where the elimination ne
 `SMF_IPM_SCALAR=1` (in C++, `IpmControl::scalar_shift = 1e-8`; off by default) makes the IPOPT plugin try a scalar LDLᵀ without fronts or pivoting first. It shifts the diagonal by 1e-8, up on primal rows and down on constraint rows, and refines each solution against the unshifted matrix. A pivot breakdown, a refinement that stalls, or an inertia that the multifrontal factorization contradicts falls back to multifrontal. After three such failures the pattern stays multifrontal. The scalar path does not run while slack-pair elimination is active.
 
 Use it together with `SMF_SLACK_ELIM=auto`. On 27 held-out runs of five robotics planners (1 thread, KKT systems of 6k to 73k unknowns), adding it to that setting took IPOPT's total time to 0.83x as a geometric mean, with all runs solved. The gain came from the two planners where slack elimination does not apply (0.66x on each); the other three did not change. With slack elimination off the mean was 0.81x, but one planner (quadrotor in a forest) needed 1.33x the iterations and 1.19x the time. The solutions are less exact than the default's, so IPOPT can take another path and, on nonconvex problems, reach another local solution.
+
+### Batches of similar problems (opt-in)
+
+`SMF_BUILD_BATCH=ON` also builds `smf_batch`, a complete nonlinear solver for many problems that share one structure, such as the scenarios or the start points of one trajectory planner. It takes IPOPT's place for such batches; it is not a linear solver for IPOPT.
+
+It runs IPOPT's default algorithm with one problem in each SIMD lane: up to 8 at a time with AVX-512, 4 with AVX2, 2 otherwise. Every lane is at its own iteration, and a lane that is done takes the next problem. All lanes share one pass over the functions and one factorization, so the registers are full even where the matrices only have tiny dense blocks.
+
+The objective and the constraints are given as a sum of small blocks. A block can be a C++ template, which the library differentiates:
+
+```cpp
+#include "smf/batch/block_function.hpp"
+using namespace smf::batch;
+
+// The point closest to (p0, p1) outside the unit circle.
+struct Closest {
+    static constexpr int num_vars = 2, num_params = 2, num_rows = 1;
+    template <class T, class P> static void eval(const T *x, const P *p, T &objective, T *row) {
+        objective = (x[0] - p[0]) * (x[0] - p[0]) + (x[1] - p[1]) * (x[1] - p[1]);
+        row[0] = x[0] * x[0] + x[1] * x[1];
+    }
+};
+
+// 2 variables, 1 row, 2 parameters; one block that uses all of them.
+Structure structure{2, 1, 2, {block_type<Closest>()}, {{0, {0, 1}, {0}, {0, 1}}}};
+
+const std::vector<double> start{2, 2}, lower{-1e20, -1e20}, upper{1e20, 1e20}, row_lower{1}, row_upper{1e20};
+std::vector<Problem> problems;
+for (const std::vector<double> &target : targets) problems.push_back({start, lower, upper, row_lower, row_upper, target});
+
+BatchSolver solver(structure, problems[0], {.threads = 8});
+for (const Result &r : solver.solve(problems))
+    if (r.ok()) std::printf("%g %g\n", r.x[0], r.x[1]);
+```
+
+For larger blocks, such as the dynamics of a vehicle over one time step, `tools/batch/casadi_blocks.py` writes the functions and their derivatives from CasADi expressions. The interface is in `include/smf/batch/batch_solver.hpp`; link to `smf::smf_batch`.
+
+On 512 instances each of four robot planners (N = 50 and 100), `smf_batch` solved this many times the problems per second of IPOPT with smf, as a geometric mean over the eight sets. Both used the same compiled functions, and IPOPT ran one process per core:
+
+| | 1 core | 8 cores | 16 cores |
+|---|---:|---:|---:|
+| Ryzen 9 9950X3D, AVX-512 | 6.0x | 5.0x | 3.7x |
+| i9-12900K, AVX2 | 3.6x | 3.2x | 3.2x |
+
+It solved all 4,096 problems, with objectives as good as IPOPT's on balance. The numbers per set and how they were measured are in `docs/performance/2026-12-04-batch-solver.md`.
+
+What to know before using it:
+
+- The problems need the same functions, the same sparsity and the same kinds of bounds. Parameters, bound values and starting points can differ.
+- It factors without pivoting and keeps every number once per lane. That suits sparse problems with up to some thousands of unknowns, not large ones with big dense fronts.
+- The cache limits how far it scales with the number of threads. The library therefore chooses the lanes per thread from the thread's share of the last-level cache (`Options::lanes` sets them).
+- It has no warm start and no C or Python interface, and it is compiled for one instruction set (`SMF_MARCH`, or `SMF_MSVC_ARCH` with MSVC).
+- `Options::race` (on by default) lets lanes that run out of work restart slow problems from a slightly shifted point. With `race = false` and a fixed number of `lanes`, every result is the same bit for bit, whatever the batch and the number of threads.
 
 ## Where it stands
 
