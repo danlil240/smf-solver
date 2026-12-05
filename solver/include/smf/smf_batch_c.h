@@ -52,6 +52,7 @@ extern "C" {
 #define SMF_BATCH_TINY_STEP           6
 #define SMF_BATCH_INVALID_NUMBER      7 /**< a function returned NaN or infinity at an accepted point */
 #define SMF_BATCH_INVALID_PROBLEM     8 /**< not solved: see smf_batch_result_t::message */
+#define SMF_BATCH_TIME_LIMIT          9 /**< max_seconds passed first; not begun: x the start, violation infinite */
 
 /**
  * A function of 1, 2, 4 or 8 problems at once. Every array holds its numbers lane by lane: entry k of lane w is at
@@ -100,6 +101,9 @@ typedef struct {
     int lanes;          /**< problems a thread solves at once: 1, 2, 4 or 8; 0 chooses (0) */
     int attempts;       /**< starts of a problem that fails, shifted a little each time (2) */
     int race;           /**< restart slow problems in idle lanes; 0 makes results independent of the batch (1) */
+    /** Wall time of one smf_batch_solve in seconds; problems still running then stop at their last point with
+        SMF_BATCH_TIME_LIMIT (SMF_BATCH_ACCEPTABLE at the last point of the acceptable level). Infinite: none. */
+    double max_seconds;
 } smf_batch_options_t;
 
 /** Where the solver puts the results of one problem. The caller sets the four arrays (or leaves them null). */

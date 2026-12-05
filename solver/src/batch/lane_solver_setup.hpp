@@ -70,9 +70,11 @@ template <int W> void LaneSolver<W>::run(Work &todo) {
     for (Lane &l : lanes_) l = Lane();
     for (int w = 0; w < std::min(W, todo.lanes_per_worker); ++w) take(w);
     while (true) {
+        const bool out_of_time = todo.out_of_time();
+        if (out_of_time) stop();
         for (int w = 0; w < W; ++w)
             if (lanes_[w].cancelled) take(w);
-        if (options_.race && todo.empty() && again_.empty())
+        if (options_.race && !out_of_time && todo.empty() && again_.empty())
             for (int w = 0; w < W; ++w)
                 if (lanes_[w].phase == Phase::Empty) race(w);
         if (std::all_of(lanes_, lanes_ + W, [](const Lane &l) { return l.phase == Phase::Empty; })) break;
@@ -97,6 +99,7 @@ template <int W> void LaneSolver<W>::clear(int w) {
 /// The next problem for lane w: a new one, or a failed one from another start.
 template <int W> void LaneSolver<W>::take(int w) {
     clear(w);
+    if (work_->out_of_time()) return;
     int problem = work_->take();
     if (problem < 0 && !again_.empty()) {
         problem = again_.back();
@@ -126,6 +129,42 @@ template <int W> void LaneSolver<W>::race(int w) {
     if (best < 0) return;
     start(w, best);
     ++stats.races;
+}
+
+/// Options::max_seconds has passed: every problem ends where it is. Of several copies of one problem, the one with the
+/// most iterations reports it.
+template <int W> void LaneSolver<W>::stop() {
+    bool report[W] = {};
+    for (int w = 0; w < W; ++w) {
+        const Lane &l = lanes_[w];
+        if (l.phase == Phase::Empty || l.cancelled) continue;
+        report[w] = true;
+        for (int v = 0; v < W; ++v) {
+            const Lane &o = lanes_[v];
+            if (v != w && o.phase != Phase::Empty && !o.cancelled && o.problem == l.problem &&
+                (o.result.iterations > l.result.iterations || (o.result.iterations == l.result.iterations && v < w)))
+                report[w] = false;
+        }
+    }
+    for (int w = 0; w < W; ++w) {
+        Lane &l = lanes_[w];
+        if (!report[w]) {
+            if (l.phase != Phase::Empty) l.cancelled = true;
+            continue;
+        }
+        const auto problem = static_cast<std::size_t>(l.problem);
+        if (l.phase == Phase::Scale) { // nothing evaluated at its start yet (a warm start begun again, or a new start)
+            Result r = not_begun(work_->problems[problem]);
+            r.iterations = l.result.iterations;
+            r.restoration_iterations = l.result.restoration_iterations;
+            r.factorizations = l.result.factorizations;
+            r.starts = starts_[problem];
+            (*work_->results)[problem] = std::move(r);
+            l.cancelled = true;
+        } else {
+            finish(w, Status::TimeLimit);
+        }
+    }
 }
 
 /// Loads a problem into lane w. A warm start is warm only the first time; warm_try > 0 begins it again.
@@ -187,8 +226,8 @@ template <int W> void LaneSolver<W>::finish(int w, Status status) {
     const Lane &l = lanes_[w];
     const auto problem = static_cast<std::size_t>(l.problem);
     if (!solved_[problem]) {
-        const bool no_way_on =
-            status == Status::RestorationFailed || status == Status::TinyStep || status == Status::StepFailed;
+        const bool no_way_on = status == Status::RestorationFailed || status == Status::TinyStep ||
+                               status == Status::StepFailed || status == Status::TimeLimit;
         if (no_way_on && l.kept.any) {
             keep_point(w, false);
             status = Status::Acceptable;

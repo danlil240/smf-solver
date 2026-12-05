@@ -190,6 +190,23 @@ class BatchTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             solver.solve(t.start(1)[:, :5], t.params(self.obstacles[:1]))
 
+    def test_time_limit(self) -> None:
+        t = self.t
+        n = len(self.obstacles)
+        start, params = t.start(n), t.params(self.obstacles)
+        free = self.solver(lanes=2, race=False).solve(start, params)
+        timed = self.solver(lanes=2, race=False, max_seconds=100.0).solve(start, params)
+        np.testing.assert_array_equal(free.x, timed.x)
+        none = self.solver(max_seconds=1e-9).solve(start, params, warm=free)
+        self.assertEqual(none.status_names, ["time_limit"] * n)
+        np.testing.assert_array_equal(none.iterations, 0)
+        np.testing.assert_array_equal(none.x, start)
+        np.testing.assert_array_equal(none.row_mult, free.row_mult)
+        self.assertTrue(np.all(np.isinf(none.violation)))
+        self.assertFalse(np.any(none.ok))
+        with self.assertRaises(ValueError):
+            self.solver(max_seconds=0.0)
+
     def test_same_results_for_any_threads_without_race(self) -> None:
         t = self.t
         n = len(self.obstacles)

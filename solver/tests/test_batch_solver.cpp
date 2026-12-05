@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <random>
@@ -589,6 +590,70 @@ TEST(BatchSolver, IterationLimit) {
         EXPECT_EQ(static_cast<int>(r.status), static_cast<int>(Status::MaxIterations));
         EXPECT_EQ(r.iterations, 2);
         EXPECT_EQ(r.x.size(), static_cast<std::size_t>(kVars));
+    }
+}
+
+/// Derivatives of F that take at least 100 microseconds, by the clock: rounds of known least length on any machine.
+template <class F, int W> void slow_derivatives(const double *const *arg, double *const *res) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(100);
+    while (std::chrono::steady_clock::now() < until) {}
+    detail::block_derivatives<F, W>(arg, res);
+}
+
+TEST(BatchSolver, TimeLimit) {
+    const std::vector<Data> d = vehicles(3);
+    Structure slow = vehicle();
+    BlockType &step = slow.types[0];
+    step.functions[0].derivatives = &slow_derivatives<Step, 1>; // 20 steps: 2 ms or more per round
+    Options o;
+    o.lanes = 1;
+    o.max_seconds = 0.01;
+    BatchSolver solver(slow, d[0], o);
+    const std::vector<Result> r = solver.solve(problems(d));
+    ASSERT_EQ(r.size(), 3u);
+    // The first stops where it is, after at most five rounds; the others never begin.
+    EXPECT_EQ(static_cast<int>(r[0].status), static_cast<int>(Status::TimeLimit));
+    EXPECT_LE(r[0].iterations, 5); // each needs derivatives at a new point
+    EXPECT_EQ(r[0].x.size(), static_cast<std::size_t>(kVars));
+    EXPECT_TRUE(std::isfinite(r[0].violation));
+    for (std::size_t i = 1; i < 3; ++i) {
+        EXPECT_EQ(static_cast<int>(r[i].status), static_cast<int>(Status::TimeLimit));
+        EXPECT_EQ(r[i].iterations, 0);
+        EXPECT_EQ(r[i].x, d[i].start);
+        EXPECT_EQ(r[i].row_mult, std::vector<double>(kRows, 0.0));
+        EXPECT_TRUE(std::isinf(r[i].violation));
+    }
+    EXPECT_LT(solver.stats().seconds, 0.5); // 10 ms and one round; much more where the machine is busy
+
+    // A warm start that has no time to begin comes back with its multipliers.
+    const Result cold = BatchSolver(vehicle(), d[0]).solve(problems(std::vector<Data>{d[0]}))[0];
+    ASSERT_TRUE(cold.ok());
+    o.max_seconds = 1e-9;
+    const Warm w(d[0], cold);
+    const Result none = BatchSolver(slow, d[0], o).solve(problems(std::vector<Warm>{w}))[0];
+    EXPECT_EQ(static_cast<int>(none.status), static_cast<int>(Status::TimeLimit));
+    EXPECT_EQ(none.x, cold.x);
+    EXPECT_EQ(none.row_mult, cold.row_mult);
+    EXPECT_EQ(none.x_upper_mult, cold.x_upper_mult);
+}
+
+TEST(BatchSolver, TimeLimitThatIsNotReached) {
+    const std::vector<Data> d = vehicles(12);
+    Options o;
+    o.threads = 2;
+    o.race = false;
+    o.lanes = 2;
+    const std::vector<Result> free = BatchSolver(vehicle(), d[0], o).solve(problems(d));
+    o.max_seconds = 100.0;
+    const std::vector<Result> timed = BatchSolver(vehicle(), d[0], o).solve(problems(d));
+    for (std::size_t i = 0; i < d.size(); ++i) {
+        EXPECT_TRUE(timed[i].ok());
+        EXPECT_EQ(timed[i].x, free[i].x);
+        EXPECT_EQ(timed[i].iterations, free[i].iterations);
+    }
+    for (const double bad : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN()}) {
+        o.max_seconds = bad;
+        EXPECT_THROW(BatchSolver(vehicle(), d[0], o), std::invalid_argument);
     }
 }
 

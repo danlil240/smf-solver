@@ -17,6 +17,7 @@
 // differentiates it; tools/batch/casadi_blocks.py generates blocks from CasADi expressions.
 
 #include <array>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -86,6 +87,12 @@ struct Options {
     /// Scaled optimality error at which a problem counts as solved.
     double tolerance = 1e-8;
     int max_iterations = 3000;
+    /// Wall time in seconds that one call of BatchSolver::solve may take, for loops that must replan in time. When it
+    /// has passed, every problem still running stops after its current iteration at its last accepted point, with
+    /// Status::TimeLimit (or Status::Acceptable at the last point of the acceptable level, if it got there), and the
+    /// problems not begun are given back as they came. The call ends at most one iteration of a thread late.
+    /// Infinite: no limit.
+    double max_seconds = std::numeric_limits<double>::infinity();
     /// Worker threads. Each solves in its own lanes and takes problems from a common queue.
     int threads = 1;
     /// Problems a thread solves at once: 1, 2, 4 or 8. 0 chooses by the size of the problems and the thread's share of
@@ -110,6 +117,9 @@ enum class Status {
     TinyStep,          ///< steps too small to change the point
     InvalidNumber,     ///< a function returned NaN or infinity at an accepted point
     InvalidProblem,    ///< not solved: wrong sizes, or bounds of another kind than the structure was built for
+    /// Options::max_seconds passed first. A problem not begun has no iterations, its start as x, the multipliers of
+    /// its warm start (or zeros), and an infinite violation, as it was not evaluated.
+    TimeLimit,
 };
 const char *to_string(Status status);
 

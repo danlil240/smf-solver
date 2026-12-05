@@ -66,9 +66,9 @@ __all__ = [
 
 #: Status of a problem, by its code in Results.status.
 STATUS_NAMES = ("solved", "acceptable", "max_iterations", "infeasible", "restoration_failed", "step_failed",
-                "tiny_step", "invalid_number", "invalid_problem")
+                "tiny_step", "invalid_number", "invalid_problem", "time_limit")
 SOLVED, ACCEPTABLE, MAX_ITERATIONS, INFEASIBLE, RESTORATION_FAILED, STEP_FAILED, TINY_STEP, INVALID_NUMBER, \
-    INVALID_PROBLEM = range(9)
+    INVALID_PROBLEM, TIME_LIMIT = range(10)
 
 _ABI_VERSION = 1
 
@@ -100,7 +100,7 @@ class _Problem(ctypes.Structure):
 class _Options(ctypes.Structure):
     _fields_ = [("abi_version", ctypes.c_int), ("struct_size", ctypes.c_int), ("tolerance", ctypes.c_double),
                 ("max_iterations", ctypes.c_int), ("threads", ctypes.c_int), ("lanes", ctypes.c_int),
-                ("attempts", ctypes.c_int), ("race", ctypes.c_int)]
+                ("attempts", ctypes.c_int), ("race", ctypes.c_int), ("max_seconds", ctypes.c_double)]
 
 
 class _Result(ctypes.Structure):
@@ -610,14 +610,16 @@ class Solver:
     The bounds given here are the pattern: they tell which variables are fixed, which rows are equalities and which
     bounds are finite, and every problem must have bounds of the same kinds. They are also the bounds of the problems
     for which solve() is given none. Missing bounds are infinite. Options: tolerance (scaled optimality error, 1e-8),
-    max_iterations (3000), threads (1), lanes (problems a thread solves at once: 1, 2, 4 or 8; 0 chooses), attempts
+    max_iterations (3000), max_seconds (wall time of one solve(); problems still running then stop at their last point
+    with the status time_limit, or acceptable at the last point of the acceptable level, and those not begun come back
+    as they came; infinite), threads (1), lanes (problems a thread solves at once: 1, 2, 4 or 8; 0 chooses), attempts
     (starts of a failing problem, 2) and race (restart slow problems in idle lanes; False makes every result
     independent of the rest of the batch).
     """
 
     def __init__(self, structure: Structure, x_lower: Any = None, x_upper: Any = None, row_lower: Any = None,
-                 row_upper: Any = None, *, tolerance: float = 1e-8, max_iterations: int = 3000, threads: int = 1,
-                 lanes: int = 0, attempts: int = 2, race: bool = True):
+                 row_upper: Any = None, *, tolerance: float = 1e-8, max_iterations: int = 3000,
+                 max_seconds: float = np.inf, threads: int = 1, lanes: int = 0, attempts: int = 2, race: bool = True):
         lib = _library()
         self.structure = structure
         self.num_vars, self.num_rows, self.num_params = structure.num_vars, structure.num_rows, structure.num_params
@@ -636,6 +638,7 @@ class Solver:
         lib.smf_batch_default_options(ctypes.byref(options))
         options.tolerance, options.max_iterations, options.threads = float(tolerance), int(max_iterations), int(threads)
         options.lanes, options.attempts, options.race = int(lanes), int(attempts), int(bool(race))
+        options.max_seconds = float(max_seconds)
         handle = ctypes.c_void_p()
         _check(lib.smf_batch_solver_create(structure._handle, ctypes.byref(pattern), ctypes.byref(options),
                                            ctypes.byref(handle)))
@@ -646,8 +649,8 @@ class Solver:
         _check(lib.smf_batch_solver_info(self._handle, ctypes.byref(lanes_), ctypes.byref(size), ctypes.byref(entries)))
         #: problems each thread solves at once; unknowns of the factorized system; entries of its factor
         self.lanes, self.system_size, self.factor_entries = lanes_.value, size.value, entries.value
-        self.options = dict(tolerance=tolerance, max_iterations=max_iterations, threads=threads, lanes=self.lanes,
-                            attempts=attempts, race=bool(race))
+        self.options = dict(tolerance=tolerance, max_iterations=max_iterations, max_seconds=float(max_seconds),
+                            threads=threads, lanes=self.lanes, attempts=attempts, race=bool(race))
 
     @staticmethod
     def _numbers(a: Any, width: int, what: str) -> np.ndarray:

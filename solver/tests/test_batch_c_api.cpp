@@ -5,6 +5,7 @@
 #include "smf/batch/block_function.hpp"
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -174,6 +175,40 @@ TEST(BatchCApi, Hs071ColdAndWarmAsInCpp) {
     expect_same(rw, w, want_warm[0]);
     EXPECT_EQ(rw.status, SMF_BATCH_SOLVED);
     EXPECT_LT(rw.iterations, r.iterations);
+}
+
+TEST(BatchCApi, TimeLimit) {
+    const BlockType type = block_type<Hs071, 8>();
+    const smf_batch_block_type_t ct = c_type(type);
+    CSolver c;
+    c.structure = smf_batch_structure_create(4, 2, 0);
+    int index = -1;
+    ASSERT_EQ(smf_batch_structure_add_type(c.structure, &ct, &index), SMF_BATCH_OK);
+    const int vars[] = {0, 1, 2, 3}, rows[] = {0, 1};
+    ASSERT_EQ(smf_batch_structure_add_blocks(c.structure, 0, 1, vars, rows, nullptr), SMF_BATCH_OK);
+    Data d;
+    d.start = {1, 5, 5, 1};
+    d.x_lower = {1, 1, 1, 1};
+    d.x_upper = {5, 5, 5, 5};
+    d.row_lower = {25, 40};
+    d.row_upper = {kInf, 40};
+    const smf_batch_problem_t p = d.c();
+
+    smf_batch_options_t o;
+    smf_batch_default_options(&o);
+    EXPECT_TRUE(std::isinf(o.max_seconds));
+    o.max_seconds = 0.0;
+    EXPECT_EQ(smf_batch_solver_create(c.structure, &p, &o, &c.solver), SMF_BATCH_ERR_INVALID_ARG);
+    o.max_seconds = 1e-9; // over before the first problem begins
+    ASSERT_EQ(smf_batch_solver_create(c.structure, &p, &o, &c.solver), SMF_BATCH_OK) << smf_batch_last_error();
+    smf_batch_result_t r = d.room();
+    ASSERT_EQ(smf_batch_solve(c.solver, 1, &p, &r), SMF_BATCH_OK);
+    EXPECT_EQ(r.status, SMF_BATCH_TIME_LIMIT);
+    EXPECT_EQ(std::string(smf_batch_status_string(r.status)), "time limit");
+    EXPECT_EQ(r.iterations, 0);
+    EXPECT_TRUE(std::isinf(r.violation));
+    EXPECT_EQ(d.x_out, d.start);
+    EXPECT_EQ(d.row_mult_out, std::vector<double>(2, 0.0));
 }
 
 TEST(BatchCApi, ChainWithParametersAndAnInvalidProblem) {
