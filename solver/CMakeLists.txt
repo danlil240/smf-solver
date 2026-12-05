@@ -784,6 +784,34 @@ if(SMF_BUILD_C_API)
         add_test(NAME CApiTest COMMAND test_c_api)
     endif()
 endif()
+# ---- C ABI of smf_batch (libsmf_batch_c), for Python and other callers ----
+if(TARGET smf_batch)
+    add_library(smf_batch_c SHARED src/batch/smf_batch_c.cpp)
+    target_link_libraries(smf_batch_c PRIVATE $<BUILD_INTERFACE:smf_batch>)
+    target_include_directories(smf_batch_c PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>
+    )
+    target_compile_definitions(smf_batch_c
+        PRIVATE SMF_BATCH_C_EXPORTS=1
+        INTERFACE SMF_BATCH_C_SHARED=1
+    )
+    set_target_properties(smf_batch_c PROPERTIES
+        SOVERSION 1
+        VERSION   ${PROJECT_VERSION}
+    )
+    smf_stage_runtime_dlls(smf_batch_c)
+    if(UNIX AND NOT APPLE)
+        target_link_options(smf_batch_c PRIVATE
+            "LINKER:--exclude-libs,ALL"
+            "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/smf_batch_c.map"
+        )
+        set_target_properties(smf_batch_c PROPERTIES
+            LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/smf_batch_c.map"
+        )
+    endif()
+endif()
+
 # ---- Benchmarks subdirectory --------------------------------------------
 if(SMF_BUILD_BENCHMARKS)
     add_subdirectory(benchmarks)
@@ -806,7 +834,7 @@ if(SMF_INSTALL_STATIC_LIBS)
         list(APPEND _smf_dev_install_targets smf_batch)
         set(_smf_header_filter "")
     else()
-        set(_smf_header_filter PATTERN "batch" EXCLUDE)
+        set(_smf_header_filter PATTERN "batch" EXCLUDE PATTERN "smf_batch_c.h" EXCLUDE)
     endif()
     install(TARGETS ${_smf_dev_install_targets} EXPORT smfTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT development
@@ -826,6 +854,21 @@ if(TARGET smf_c)
     install(FILES ${CMAKE_CURRENT_BINARY_DIR}/smf-solver.pc
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig
         COMPONENT development)
+endif()
+if(TARGET smf_batch_c)
+    install(TARGETS smf_batch_c EXPORT smfTargets
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT runtime
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT runtime
+                NAMELINK_COMPONENT development
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT development)
+    # smf_solver.batch compiles block functions at run time against these headers.
+    set(SMF_PYTHON_INCLUDE_DIR "" CACHE STRING "Where a Python package installs the headers for block functions (empty: none)")
+    if(SMF_PYTHON_INCLUDE_DIR)
+        install(FILES include/smf/smf_batch_c.h
+            DESTINATION ${SMF_PYTHON_INCLUDE_DIR}/smf COMPONENT runtime)
+        install(FILES include/smf/batch/batch_solver.hpp include/smf/batch/registers.hpp include/smf/batch/vec.hpp
+            DESTINATION ${SMF_PYTHON_INCLUDE_DIR}/smf/batch COMPONENT runtime)
+    endif()
 endif()
 if(SMF_INSTALL_STATIC_LIBS)
     install(DIRECTORY include/

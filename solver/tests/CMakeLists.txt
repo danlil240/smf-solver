@@ -591,6 +591,18 @@ if(SMF_BUILD_BATCH)
     add_test(NAME BatchLdlt COMMAND test_batch_ldlt)
     add_test(NAME BatchSolver COMMAND test_batch_solver)
 
+    # The C ABI (libsmf_batch_c) against the C++ solver.
+    add_executable(test_batch_c_api test_batch_c_api.cpp)
+    target_compile_options(test_batch_c_api PRIVATE ${SMF_BATCH_NO_CONTRACTION})
+    target_link_libraries(test_batch_c_api PRIVATE smf_batch_c smf_batch GTest::gtest_main)
+    if(WIN32)
+        add_custom_command(TARGET test_batch_c_api POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_FILE:smf_batch_c> $<TARGET_FILE_DIR:test_batch_c_api>
+            VERBATIM)
+    endif()
+    add_test(NAME BatchCApi COMMAND test_batch_c_api)
+
     # Generated block functions: needs Python with CasADi at build time.
     set(_blocks_py ${PROJECT_SOURCE_DIR}/../tools/batch)
     if(SMF_PYTHON_HAS_CASADI AND EXISTS ${_blocks_py}/casadi_blocks.py)
@@ -598,6 +610,7 @@ if(SMF_BUILD_BATCH)
         add_custom_command(OUTPUT ${_blocks_hpp}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/batch_casadi_blocks.py ${_blocks_py} ${_blocks_hpp}
             DEPENDS batch_casadi_blocks.py ${_blocks_py}/casadi_blocks.py
+                ${PROJECT_SOURCE_DIR}/../packaging/python/smf_solver/casadi_blocks.py
             VERBATIM)
         add_executable(test_batch_casadi test_batch_casadi.cpp ${_blocks_hpp})
         target_include_directories(test_batch_casadi PRIVATE

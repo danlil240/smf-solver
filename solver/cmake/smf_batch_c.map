@@ -1,0 +1,20 @@
+SMF_BATCH_1.0 {
+  global:
+    smf_batch_c_abi_version;
+    smf_batch_native_lanes;
+    smf_batch_last_error;
+    smf_batch_status_string;
+    smf_batch_structure_create;
+    smf_batch_structure_free;
+    smf_batch_structure_add_type;
+    smf_batch_structure_add_blocks;
+    smf_batch_default_options;
+    smf_batch_solver_create;
+    smf_batch_solver_free;
+    smf_batch_solve;
+    smf_batch_solver_stats;
+    smf_batch_solver_info;
+    smf_batch_derivative_error;
+  local:
+    *;
+};

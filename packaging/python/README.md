@@ -55,6 +55,55 @@ for k, v in smf_solver.ipopt_options(native=True, num_threads=0).items():
 
 Set `SMF_NUM_THREADS` (or `OMP_NUM_THREADS`) to control thread count, and `SMF_PLUGIN_STATS=1` to confirm `smf` is serving factorizations.
 
+## Batches of similar problems (`smf_solver.batch`)
+
+`smf_batch` solves many nonlinear programs of one structure at once, one per SIMD lane: a robot's planner for many
+start states or obstacle layouts, or replans from the last solution. The functions are written in CasADi as sums of
+small blocks; `batch.compile` turns them into C++ for several problems at once and builds them with the system's C++
+compiler (GCC or Clang, or Visual Studio found with `vswhere`), and keeps the library in a cache for the next run.
+
+```python
+import casadi as ca
+import numpy as np
+from smf_solver import batch
+
+N = 40                                            # angles 0..N, rates 0..N-1
+z, p = ca.SX.sym("z", 3), ca.SX.sym("p", 1)       # [angle, rate, next angle], [time step]
+step = batch.Block("step", z, p, objective=p[0] * z[1] ** 2, rows=z[0] + p[0] * z[1] - z[2])
+blocks = batch.compile([step])
+
+s = batch.Structure(num_vars=2 * N + 1, num_rows=N, num_params=1)
+k = np.arange(N)
+s.add(blocks.step, vars=np.stack([k, N + 1 + k, k + 1], axis=1), rows=k, params=np.zeros(N, int))
+
+lower, upper = np.full(2 * N + 1, -np.inf), np.full(2 * N + 1, np.inf)
+lower[0] = upper[0] = 0.0                         # fixed first and last angle
+lower[N] = upper[N] = 1.0
+solver = batch.Solver(s, lower, upper, row_lower=np.zeros(N), row_upper=np.zeros(N), threads=8)
+
+goals = np.linspace(0.5, 2.0, 64)                 # 64 problems: one row of bounds per problem
+x_lower, x_upper = np.tile(lower, (64, 1)), np.tile(upper, (64, 1))
+x_lower[:, N] = x_upper[:, N] = goals
+r = solver.solve(start=np.zeros(2 * N + 1), params=[1.0 / N], x_lower=x_lower, x_upper=x_upper)
+print(r.status_names[:3], r.objective[:3])        # one entry (or row, as in r.x) per problem
+
+x_lower[:, N] = x_upper[:, N] = goals + 0.01      # the goals moved a little: start from r
+r2 = solver.solve(params=[1.0 / N], x_lower=x_lower, x_upper=x_upper, warm=r)
+```
+
+Arrays have one row for all problems or one per problem. `Solver` analyses the structure once; its bounds tell which
+variables are fixed, which rows are equalities and which bounds are finite, and every problem must have bounds of the
+same kinds. `batch.write_sources` writes the C++ for a build of your own, and `batch.load` loads that library.
+
+The wheels on PyPI do not contain `smf_batch` yet, because it is compiled for one instruction set. Build the package
+from source with it:
+
+```bash
+CMAKE_ARGS="-DSMF_BUILD_BATCH=ON" pip install ./packaging/python
+```
+
+or point `SMF_LIB_DIR` at a build of smf configured with `-DSMF_BUILD_BATCH=ON` (`libsmf_batch_c`).
+
 ## Building from source
 
 ```bash

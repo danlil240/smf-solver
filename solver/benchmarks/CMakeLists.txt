@@ -113,6 +113,7 @@ if(SMF_BUILD_BATCH AND SMF_PYTHON_HAS_CASADI AND EXISTS ${_planners}/batch_plann
     add_custom_command(OUTPUT ${_planner_blocks}
         COMMAND ${Python3_EXECUTABLE} ${_planners}/batch_planners.py code ${_planner_blocks}
         DEPENDS ${_planners}/batch_planners.py ${PROJECT_SOURCE_DIR}/../tools/batch/casadi_blocks.py
+            ${PROJECT_SOURCE_DIR}/../packaging/python/smf_solver/casadi_blocks.py
         VERBATIM)
     add_executable(bench_batch_planners bench_batch_planners.cpp ${_planner_blocks})
     target_include_directories(bench_batch_planners PRIVATE
