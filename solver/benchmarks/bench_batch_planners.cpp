@@ -13,6 +13,7 @@
 //   --count n, --skip n           n problems of the file, without the first n
 //   --no-race                     Options::race = false
 //   --max-iterations n, --attempts n   Options::max_iterations and attempts
+//   --max-seconds s               Options::max_seconds, and IPOPT's max_wall_time (with --mpc: for the replans only)
 //   --warm                        start from the solutions in a file of replans
 //   --ipopt-mu value              IPOPT's mu_init for warm starts (1e-4); its warm_start_*_push and _frac are 1e-6
 //   --csv file                    append one line per problem
@@ -293,7 +294,7 @@ void change(DataFile &d, const std::vector<Result> &old, const std::string &kind
 // ---- Results ----
 
 struct Solved {
-    int status = 0; ///< 0 solved, 1 acceptable level, 2 failed
+    int status = 0; ///< 0 solved, 1 acceptable level, 2 failed, 3 out of time (failed too)
     int iterations = 0, restoration = 0, starts = 1;
     double seconds = 0.0; ///< of this problem alone (IPOPT, --single, --mpc)
     std::vector<double> x;
@@ -338,11 +339,12 @@ private:
 /// IPOPT through its C interface, on the variables that are not fixed.
 class Ipopt {
 public:
-    Ipopt(const DataFile &d, std::string linear_solver, std::string library, bool warm, double warm_mu)
-        : d_(d), m_(structure(d), d.problem(0)), functions_(m_), linear_solver_(std::move(linear_solver)),
-          library_(std::move(library)), warm_(warm), warm_mu_(warm_mu), x_(size(m_.num_vars)),
-          params_(size(m_.num_params)), ones_(size(m_.num_rows)), g_(size(m_.num_rows)), grad_(size(m_.num_vars)),
-          jac_(size(m_.num_jac) + 1), hess_(size(m_.num_hess) + 1), mult_(size(m_.num_rows)) {
+    Ipopt(const DataFile &d, std::string linear_solver, std::string library, bool warm, double warm_mu,
+          double max_seconds = HUGE_VAL)
+        : max_seconds_(max_seconds), d_(d), m_(structure(d), d.problem(0)), functions_(m_),
+          linear_solver_(std::move(linear_solver)), library_(std::move(library)), warm_(warm), warm_mu_(warm_mu),
+          x_(size(m_.num_vars)), params_(size(m_.num_params)), ones_(size(m_.num_rows)), g_(size(m_.num_rows)),
+          grad_(size(m_.num_vars)), jac_(size(m_.num_jac) + 1), hess_(size(m_.num_hess) + 1), mult_(size(m_.num_rows)) {
         std::fill_n(ones_.data(), ones_.size(), 1.0);
     }
 
@@ -379,6 +381,11 @@ public:
         std::string print = "print_level";
         AddIpoptIntOption(nlp, print.data(), 0);
         SetIntermediateCallback(nlp, &progress);
+        if (std::isfinite(max_seconds_)) {
+            std::string name = "max_wall_time";
+            if (!AddIpoptNumOption(nlp, name.data(), max_seconds_))
+                throw std::runtime_error("IPOPT refuses the option " + name);
+        }
         // In: the multipliers of a warm start. Out: those of the solution.
         std::vector<double> y(size(m_.num_rows)), zl(size(m_.num_free)), zu(size(m_.num_free));
         if (warm_) {
@@ -401,7 +408,7 @@ public:
         FreeIpoptProblem(nlp);
         Solved r;
         r.seconds = seconds(begin);
-        r.status = status == 0 || status == 1 ? status : 2;
+        r.status = status == 0 || status == 1 ? status : status == Maximum_WallTime_Exceeded ? 3 : 2;
         r.iterations = iterations_;
         r.restoration = restoration_;
         r.x.resize(size(m_.num_vars));
@@ -490,6 +497,7 @@ private:
         return true;
     }
 
+    double max_seconds_; ///< IPOPT's max_wall_time, when finite
     const DataFile &d_;
     Model m_;
     Evaluator<1> functions_;
@@ -509,7 +517,7 @@ struct Arguments {
     std::string file, solver = "batch", csv, linear_solver = "ma97", library, change, out;
     int threads = 1, lanes = 0, reps = 1, count = 1 << 30, skip = 0, max_iterations = 3000, attempts = 2, mpc = 0;
     bool race = true, warm = false, single = false;
-    double size = 0.015, ipopt_mu = 1e-4;
+    double size = 0.015, ipopt_mu = 1e-4, max_seconds = HUGE_VAL;
 };
 
 Options options(const Arguments &a) {
@@ -519,12 +527,16 @@ Options options(const Arguments &a) {
     o.race = a.race;
     o.max_iterations = a.max_iterations;
     o.attempts = a.attempts;
+    o.max_seconds = a.max_seconds;
     return o;
 }
 
 Solved to_solved(const Result &r, double seconds) {
     Solved s;
-    s.status = r.status == Status::Solved ? 0 : r.status == Status::Acceptable ? 1 : 2;
+    s.status = r.status == Status::Solved       ? 0
+               : r.status == Status::Acceptable ? 1
+               : r.status == Status::TimeLimit  ? 3
+                                                : 2;
     s.iterations = r.iterations;
     s.restoration = r.restoration_iterations;
     s.starts = r.starts;
@@ -646,7 +658,7 @@ Result as_result(const Solved &s) {
 void run_mpc(DataFile &d, const Arguments &a) {
     const std::string kind = d.planner == "car" ? "obstacles" : "advance";
     keep_first(d, a.count);
-    std::unique_ptr<BatchSolver> batch;
+    std::unique_ptr<BatchSolver> batch, first_batch; // the replans', and the first plans' without a time limit
 #if defined(SMF_HAS_IPOPT)
     std::unique_ptr<Ipopt> cold, warm;
 #endif
@@ -658,11 +670,13 @@ void run_mpc(DataFile &d, const Arguments &a) {
         const auto begin = Clock::now();
         batch = std::make_unique<BatchSolver>(structure(d), d.problem(0), o);
         analysis = seconds(begin);
+        o.max_seconds = HUGE_VAL;
+        if (std::isfinite(a.max_seconds)) first_batch = std::make_unique<BatchSolver>(structure(d), d.problem(0), o);
     } else {
 #if defined(SMF_HAS_IPOPT)
         if (a.solver != "ipopt") throw std::runtime_error("no solver " + a.solver);
         cold = std::make_unique<Ipopt>(d, a.linear_solver, a.library, false, a.ipopt_mu);
-        warm = std::make_unique<Ipopt>(d, a.linear_solver, a.library, true, a.ipopt_mu);
+        warm = std::make_unique<Ipopt>(d, a.linear_solver, a.library, true, a.ipopt_mu, a.max_seconds);
 #else
         throw std::runtime_error("no solver " + a.solver + " in this build");
 #endif
@@ -670,8 +684,9 @@ void run_mpc(DataFile &d, const Arguments &a) {
     const auto solve = [&](int i, bool is_warm) -> Solved {
         if (batch) {
             const Problem p = d.problem(i, is_warm);
+            BatchSolver &solver = is_warm || !first_batch ? *batch : *first_batch;
             const auto begin = Clock::now();
-            const Result r = std::move(batch->solve(std::span(&p, 1)).at(0));
+            const Result r = std::move(solver.solve(std::span(&p, 1)).at(0));
             const double t = seconds(begin);
             return to_solved(r, t);
         }
@@ -695,11 +710,11 @@ void run_mpc(DataFile &d, const Arguments &a) {
     for (int i = 0; i < d.count; ++i) {
         plans.push_back(solve(i, false));
         first += plans.back().seconds;
-        if (plans.back().status == 2) throw std::runtime_error("the first plan of a robot failed");
+        if (plans.back().status >= 2) throw std::runtime_error("the first plan of a robot failed");
     }
     std::vector<double> latency;
     long iterations = 0, retries = 0;
-    int failed = 0;
+    int failed = 0, late = 0;
     for (int step = 1; step <= a.mpc; ++step) {
         for (const char *key : {"old_x", "old_mult", "old_zl", "old_zu"}) d.doubles.erase(key);
         std::vector<Result> last;
@@ -716,9 +731,10 @@ void run_mpc(DataFile &d, const Arguments &a) {
                 std::fprintf(csv, "%s,%s,%d,%d,%d,%d,%d,%.12g,%.2e,%.6f\n", a.solver.c_str(), d.planner.c_str(),
                              d.intervals, d.first_seed + i, step, s.status, s.iterations, objective, violation,
                              s.seconds);
-            if (s.status == 2)
+            if (s.status >= 2) {
                 ++failed;
-            else
+                late += s.status == 3;
+            } else
                 plans[static_cast<std::size_t>(i)] = std::move(s);
         }
     }
@@ -733,10 +749,11 @@ void run_mpc(DataFile &d, const Arguments &a) {
     const double n = static_cast<double>(std::max<std::size_t>(sorted.size(), 1));
     std::printf("%s, mpc: %d robots x %d steps (%s, size %g); analysis %.1f ms, first plans %.2f ms each; replans: "
                 "mean %.3f ms, median %.3f ms, 95th %.3f ms, 99th %.3f ms, max %.3f ms; %.2f iterations; %ld second "
-                "starts; %d failed\n",
+                "starts; %d failed (%d out of time)\n",
                 a.solver.c_str(), d.count, a.mpc, kind.c_str(), a.size, 1e3 * analysis, 1e3 * first / d.count,
                 1e3 * sum / n, 1e3 * quantile(0.5), 1e3 * quantile(0.95), 1e3 * quantile(0.99),
-                1e3 * (sorted.empty() ? 0.0 : sorted.back()), static_cast<double>(iterations) / n, retries, failed);
+                1e3 * (sorted.empty() ? 0.0 : sorted.back()), static_cast<double>(iterations) / n, retries, failed,
+                late);
 }
 
 Arguments parse(int argc, char **argv) {
@@ -763,6 +780,8 @@ Arguments parse(int argc, char **argv) {
             a.race = false;
         else if (name == "--max-iterations")
             a.max_iterations = std::stoi(value());
+        else if (name == "--max-seconds")
+            a.max_seconds = std::stod(value());
         else if (name == "--attempts")
             a.attempts = std::stoi(value());
         else if (name == "--single")
@@ -830,7 +849,7 @@ int main(int argc, char **argv) try {
         double time = 0.0;
         const std::vector<Solved> solved = run(d, which, a, time);
         long iterations = 0;
-        const auto failed = std::count_if(solved.begin(), solved.end(), [](const Solved &r) { return r.status == 2; });
+        const auto failed = std::count_if(solved.begin(), solved.end(), [](const Solved &r) { return r.status >= 2; });
         for (const Solved &r : solved) iterations += r.iterations;
         std::printf("%s, %d threads: %.4f s, %.2f problems/s, %ld iterations, %d failed\n", a.solver.c_str(),
                     a.solver == "ipopt" ? 1 : a.threads, time, static_cast<double>(which.size()) / time, iterations,

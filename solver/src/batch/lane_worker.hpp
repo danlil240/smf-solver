@@ -4,6 +4,7 @@
 #include "smf/batch/batch_solver.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <memory>
 #include <span>
@@ -20,6 +21,8 @@ struct Work {
     int lanes_per_worker = 1; ///< lanes a worker fills with different problems
     std::atomic<std::size_t> next{0};
     std::atomic<long> solved{0}, solved_iterations{0};
+    bool timed = false; ///< Options::max_seconds is finite
+    std::chrono::steady_clock::time_point deadline;
 
     /// The next problem nobody has started, -1 when there is none.
     int take() {
@@ -27,7 +30,11 @@ struct Work {
         return i < order.size() ? order[i] : -1;
     }
     bool empty() const { return next.load(std::memory_order_relaxed) >= order.size(); }
+    bool out_of_time() const { return timed && std::chrono::steady_clock::now() >= deadline; }
 };
+
+/// The result of a problem that Options::max_seconds left no time to begin (Status::TimeLimit).
+Result not_begun(const Problem &problem);
 
 /// One thread's solver. `stats` is that of the last run; `lanes_busy` counts lane rounds there.
 class LaneWorker {

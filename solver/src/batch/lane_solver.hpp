@@ -261,6 +261,7 @@ private:
     void clear(int w);
     void take(int w);
     void race(int w);
+    void stop();
     void start(int w, int problem, int warm_try = 0);
     void start_again(int w);
     void finish(int w, Status status);

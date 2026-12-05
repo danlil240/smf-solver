@@ -102,7 +102,7 @@ const char *smf_batch_instruction_set(void) { return instruction_set(); }
 const char *smf_batch_last_error(void) { return last_error.c_str(); }
 
 const char *smf_batch_status_string(int status) {
-    if (status < SMF_BATCH_SOLVED || status > SMF_BATCH_INVALID_PROBLEM) return "unknown";
+    if (status < SMF_BATCH_SOLVED || status > SMF_BATCH_TIME_LIMIT) return "unknown";
     return to_string(static_cast<Status>(status));
 }
 
@@ -164,6 +164,7 @@ void smf_batch_default_options(smf_batch_options_t *options) {
     options->lanes = o.lanes;
     options->attempts = o.attempts;
     options->race = o.race ? 1 : 0;
+    options->max_seconds = o.max_seconds;
 }
 
 int smf_batch_solver_create(smf_batch_structure_t structure, const smf_batch_problem_t *pattern,
@@ -183,6 +184,7 @@ int smf_batch_solver_create(smf_batch_structure_t structure, const smf_batch_pro
             o.lanes = options->lanes;
             o.attempts = options->attempts;
             o.race = options->race != 0;
+            o.max_seconds = options->max_seconds;
         }
         const Structure &s = structure->structure;
         const Problem p = problem_of(*pattern, s.num_vars, s.num_rows, s.num_params);

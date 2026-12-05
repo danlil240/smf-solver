@@ -28,8 +28,24 @@ const char *to_string(Status status) {
     case Status::TinyStep: return "steps became too small";
     case Status::InvalidNumber: return "a function returned an invalid number";
     case Status::InvalidProblem: return "invalid problem";
+    case Status::TimeLimit: return "time limit";
     }
     return "unknown";
+}
+
+Result not_begun(const Problem &problem) {
+    Result r;
+    r.status = Status::TimeLimit;
+    r.objective = std::numeric_limits<double>::quiet_NaN();
+    r.violation = std::numeric_limits<double>::infinity();
+    r.x.assign(problem.start.begin(), problem.start.end());
+    const auto mult = [](std::span<const double> warm, std::size_t size) {
+        return warm.empty() ? std::vector<double>(size, 0.0) : std::vector<double>(warm.begin(), warm.end());
+    };
+    r.row_mult = mult(problem.row_mult, problem.row_lower.size());
+    r.x_lower_mult = mult(problem.x_lower_mult, problem.start.size());
+    r.x_upper_mult = mult(problem.x_upper_mult, problem.start.size());
+    return r;
 }
 
 namespace {
@@ -65,7 +81,7 @@ struct BatchSolver::Impl {
 
     Impl(const Structure &structure, const Problem &pattern, const Options &o)
         : model(structure, pattern), kkt(model), options(o) {
-        if (!(o.tolerance > 0) || o.max_iterations < 0 || o.threads < 1 || o.attempts < 1)
+        if (!(o.tolerance > 0) || o.max_iterations < 0 || !(o.max_seconds > 0) || o.threads < 1 || o.attempts < 1)
             throw std::invalid_argument("smf::batch: invalid options");
         options.lanes = lanes_of(model, kkt, o);
         workers.resize(static_cast<std::size_t>(o.threads));
@@ -96,6 +112,11 @@ std::vector<Result> BatchSolver::solve(std::span<const Problem> problems) {
     }
     q.stats = Stats();
     if (work.order.empty()) return results;
+    if (q.options.max_seconds < 1e9) { // longer counts as no limit
+        work.timed = true;
+        work.deadline = begin + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                    std::chrono::duration<double>(q.options.max_seconds));
+    }
 
     const std::size_t threads = std::min(q.workers.size(), work.order.size());
     work.lanes_per_worker = static_cast<int>(
@@ -124,6 +145,11 @@ std::vector<Result> BatchSolver::solve(std::span<const Problem> problems) {
     for (std::thread &t : others) t.join();
     for (const std::exception_ptr &e : errors)
         if (e) std::rethrow_exception(e);
+    if (work.timed)
+        for (const int i : work.order) {
+            Result &r = results[static_cast<std::size_t>(i)];
+            if (r.status == Status::InvalidProblem) r = not_begun(problems[static_cast<std::size_t>(i)]);
+        }
 
     double busy = 0.0;
     for (std::size_t t = 0; t < threads; ++t) {
