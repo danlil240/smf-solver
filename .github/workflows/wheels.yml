@@ -63,7 +63,9 @@ jobs:
               assert not bad, f"Unexpected non-runtime files in wheel: {bad}"
           EOF
           python -m pip install --force-reinstall --no-deps dist/*.whl
-          pytest -q packaging/python/tests
+          # A copy outside packaging/python, so that the tests import the installed wheel, not the source tree.
+          cp -r packaging/python/tests wheel_tests
+          SMF_REQUIRE_BATCH=1 pytest -q -rs wheel_tests
           python -c "from smf_solver import batch; assert '_libs' in batch.library_path(); print('smf_batch:', batch.instruction_set(), batch.native_lanes(), 'lanes')"
           SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
           import os, tomllib, casadi as ca, smf_solver
@@ -142,7 +144,9 @@ jobs:
               assert not bad, f"Unexpected non-runtime files in wheel: {bad}"
           EOF
           python -m pip install --force-reinstall --no-deps dist/*.whl
-          pytest -q packaging/python/tests
+          # A copy outside packaging/python, so that the tests import the installed wheel, not the source tree.
+          cp -r packaging/python/tests wheel_tests
+          SMF_REQUIRE_BATCH=1 pytest -q -rs wheel_tests
           python -c "from smf_solver import batch; assert '_libs' in batch.library_path(); print('smf_batch:', batch.instruction_set(), batch.native_lanes(), 'lanes')"
           SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
           import os, tomllib, casadi as ca, smf_solver
@@ -230,7 +234,9 @@ jobs:
               assert not bad, f"Unexpected non-runtime files in wheel: {bad}"
           EOF
           python -m pip install --force-reinstall --no-deps dist/*.whl
-          pytest -q packaging/python/tests
+          # A copy outside packaging/python, so that the tests import the installed wheel, not the source tree.
+          cp -r packaging/python/tests wheel_tests
+          SMF_REQUIRE_BATCH=1 pytest -q -rs wheel_tests
           python -c "from smf_solver import batch; assert '_libs' in batch.library_path(); print('smf_batch:', batch.instruction_set(), batch.native_lanes(), 'lanes')"
           SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
           import os, tomllib, casadi as ca, smf_solver
@@ -342,7 +348,9 @@ jobs:
               assert not bad, f"Unexpected files in wheel: {bad}"
           EOF
           python -m pip install --force-reinstall --no-deps dist/*.whl
-          pytest -q packaging/python/tests
+          # A copy outside packaging/python, so that the tests import the installed wheel, not the source tree.
+          cp -r packaging/python/tests wheel_tests
+          SMF_REQUIRE_BATCH=1 pytest -q -rs wheel_tests
           python -c "from smf_solver import batch; assert '_libs' in batch.library_path(); print('smf_batch:', batch.instruction_set(), batch.native_lanes(), 'lanes')"
           SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
           import os, tomllib, casadi as ca, smf_solver

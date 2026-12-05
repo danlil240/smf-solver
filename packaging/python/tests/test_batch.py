@@ -1,7 +1,7 @@
 """smf_solver.batch on a small trajectory problem, against CasADi's IPOPT.
 
 Needs libsmf_batch_c (smf built with -DSMF_BUILD_BATCH=ON; SMF_LIB_DIR or SMF_BATCH_LIB says where), CasADi and a C++
-compiler; skipped otherwise.
+compiler; skipped otherwise, or an error with SMF_REQUIRE_BATCH=1 (as in the wheel builds).
 """
 
 from __future__ import annotations
@@ -40,6 +40,8 @@ def _available() -> str:
 
 
 SKIP = _available()
+if SKIP and os.environ.get("SMF_REQUIRE_BATCH") == "1":
+    raise RuntimeError(f"the smf_batch tests cannot run: {SKIP}")
 
 
 def _blocks():
