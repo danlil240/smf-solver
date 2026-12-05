@@ -284,6 +284,8 @@ const std::vector<Result> replans = solver.solve(problems);
 
 On 14 sets of such replans of the same planners, on one core, it solved 5.7 times the replans per second of IPOPT with smf on the Ryzen and 4.1 times on the i9-12900K (geometric means). IPOPT was warm-started too, with the best of four barrier values for each set. One replan at a time took 2.7 and 2.4 times less time than with IPOPT. Details are in `docs/performance/2026-12-05-batch-warm-start.md`.
 
+On 8 and 16 cores the warm replans keep most of that lead (3.1x and 3.0x IPOPT with smf as one process per core, on the 12900K). A robot that replans in a loop, one replan after the other from its last plan, waits 2.2 times less per replan on average: 4.5 ms for the car and 12.5 ms for the drones at N = 50, against 15.5 and 46.8 ms. The quadrotor and the truck have long tails with either solver, from a few hard replans late in the loop. Details are in `docs/performance/2026-12-05-batch-mpc.md`.
+
 What to know before using it:
 
 - The problems need the same functions, the same sparsity and the same kinds of bounds. Parameters, bound values and starting points can differ.
