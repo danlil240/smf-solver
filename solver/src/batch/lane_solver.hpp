@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cmath>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -65,6 +66,13 @@ private:
     static constexpr double kRho = 1000.0;   ///< weight of n and p
     static constexpr double kDamping = 1e-5; ///< kappa_d, for variables with one bound
     static constexpr double kSigma = 1e10;   ///< kappa_sigma, range of z * distance / mu
+    static constexpr double kPush = 1e-2;    ///< kappa_1 and kappa_2: least distance of the start to a bound
+    /// Warm starts: least distance to a bound and least multiplier (IPOPT's warm_start_bound_push, _bound_frac and
+    /// _mult_bound_push), the barrier parameter of each try, and the iterations a try gets before the next one. Chosen
+    /// on replans of robot planners (docs/performance/2026-12-05-batch-warm-start.md).
+    static constexpr double kWarmPush = 1e-6;
+    static constexpr double kWarmBarrier[] = {1e-7, 1e-4, 1e-3};
+    static constexpr int kWarmIterations[] = {20, 40};
     static constexpr double kGammaTheta = 1e-5, kGammaPhi = 1e-8, kEta = 1e-8, kThetaPower = 1.1, kPhiPower = 2.3;
     static constexpr double kEpsilon = std::numeric_limits<double>::epsilon(), kTiny = 1e-300;
     static constexpr double kAcceptable = 1e-6;
@@ -115,6 +123,9 @@ private:
         int problem = -1;
         bool cancelled = false; ///< another lane has solved this problem
         bool fresh = true;      ///< loaded during this round: nothing has been evaluated for it
+        bool warm = false;      ///< starts from the solution of a similar problem
+        int warm_try = 0;       ///< place in kWarmBarrier
+        int try_begin = 0;      ///< iterations before this try
         Result result;
 
         double tolerance = 0, mu = 0.1, tau = 0.99;
@@ -241,15 +252,19 @@ private:
 
     // ---------------------------------------------------------------- problems (lane_solver_setup.hpp)
     static std::vector<Segment> segments(int size, const std::vector<int> &lower, const std::vector<int> &upper);
+    void clear(int w);
     void take(int w);
     void race(int w);
-    void start(int w, int problem);
+    void start(int w, int problem, int warm_try = 0);
+    void start_again(int w);
     void finish(int w, Status status);
     void write_result(int w, Status status);
     void keep_point(int w, bool save);
     void scale(int w);
+    void warm_multipliers(int w);
+    void warm_slacks(int w);
     void push_inside(const Array &v, const Array &lower, const Array &upper, const std::vector<int> &il,
-                     const std::vector<int> &iu, int w);
+                     const std::vector<int> &iu, int w, double push);
 
     // ---------------------------------------------------------------- one round (lane_solver_round.hpp)
     void round();

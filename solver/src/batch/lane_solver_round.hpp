@@ -30,11 +30,15 @@ template <int W> void LaneSolver<W>::round() {
             continue;
         }
         for (int i = 0; i < nd; ++i) at(s, i, w) = at(g, nc + i, w);
-        push_inside(s, bsl, bsu, m_.s_lower, m_.s_upper, w);
+        const bool warm = lanes_[w].warm;
+        push_inside(s, bsl, bsu, m_.s_lower, m_.s_upper, w, warm ? kWarmPush : kPush);
+        if (warm) warm_slacks(w);
     }
     Errors e;
     optimality(e);
     if (starting) terms_at_start();
+    for (Lane &l : lanes_) // a warm start has its multipliers
+        if (l.phase == Phase::Multipliers && l.warm) l.phase = Phase::Iterate;
     check(e);
     for (const Lane &l : lanes_) any_elastic_ |= l.restoration || l.relaxed;
     any_elastic_ |= any_restoration_;
@@ -373,6 +377,11 @@ template <int W> void LaneSolver<W>::check(const Errors &e) {
             l.tolerance *= 1e-2;
         } else if (l.acceptable >= kAcceptableCount) {
             finish(w, Status::Acceptable);
+            continue;
+        }
+        if (l.warm && l.warm_try < static_cast<int>(std::size(kWarmIterations)) &&
+            l.result.iterations - l.try_begin >= kWarmIterations[l.warm_try]) {
+            start_again(w);
             continue;
         }
         if (l.result.iterations >= options_.max_iterations) {

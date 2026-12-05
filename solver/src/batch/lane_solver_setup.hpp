@@ -80,8 +80,8 @@ template <int W> void LaneSolver<W>::run(Work &todo) {
     stats.seconds = seconds(begin, Clock::now());
 }
 
-/// The next problem for lane w: a new one, or a failed one from another start.
-template <int W> void LaneSolver<W>::take(int w) {
+/// Lane w without a problem. It keeps the room it has for saved points.
+template <int W> void LaneSolver<W>::clear(int w) {
     Lane &l = lanes_[w];
     Lane empty;
     empty.watchdog.data = std::move(l.watchdog.data);
@@ -90,6 +90,11 @@ template <int W> void LaneSolver<W>::take(int w) {
     l = std::move(empty);
     mu_[w] = l.mu;
     reset_np(w);
+}
+
+/// The next problem for lane w: a new one, or a failed one from another start.
+template <int W> void LaneSolver<W>::take(int w) {
+    clear(w);
     int problem = work_->take();
     if (problem < 0 && !again_.empty()) {
         problem = again_.back();
@@ -121,13 +126,16 @@ template <int W> void LaneSolver<W>::race(int w) {
     ++stats.races;
 }
 
-template <int W> void LaneSolver<W>::start(int w, int problem) {
+/// Loads a problem into lane w. A warm start is warm only the first time; warm_try > 0 begins it again.
+template <int W> void LaneSolver<W>::start(int w, int problem, int warm_try) {
     Lane &l = lanes_[w];
     l.problem = problem;
     l.phase = Phase::Scale;
     l.tolerance = options_.tolerance;
-    const int before = starts_[static_cast<std::size_t>(problem)]++;
+    const int before = warm_try > 0 ? 0 : starts_[static_cast<std::size_t>(problem)]++;
     const Problem &q = work_->problems[static_cast<std::size_t>(problem)];
+    l.warm = !q.x_lower_mult.empty() && before == 0; // a problem has variables, but maybe no rows
+    l.warm_try = warm_try;
     for (int k = 0; k < m_.num_vars; ++k) {
         const auto v = static_cast<std::size_t>(m_.old_var[static_cast<std::size_t>(k)]);
         double value = k < nx ? q.start[v] : q.x_lower[v];
@@ -146,6 +154,18 @@ template <int W> void LaneSolver<W>::start(int w, int problem) {
     at(f_scale, 0, w) = 1.0;
     for (const Array *a : {&zxl, &zxu, &zsl, &zsu})
         for (std::size_t i = static_cast<std::size_t>(w); i < a->size(); i += W) a->data()[i] = 1.0;
+}
+
+/// A warm start that has had its iterations: the same start with the next barrier parameter. Its iterations count on.
+template <int W> void LaneSolver<W>::start_again(int w) {
+    Lane &l = lanes_[w];
+    const int problem = l.problem, next = l.warm_try + 1;
+    Result result = std::move(l.result);
+    clear(w);
+    start(w, problem, next);
+    l.result = std::move(result);
+    l.try_begin = l.result.iterations;
+    ++stats.warm_retries;
 }
 
 /// Saves the lane's point, or goes back to the saved one to report it.
@@ -275,15 +295,47 @@ template <int W> void LaneSolver<W>::scale(int w) {
         at(bsl, k, w) = relax(row_bound(q.row_lower, nc + m_.s_lower[static_cast<std::size_t>(k)]), -1.0);
     for (int k = 0; k < count(m_.s_upper); ++k)
         at(bsu, k, w) = relax(row_bound(q.row_upper, nc + m_.s_upper[static_cast<std::size_t>(k)]), 1.0);
-    push_inside(x, bxl, bxu, m_.x_lower, m_.x_upper, w);
+    const bool warm = lanes_[w].warm;
+    push_inside(x, bxl, bxu, m_.x_lower, m_.x_upper, w, warm ? kWarmPush : kPush);
+    if (warm) warm_multipliers(w);
 }
 
-/// il, iu: which entries of v have the lower and upper bounds.
+/// The barrier parameter of a warm start, and its multipliers, scaled like the problem. Bound multipliers are at least
+/// kWarmPush.
+template <int W> void LaneSolver<W>::warm_multipliers(int w) {
+    Lane &l = lanes_[w];
+    l.mu = mu_[w] = kWarmBarrier[l.warm_try];
+    l.tau = std::max(0.99, 1.0 - l.mu);
+    const Problem &q = work_->problems[static_cast<std::size_t>(l.problem)];
+    const double weight = at(f_scale, 0, w);
+    for (int k = 0; k < nr; ++k)
+        at(y, k, w) = q.row_mult[static_cast<std::size_t>(m_.old_row[static_cast<std::size_t>(k)])] * weight /
+                      at(row_scale, k, w);
+    const auto bounds = [&](const std::vector<int> &vars, std::span<const double> mult, const Array &z) {
+        for (int k = 0; k < count(vars); ++k) {
+            const auto v = m_.old_var[static_cast<std::size_t>(vars[static_cast<std::size_t>(k)])];
+            at(z, k, w) = std::max(mult[static_cast<std::size_t>(v)] * weight, kWarmPush);
+        }
+    };
+    bounds(m_.x_lower, q.x_lower_mult, zxl);
+    bounds(m_.x_upper, q.x_upper_mult, zxu);
+}
+
+/// Multipliers of the slacks' bounds at a warm start: those that the rows' multipliers ask for, at least kWarmPush.
+template <int W> void LaneSolver<W>::warm_slacks(int w) {
+    for (int k = 0; k < count(m_.s_lower); ++k)
+        at(zsl, k, w) = std::max(-at(y, nc + m_.s_lower[static_cast<std::size_t>(k)], w), kWarmPush);
+    for (int k = 0; k < count(m_.s_upper); ++k)
+        at(zsu, k, w) = std::max(at(y, nc + m_.s_upper[static_cast<std::size_t>(k)], w), kWarmPush);
+}
+
+/// il, iu: which entries of v have the lower and upper bounds. push: least distance, relative to the bound and to the
+/// width between the bounds.
 template <int W>
 void LaneSolver<W>::push_inside(const Array &v, const Array &lower, const Array &upper, const std::vector<int> &il,
-                                const std::vector<int> &iu, int w) {
-    const auto margin = [](double bound, double width) {
-        return std::min(0.01 * std::max(1.0, std::fabs(bound)), 0.01 * width);
+                                const std::vector<int> &iu, int w, double push) {
+    const auto margin = [push](double bound, double width) {
+        return std::min(push * std::max(1.0, std::fabs(bound)), push * width);
     };
     const double inf = std::numeric_limits<double>::infinity();
     std::size_t b = 0;
