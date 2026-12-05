@@ -729,6 +729,50 @@ TEST(CApiTest, IpmSessionSingularAndHonestInertiaGuard) {
     smf_ipm_free(&sess);
 }
 
+/* smf_ipm_control_t::scalar: the shifted scalar factor, and the exact inertia
+ * from the solve that finds an eigenvalue smaller than the shift. */
+TEST(CApiTest, IpmSessionScalarPath) {
+    static const int    col_ptr[] = {0, 1, 2};
+    static const int    row_idx[] = {0, 1};
+    static const double convex[]  = {1.0, -1.0};
+    static const double flipped[] = {-5e-9, -1.0};
+
+    smf_ipm_control_t ctrl;
+    smf_ipm_default_control(&ctrl);
+    EXPECT_EQ(ctrl.scalar, SMF_SCALAR_OFF);
+    ctrl.num_threads = 1;
+    smf_ipm_info_t info;
+    for (const int mode : {SMF_SCALAR_OFF, SMF_SCALAR_ON, SMF_SCALAR_AUTO}) {
+        ctrl.scalar = mode;
+        smf_ipm_session_t sess = nullptr;
+        ASSERT_EQ(smf_ipm_create(&sess), SMF_OK);
+        ASSERT_EQ(smf_ipm_analyse(sess, 2, col_ptr, row_idx, nullptr, &ctrl, &info), SMF_OK);
+        ASSERT_EQ(smf_ipm_factor(sess, SMF_INDEF, convex, &ctrl, &info, nullptr), SMF_OK);
+        EXPECT_EQ(info.num_neg, 1);
+        EXPECT_EQ(info.scalar_path, mode == SMF_SCALAR_OFF ? 0 : 1);
+        double x[2] = {3.0, 4.0};
+        ASSERT_EQ(smf_ipm_solve(sess, SMF_SOLVE_FULL, 1, x, 2, &ctrl, &info), SMF_OK);
+        EXPECT_NEAR(x[0], 3.0, 1e-5);
+        EXPECT_NEAR(x[1], -4.0, 1e-5);
+        EXPECT_EQ(info.num_pos, 1);
+        EXPECT_EQ(info.num_neg, 1);
+
+        ASSERT_EQ(smf_ipm_factor(sess, SMF_INDEF, flipped, &ctrl, &info, nullptr), SMF_OK);
+        EXPECT_EQ(info.num_neg, mode == SMF_SCALAR_OFF ? 2 : 1);
+        x[0] = x[1] = 1.0;
+        ASSERT_EQ(smf_ipm_solve(sess, SMF_SOLVE_FULL, 1, x, 2, &ctrl, &info), SMF_OK);
+        EXPECT_EQ(info.num_neg, 2);
+        EXPECT_EQ(info.scalar_path, 0);
+        EXPECT_NEAR(x[0] * 5e-9, -1.0, 1e-12);
+        smf_ipm_free(&sess);
+    }
+    ctrl.scalar = 3;
+    smf_ipm_session_t sess = nullptr;
+    ASSERT_EQ(smf_ipm_create(&sess), SMF_OK);
+    EXPECT_EQ(smf_ipm_analyse(sess, 2, col_ptr, row_idx, nullptr, &ctrl, &info), SMF_ERR_INVALID_ARG);
+    smf_ipm_free(&sess);
+}
+
 /* The lower triangle, the upper triangle or both: the same matrix. With both
  * triangles the upper copies are ignored, not mirrored and summed (which
  * doubled every off-diagonal); an upper-only input is still mirrored. */

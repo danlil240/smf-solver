@@ -128,6 +128,10 @@ typedef struct smf_ipm_session_s* smf_ipm_session_t;
 #define SMF_SLACK_ON    1   /**< Always try slack-pair elimination when eligible */
 #define SMF_SLACK_AUTO  2   /**< Enable when slack pairs exceed share threshold  */
 
+#define SMF_SCALAR_OFF  0   /**< Multifrontal factorization only */
+#define SMF_SCALAR_ON   1   /**< Try the shifted scalar LDL^T first */
+#define SMF_SCALAR_AUTO 2   /**< The same, except where slack pairs exceed the share threshold */
+
 /* -------------------------------------------------------------------------
  * Inertia descriptor
  * ------------------------------------------------------------------------- */
@@ -201,7 +205,15 @@ typedef struct {
     double u;                    /**< Pivot threshold in [0, 0.5] (default: 1e-8)   */
     double small;                /**< Zero-pivot threshold (default: 1e-20)         */
     double multiplier;           /**< Factor memory multiplier (default: 1.2)       */
-    int    reserved_i[8];        /**< Reserved for future ABI-compatible fields     */
+    /**
+     * SMF_SCALAR_* (default: SMF_SCALAR_OFF), read by smf_ipm_analyse(): try a
+     * scalar LDL^T of the matrix with a 1e-8 diagonal shift first, for small
+     * sparse KKT systems. Solves are refined to a residual ratio of 1e-6, for
+     * callers with their own refinement. Not used with
+     * SMF_SCALE_EQUILIBRATION or SMF_SCALE_MATCHING.
+     */
+    int    scalar;
+    int    reserved_i[7];        /**< Reserved for future ABI-compatible fields     */
     double reserved_d[8];        /**< Reserved for future ABI-compatible fields     */
 } smf_ipm_control_t;
 
@@ -230,7 +242,8 @@ typedef struct {
     double  analyse_seconds; /**< Wall time of symbolic analysis (seconds)         */
     double  factor_seconds;  /**< Wall time of numeric factorization (seconds)     */
     double  solve_seconds;   /**< Wall time of triangular solve (seconds)          */
-    int     reserved_i[8];
+    int     scalar_path;     /**< 1 if the factor is the shifted scalar one        */
+    int     reserved_i[7];
     double  reserved_d[8];
 } smf_ipm_info_t;
 
@@ -291,7 +304,11 @@ SMF_C_API int smf_ipm_factor(smf_ipm_session_t        session,
  * @param rhs      Column-major array of leading dimension ldx (at least n).
  * @param ldx      Leading dimension of rhs (>= n).
  * @param ctrl     Optional control block (may be NULL).
- * @param info     Optional diagnostics output (may be NULL).
+ * @param info     Optional diagnostics output (may be NULL). num_pos, num_neg,
+ *                 num_zero and matrix_rank are the factor's inertia after the
+ *                 solve: a solve whose refinement stalls on a scalar factor
+ *                 (smf_ipm_control_t::scalar) refactors the matrix exactly,
+ *                 and the inertia may then differ from smf_ipm_factor()'s.
  */
 SMF_C_API int smf_ipm_solve(smf_ipm_session_t        session,
                             int                      job,

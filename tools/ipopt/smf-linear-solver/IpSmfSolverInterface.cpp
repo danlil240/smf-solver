@@ -192,6 +192,14 @@ void SmfSolverInterface::RegisterOptions(
       "on", "Enable slack-pair elimination when eligible",
       "auto", "Enable automatically when slack pairs exceed share threshold");
 
+   roptions->AddStringOption3(
+      "smf_scalar_ldlt",
+      "Shifted scalar LDL^T for small, very sparse KKT systems in smf.",
+      "off",
+      "off", "Multifrontal factorization only",
+      "on", "Try the shifted scalar factorization first, fall back to multifrontal",
+      "auto", "Like on, except where inequality slack pairs exceed the share threshold");
+
    roptions->AddStringOption2(
       "smf_deterministic",
       "Bitwise-deterministic mode across thread counts for smf.",
@@ -281,6 +289,20 @@ bool SmfSolverInterface::InitializeImpl(
    else
    {
       control_.slack_elimination = SMF_SLACK_OFF;
+   }
+
+   options.GetStringValue("smf_scalar_ldlt", opt, prefix);
+   if( opt == "on" )
+   {
+      control_.scalar = SMF_SCALAR_ON;
+   }
+   else if( opt == "auto" )
+   {
+      control_.scalar = SMF_SCALAR_AUTO;
+   }
+   else
+   {
+      control_.scalar = SMF_SCALAR_OFF;
    }
 
    options.GetStringValue("smf_deterministic", opt, prefix);
@@ -420,6 +442,10 @@ ESymSolverStatus SmfSolverInterface::MultiSolve(
       numneg_ = info.num_neg;
       pivtol_changed_ = false;
 
+      Jnlst().Printf(J_DETAILED, J_LINEAR_ALGEBRA,
+         "smf: factorization status=%d neg=%d delays=%d scalar=%d.\n",
+         rc, info.num_neg, info.num_delay, info.scalar_path);
+
       if( rc == SMF_ERR_SINGULAR || rc == SMF_ERR_INEXACT_INERTIA )
       {
          Jnlst().Printf(J_DETAILED, J_LINEAR_ALGEBRA,
@@ -478,6 +504,26 @@ ESymSolverStatus SmfSolverInterface::MultiSolve(
       Jnlst().Printf(J_ERROR, J_LINEAR_ALGEBRA,
          "smf: solve failed with status %d.\n", rc);
       return SYMSOLVER_FATAL_ERROR;
+   }
+
+   /* A solve that stalls on the shifted scalar factor refactors the matrix
+    * exactly, which can correct the inertia reported above: reject the step
+    * now, as if the factorization had reported it. (The sum check skips
+    * libraries that report no inertia after a solve.) */
+   if( control_.scalar != SMF_SCALAR_OFF && info.num_pos + info.num_neg + info.num_zero == ndim_ )
+   {
+      numneg_ = info.num_neg;
+      if( check_NegEVals && info.num_zero > 0 )
+      {
+         return SYMSOLVER_SINGULAR;
+      }
+      if( check_NegEVals && numberOfNegEVals != numneg_ )
+      {
+         Jnlst().Printf(J_DETAILED, J_LINEAR_ALGEBRA,
+            "smf: wrong inertia after the solve (expected %d negative eigenvalues, got %d).\n",
+            numberOfNegEVals, numneg_);
+         return SYMSOLVER_WRONG_INERTIA;
+      }
    }
 
    return SYMSOLVER_SUCCESS;

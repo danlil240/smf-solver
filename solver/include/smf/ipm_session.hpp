@@ -48,6 +48,7 @@ struct IpmControl {
   // Feature 4, the shifted scalar path (off at 0): an absolute diagonal shift,
   // + on primal and - on constraint rows; see IpmSession.
   double     scalar_shift           = 0.0;
+  bool       scalar_auto            = false; // only where slack pairs are below Control::slack_min_share
   double     scalar_refine_tol      = 1e-6;  // residual ratio a scalar solve must reach (IPOPT refines further)
   int        scalar_refine_max      = 5;     // refinement steps it gets for that
   int        scalar_confirm         = 2;     // wrong counts checked by the exact factorization first
@@ -165,7 +166,11 @@ struct IpmStats {
 /// stays on the multifrontal path. Not used for positive definite matrices,
 /// with a scaling to be computed, diagonal regularization (Control::
 /// reg_diag_sign), a slack plan, re-analysis or a static mode. A scale passed
-/// for reuse is not applied to the scalar factor.
+/// for reuse is not applied to the scalar factor. With scalar_auto it is
+/// also not used on a pattern whose slack/multiplier pairs are at least
+/// Control::slack_min_share of the rows, also with slack elimination off:
+/// there IPOPT took more iterations with the shifted factor (quad_forest
+/// 1.33x), and slack elimination is the better tool.
 ///
 /// Control::pivoting = Pivoting::Static (the opt-in fast mode, any static
 /// mode): every full solve with a static-path factor (FactorKeep::

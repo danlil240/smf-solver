@@ -4,6 +4,7 @@
 //   2. HS071 nonlinear optimization problem (4 vars, 2 constraints)
 //   3. Non-convex 120-var indefinite-Hessian NLP (forces inertia correction)
 //   4. Both smf_scaling=auto and smf_scaling=dynamic, smf_num_threads=4, smf_deterministic=yes
+//   5. smf_scalar_ldlt=on and auto
 
 #include "IpIpoptApplication.hpp"
 #include "IpLinearSolvers.h"
@@ -442,6 +443,33 @@ int main(int argc, char** argv) {
     if (st != Solve_Succeeded) {
       std::fprintf(stderr, "FAIL: InertiaCorrectionNLP did not converge\n");
       return 7;
+    }
+  }
+
+  // Test 4: tests 2 and 3 again with the shifted scalar factorization
+  for (const char* mode : {"on", "auto"}) {
+    SmartPtr<IpoptApplication> app = IpoptApplicationFactory();
+    app->Options()->SetIntegerValue("print_level", 5);
+    app->Options()->SetNumericValue("tol", 1e-8);
+    app->Options()->SetStringValue("linear_solver", "smf");
+    if (smflib) {
+      app->Options()->SetStringValue("smflib", smflib);
+    }
+    app->Options()->SetStringValue("smf_scalar_ldlt", mode);
+
+    if (app->Initialize() != Solve_Succeeded) {
+      std::fprintf(stderr, "FAIL: Initialize() failed with smf_scalar_ldlt=%s\n", mode);
+      return 8;
+    }
+    SmartPtr<NonConvexChainNLP> chain = new NonConvexChainNLP(120);
+    SmartPtr<InertiaCorrectionNLP> wells = new InertiaCorrectionNLP(40);
+    const ApplicationReturnStatus st1 = app->OptimizeTNLP(chain);
+    const ApplicationReturnStatus st2 = app->OptimizeTNLP(wells);
+    std::printf("[scalar %s] status=%d,%d obj=%.12f,%.12f\n", mode, static_cast<int>(st1),
+                static_cast<int>(st2), chain->final_obj, wells->final_obj);
+    if (st1 != Solve_Succeeded || st2 != Solve_Succeeded) {
+      std::fprintf(stderr, "FAIL: smf_scalar_ldlt=%s did not converge\n", mode);
+      return 9;
     }
   }
 
