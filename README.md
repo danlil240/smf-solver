@@ -316,7 +316,7 @@ r2 = solver.solve(params=new_params, warm=r)      # replans from r's solutions a
 
 On the planner batches above it is as fast as the C++ program: Python's own time is 3-26 ms per batch of 512 problems (at most 0.6%), and with the same compiler flags the results are the same. Compiling a planner's blocks takes 1.5-3.3 s the first time. Details: `docs/performance/2026-12-05-batch-python.md`.
 
-The wheels on PyPI contain it since 0.3.0 (`pip install "smf-solver>=0.3"`). From a source tree, install it with `pip install ./packaging/python`, or set `SMF_LIB_DIR` to a build of smf with `-DSMF_BUILD_BATCH=ON`. `packaging/python/README.md` has a complete example.
+The wheels on PyPI contain it since 0.3.0 (`pip install "smf-solver>=0.3" numpy casadi`; it needs NumPy, and CasADi to compile the blocks). From a source tree, install it with `pip install ./packaging/python`, or set `SMF_LIB_DIR` to a build of smf with `-DSMF_BUILD_BATCH=ON`. `packaging/python/README.md` has a complete example.
 
 ## Where it stands
 
