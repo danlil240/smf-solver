@@ -1,7 +1,7 @@
 """smf_solver.batch on a small trajectory problem, against CasADi's IPOPT.
 
 Needs libsmf_batch_c (smf built with -DSMF_BUILD_BATCH=ON; SMF_LIB_DIR or SMF_BATCH_LIB says where), CasADi and a C++
-compiler; skipped otherwise.
+compiler; skipped otherwise, or an error with SMF_REQUIRE_BATCH=1 (as in the wheel builds).
 """
 
 from __future__ import annotations
@@ -40,6 +40,8 @@ def _available() -> str:
 
 
 SKIP = _available()
+if SKIP and os.environ.get("SMF_REQUIRE_BATCH") == "1":
+    raise RuntimeError(f"the smf_batch tests cannot run: {SKIP}")
 
 
 def _blocks():
@@ -120,6 +122,12 @@ class BatchTest(unittest.TestCase):
     def solver(self, **options) -> batch.Solver:
         t = self.t
         return batch.Solver(t.structure, t.x_lower, t.x_upper, t.row_lower, t.row_upper, **options)
+
+    def test_instruction_set(self) -> None:
+        lanes = {"avx512": 8, "avx2": 4, "sse2": 2, "neon": 2, "scalar": 2}
+        self.assertIn(batch.instruction_set(), lanes)
+        self.assertEqual(batch.native_lanes(), lanes[batch.instruction_set()])
+        self.assertLessEqual(self.solver().lanes, batch.native_lanes())
 
     def test_derivatives(self) -> None:
         rng = np.random.default_rng(0)

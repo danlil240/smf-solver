@@ -1,4 +1,4 @@
-#include "batch/lane_ldlt.hpp"
+#include "batch/lane_symbolic.hpp"
 
 #include <algorithm>
 #include <utility>

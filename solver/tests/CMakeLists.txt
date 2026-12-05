@@ -590,6 +590,13 @@ if(SMF_BUILD_BATCH)
     add_test(NAME BatchMath COMMAND test_batch_math)
     add_test(NAME BatchLdlt COMMAND test_batch_ldlt)
     add_test(NAME BatchSolver COMMAND test_batch_solver)
+    if(SMF_BATCH_DISPATCH)
+        # All of it in the narrower instruction sets too (SMF_BATCH_ISA lowers the choice).
+        foreach(_isa sse2 avx2)
+            add_test(NAME BatchSolver_${_isa} COMMAND test_batch_solver)
+            set_tests_properties(BatchSolver_${_isa} PROPERTIES ENVIRONMENT SMF_BATCH_ISA=${_isa})
+        endforeach()
+    endif()
 
     # The C ABI (libsmf_batch_c) against the C++ solver.
     add_executable(test_batch_c_api test_batch_c_api.cpp)

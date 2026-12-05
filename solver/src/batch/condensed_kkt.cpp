@@ -58,7 +58,7 @@ CondensedKkt::CondensedKkt(Built &&b) : symbolic_(b.analysis.symbolic()) {
     std::vector<int> sum(b.entries, -1);
     for (const int p : b.product)
         if (sum[z(p)] < 0) sum[z(p)] = static_cast<int>(num_sums_++);
-    for (const int p : b.product) product_.push_back(sum[z(p)]);
+    for (const int p : b.product) tables_.product.push_back(sum[z(p)]);
     std::vector<char> in_hess(num_sums_, 0);
     const auto sources = [&](const std::vector<int> &places, std::vector<Place> &to_sums) {
         std::vector<int> of(b.entries, -1); // the others: source of each entry of the pattern
@@ -72,26 +72,27 @@ CondensedKkt::CondensedKkt(Built &&b) : symbolic_(b.analysis.symbolic()) {
         return of;
     };
     std::vector<Place> none;
-    const std::vector<int> hess = sources(b.hess, sum_hess_), jac = sources(b.jac, none),
-                           diag_x = sources(b.diag_x, sum_diag_), diag_c = sources(b.diag_c, none);
-    for (const Place &p : sum_hess_) in_hess[z(p.to)] = 1;
+    const std::vector<int> hess = sources(b.hess, tables_.sum_hess), jac = sources(b.jac, none),
+                           diag_x = sources(b.diag_x, tables_.sum_diag), diag_c = sources(b.diag_c, none);
+    for (const Place &p : tables_.sum_hess) in_hess[z(p.to)] = 1;
     for (std::size_t p = 0; p < num_sums_; ++p)
-        if (!in_hess[p]) sum_zero_.push_back(static_cast<int>(p));
+        if (!in_hess[p]) tables_.sum_zero.push_back(static_cast<int>(p));
 
     const auto begin = [&] {
         const auto size = [](const std::vector<Place> &v) { return static_cast<int>(v.size()); };
-        sources_.push_back({size(hess_), size(jac_), size(diag_x_), size(diag_c_), size(sum_)});
+        tables_.sources.push_back(
+            {size(tables_.hess), size(tables_.jac), size(tables_.diag_x), size(tables_.diag_c), size(tables_.sum)});
     };
     for (const LaneSymbolic::Node &s : symbolic_.nodes) {
         begin();
         for (int e = s.entry; e < s.entry_end; ++e) {
             const std::size_t p = z(symbolic_.entry_from[z(e)]);
             const int to = symbolic_.entry_to[z(e)];
-            if (sum[p] >= 0) sum_.push_back({sum[p], to});
-            if (hess[p] >= 0) hess_.push_back({hess[p], to});
-            if (jac[p] >= 0) jac_.push_back({jac[p], to});
-            if (diag_x[p] >= 0) diag_x_.push_back({diag_x[p], to});
-            if (diag_c[p] >= 0) diag_c_.push_back({diag_c[p], to});
+            if (sum[p] >= 0) tables_.sum.push_back({sum[p], to});
+            if (hess[p] >= 0) tables_.hess.push_back({hess[p], to});
+            if (jac[p] >= 0) tables_.jac.push_back({jac[p], to});
+            if (diag_x[p] >= 0) tables_.diag_x.push_back({diag_x[p], to});
+            if (diag_c[p] >= 0) tables_.diag_c.push_back({diag_c[p], to});
         }
     }
     begin();

@@ -693,22 +693,25 @@ target_compile_definitions(smf PRIVATE
 
 # ---- Batch NLP solver (optional) ----------------------------------------
 # smf_batch solves many nonlinear programs of one structure at a time, one per
-# SIMD lane. Its lane width follows the instruction set of the build.
+# SIMD lane. Its lane width follows the instruction set.
 if(SMF_BUILD_BATCH)
     find_package(Threads REQUIRED)
-    add_library(smf_batch STATIC
-        src/batch/batch_solver.cpp
-        src/batch/cache.cpp
-        src/batch/condensed_kkt.cpp
-        src/batch/lane_ldlt.cpp
-        src/batch/lane_solver_1.cpp
-        src/batch/lane_solver_2.cpp
-        src/batch/lane_solver_4.cpp
-        src/batch/lane_solver_8.cpp
-        src/batch/model.cpp)
-    target_include_directories(smf_batch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(smf_batch PUBLIC smf ${CMAKE_THREAD_LIBS_INIT})
-    set_property(TARGET smf_batch PROPERTY POSITION_INDEPENDENT_CODE ON)
+    # SMF_BATCH_DISPATCH compiles the lane solver for SSE2, AVX2 and AVX-512,
+    # and the library picks the widest the machine runs, so that a package
+    # built for a baseline (SMF_MARCH=none or x86-64-v3, SMF_MSVC_ARCH empty)
+    # still uses wide registers. It needs x86-64 and GCC or Clang (clang-cl
+    # too). Without it the lane solver has the instruction set of the build.
+    set(_smf_batch_dispatch_default OFF)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        set(_smf_batch_can_dispatch ON)
+        if(NOT _smf_march_lower STREQUAL "native")
+            set(_smf_batch_dispatch_default ON)
+        endif()
+    endif()
+    option(SMF_BATCH_DISPATCH "Compile smf_batch for SSE2, AVX2 and AVX-512 and choose at run time" ${_smf_batch_dispatch_default})
+    if(SMF_BATCH_DISPATCH AND NOT _smf_batch_can_dispatch)
+        message(FATAL_ERROR "smf: SMF_BATCH_DISPATCH needs x86-64 and GCC or Clang")
+    endif()
     # A lane's result must not depend on how wide the registers are, so the
     # compiler may not fuse multiplications and additions on its own.
     if(NOT MSVC)
@@ -716,7 +719,36 @@ if(SMF_BUILD_BATCH)
     elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         set(SMF_BATCH_NO_CONTRACTION /clang:-ffp-contract=off)
     endif()
+    add_library(smf_batch STATIC
+        src/batch/batch_solver.cpp
+        src/batch/cache.cpp
+        src/batch/condensed_kkt.cpp
+        src/batch/instruction_set.cpp
+        src/batch/lane_symbolic.cpp
+        src/batch/model.cpp)
+    target_include_directories(smf_batch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(smf_batch PUBLIC smf ${CMAKE_THREAD_LIBS_INIT})
+    set_property(TARGET smf_batch PROPERTY POSITION_INDEPENDENT_CODE ON)
     target_compile_options(smf_batch PRIVATE ${SMF_BATCH_NO_CONTRACTION})
+    if(SMF_BATCH_DISPATCH)
+        target_compile_definitions(smf_batch PRIVATE SMF_BATCH_DISPATCH=1)
+        set(_smf_batch_isas SSE2 AVX2 AVX512)
+    else()
+        set(_smf_batch_isas NATIVE)
+    endif()
+    # The lane solver, once for each instruction set and number of lanes.
+    foreach(_isa IN LISTS _smf_batch_isas)
+        foreach(_lanes 1 2 4 8)
+            string(TOLOWER "smf_batch_lanes_${_isa}_${_lanes}" _obj)
+            add_library(${_obj} OBJECT src/batch/lane_solver.cpp)
+            target_compile_definitions(${_obj} PRIVATE SMF_BATCH_TARGET_${_isa}=1 SMF_BATCH_LANES=${_lanes})
+            target_include_directories(${_obj} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+            target_link_libraries(${_obj} PRIVATE smf)
+            target_compile_options(${_obj} PRIVATE ${SMF_BATCH_NO_CONTRACTION})
+            set_property(TARGET ${_obj} PROPERTY POSITION_INDEPENDENT_CODE ON)
+            target_sources(smf_batch PRIVATE $<TARGET_OBJECTS:${_obj}>)
+        endforeach()
+    endforeach()
 
     # Block functions generated from CasADi expressions: one test and one benchmark.
     if(SMF_BUILD_TESTS OR SMF_BUILD_BENCHMARKS)
@@ -880,6 +912,15 @@ elseif(TARGET smf_c)
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/smf
         COMPONENT development)
 endif()
+if(NOT SMF_INSTALL_STATIC_LIBS AND TARGET smf_batch_c)
+    # The C ABI of smf_batch and the headers block functions are compiled against.
+    install(FILES include/smf/smf_batch_c.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/smf
+        COMPONENT development)
+    install(FILES include/smf/batch/batch_solver.hpp include/smf/batch/registers.hpp include/smf/batch/vec.hpp
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/smf/batch
+        COMPONENT development)
+endif()
 if(TARGET smf_metis)
     # The vendored METIS/GKlib are in the installed libraries: ship their
     # licences and notices (third_party/README.md) with runtime artefacts too.
@@ -974,7 +1015,11 @@ message(STATUS "  Build tests   : ${SMF_BUILD_TESTS}")
 message(STATUS "  Build benchmarks: ${SMF_BUILD_BENCHMARKS}")
 message(STATUS "  C API wrapper : ${SMF_BUILD_C_API}")
 message(STATUS "  MA97 plugin   : ${SMF_BUILD_MA97_PLUGIN}")
-message(STATUS "  Batch solver  : ${SMF_BUILD_BATCH}")
+if(SMF_BUILD_BATCH AND SMF_BATCH_DISPATCH)
+    message(STATUS "  Batch solver  : ON (SSE2, AVX2 and AVX-512, chosen at run time)")
+else()
+    message(STATUS "  Batch solver  : ${SMF_BUILD_BATCH}")
+endif()
 message(STATUS "  CHOLMOD tests : ${SMF_BUILD_CHOLMOD_COMPARE}")
 message(STATUS "  Sanitizers    : ${SMF_SANITIZE}")
 message(STATUS "")

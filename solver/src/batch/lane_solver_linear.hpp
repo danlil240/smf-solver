@@ -2,7 +2,9 @@
 // LaneSolver: solution of the KKT system by refinement with the condensed, shifted factorization. Included by
 // lane_solver.hpp.
 
+SMF_BATCH_TARGET_BEGIN
 namespace smf::batch {
+SMF_BATCH_ISA_BEGIN
 
 /// Solves for the lanes in `on` with the right-hand side (rhs_x, rhs_s, rows), and rhs_n, rhs_p in restoration, into
 /// (px, ps, py, pn, pp); the other lanes get zeros. ready: factorize() has begun the first solution.
@@ -188,4 +190,6 @@ void LaneSolver<W>::refine(const bool *go, const Array &px, const Array &ps, con
     std::copy_n(out, W, ratio);
 }
 
+SMF_BATCH_ISA_END
 } // namespace smf::batch
+SMF_BATCH_TARGET_END

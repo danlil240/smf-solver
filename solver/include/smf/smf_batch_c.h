@@ -128,8 +128,12 @@ typedef struct smf_batch_structure_s *smf_batch_structure_t;
 typedef struct smf_batch_solver_s *smf_batch_solver_t;
 
 SMF_BATCH_C_API int smf_batch_c_abi_version(void);
-/** Lanes of the instruction set the library was built for: 8 (AVX-512), 4 (AVX2, NEON pairs), or 2. */
+/** Lanes that fill one register of the instruction set the solver uses on this machine: 8 (AVX-512), 4 (AVX2) or 2.
+ *  A solver without options.lanes uses at most this many. */
 SMF_BATCH_C_API int smf_batch_native_lanes(void);
+/** That instruction set: "avx512", "avx2", "sse2", "neon" or "scalar". The environment variable SMF_BATCH_ISA (sse2,
+ *  avx2 or avx512) can lower the choice of a library built for several. */
+SMF_BATCH_C_API const char *smf_batch_instruction_set(void);
 /** The last error of the calling thread; empty after a call that succeeded. */
 SMF_BATCH_C_API const char *smf_batch_last_error(void);
 /** "solved", "acceptable", ... */

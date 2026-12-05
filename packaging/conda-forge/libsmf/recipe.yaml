@@ -44,9 +44,12 @@ tests:
   - package_contents:
       include:
         - smf/smf_c.h
+        - smf/smf_batch_c.h
+        - smf/batch/vec.hpp
       lib:
         - smf_c
         - smf_ma97
+        - smf_batch_c
   - files:
       recipe:
         - test/

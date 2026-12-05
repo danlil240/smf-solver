@@ -165,6 +165,14 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+/// Lanes that fill one register of the instruction set smf_batch uses on this machine: 8 with AVX-512, 4 with AVX2, 2
+/// otherwise. Without Options::lanes, a solver uses at most this many. A library built for several instruction sets
+/// (CMake option SMF_BATCH_DISPATCH, the default for packages on x86-64) takes the widest that the processor and the
+/// system support; the environment variable SMF_BATCH_ISA (sse2, avx2 or avx512) can lower the choice.
+int native_lanes();
+/// That instruction set: "avx512", "avx2", "sse2", "neon" or "scalar".
+const char *instruction_set();
+
 /// Compares a block's derivatives with central differences of its values at one point (num_vars variables, num_params
 /// parameters), for every number of lanes it has functions for: the largest error of an entry, relative to 1 + its
 /// size. Also finds entries missing from the patterns. Infinite when one is not a number, otherwise around 1e-8 to 1e-6

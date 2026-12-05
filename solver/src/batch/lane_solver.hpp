@@ -13,9 +13,11 @@
 // subject to g(x) + n - p = s and n, p >= 0; the steps of n and p are eliminated too, so that its linear system has the
 // same pattern with other diagonals.
 
+#include "batch/condensed_kkt_lanes.hpp"
 #include "batch/evaluator.hpp"
 #include "batch/lane_ldlt.hpp"
 #include "batch/lane_worker.hpp"
+#include "smf/batch/vec.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -23,14 +25,18 @@
 #include <initializer_list>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <utility>
 #include <vector>
 
+SMF_BATCH_TARGET_BEGIN
 namespace smf::batch {
+SMF_BATCH_ISA_BEGIN
 
 /// Sum of the logarithms of many positive numbers, with one logarithm in the end.
 template <int W> class LogSum {
 public:
+    LogSum() : mantissa_(1.0), exponent_(0.0) {} // written out for SMF_BATCH_TARGET_BEGIN
     SMF_BATCH_INLINE void add(Vec<W> x) {
         mantissa_ = mantissa_ * mantissa(x);
         exponent_ = exponent_ + exponent(x);
@@ -44,7 +50,7 @@ public:
 
 private:
     static constexpr int kBeforeOverflow = 1000; // every mantissa is below 2
-    Vec<W> mantissa_ = 1.0, exponent_ = 0.0;
+    Vec<W> mantissa_, exponent_;
     int left_ = kBeforeOverflow;
 };
 
@@ -367,7 +373,9 @@ private:
     }
 };
 
+SMF_BATCH_ISA_END
 } // namespace smf::batch
+SMF_BATCH_TARGET_END
 
 #include "batch/lane_solver_linear.hpp"
 #include "batch/lane_solver_restoration.hpp"
@@ -375,11 +383,15 @@ private:
 #include "batch/lane_solver_search.hpp"
 #include "batch/lane_solver_setup.hpp"
 
+SMF_BATCH_TARGET_BEGIN
 namespace smf::batch {
+SMF_BATCH_ISA_BEGIN
 
 template <int W>
 std::unique_ptr<LaneWorker> make_lane_worker_of(const Model &model, const CondensedKkt &kkt, const Options &options) {
     return std::make_unique<LaneSolver<W>>(model, kkt, options);
 }
 
+SMF_BATCH_ISA_END
 } // namespace smf::batch
+SMF_BATCH_TARGET_END

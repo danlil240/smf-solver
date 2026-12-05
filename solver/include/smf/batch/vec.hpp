@@ -13,11 +13,35 @@
 #include <limits>
 #include <type_traits>
 
+// The instruction set. smf_batch's own sources name one with SMF_BATCH_TARGET_AVX512, _AVX2, _SSE2 or _NATIVE (that of
+// the compiler's options): the library compiles its lane solver for several and picks one at run time. Code for a named
+// instruction set lives in a namespace of that name (SMF_BATCH_ISA_BEGIN), and SMF_BATCH_TARGET_BEGIN gives the
+// functions defined up to SMF_BATCH_TARGET_END that instruction set. Headers include all they need before
+// SMF_BATCH_TARGET_BEGIN, so that functions of the standard library keep the instruction set of the build: the linker
+// keeps one copy of each, which has to run on every machine. Functions that the compiler writes, such as implicit
+// constructors, do not get the instruction set: a class that sets vectors in its constructor writes the constructor.
+// Other code, such as block functions, uses the instruction set of its compiler's options.
+#if defined(SMF_BATCH_TARGET_AVX512)
+#define SMF_BATCH_AVX512 1
+#define SMF_BATCH_AVX2 1
+#define SMF_BATCH_ISA avx512
+#define SMF_BATCH_TARGET_FEATURES "avx512f,avx512dq,avx512cd,avx512bw,avx512vl,avx2,fma"
+#elif defined(SMF_BATCH_TARGET_AVX2)
+#define SMF_BATCH_AVX2 1
+#define SMF_BATCH_ISA avx2
+#define SMF_BATCH_TARGET_FEATURES "avx2,fma"
+#elif defined(SMF_BATCH_TARGET_SSE2)
+#define SMF_BATCH_ISA sse2
+#else
 #if defined(__AVX512F__) && defined(__AVX512DQ__)
 #define SMF_BATCH_AVX512 1
 #endif
 #if defined(__AVX2__) && (defined(__FMA__) || defined(_MSC_VER))
 #define SMF_BATCH_AVX2 1
+#endif
+#if defined(SMF_BATCH_TARGET_NATIVE)
+#define SMF_BATCH_ISA native
+#endif
 #endif
 #if defined(__x86_64__) || (defined(_M_X64) && !defined(_M_ARM64EC))
 #define SMF_BATCH_SSE2 1
@@ -34,6 +58,30 @@
 #define SMF_BATCH_REGCALL
 #endif
 
+#if defined(SMF_BATCH_ISA)
+#define SMF_BATCH_ISA_BEGIN namespace SMF_BATCH_ISA {
+#define SMF_BATCH_ISA_END }
+#else
+#define SMF_BATCH_ISA_BEGIN
+#define SMF_BATCH_ISA_END
+#endif
+#define SMF_BATCH_PRAGMA(x) _Pragma(#x)
+#if !defined(SMF_BATCH_TARGET_FEATURES)
+#define SMF_BATCH_TARGET_BEGIN
+#define SMF_BATCH_TARGET_END
+#elif defined(__clang__)
+#define SMF_BATCH_TARGET_BEGIN_(f) \
+    SMF_BATCH_PRAGMA(clang attribute push(__attribute__((target(f))), apply_to = function))
+#define SMF_BATCH_TARGET_BEGIN SMF_BATCH_TARGET_BEGIN_(SMF_BATCH_TARGET_FEATURES)
+#define SMF_BATCH_TARGET_END SMF_BATCH_PRAGMA(clang attribute pop)
+#elif defined(__GNUC__)
+#define SMF_BATCH_TARGET_BEGIN_(f) SMF_BATCH_PRAGMA(GCC push_options) SMF_BATCH_PRAGMA(GCC target(f))
+#define SMF_BATCH_TARGET_BEGIN SMF_BATCH_TARGET_BEGIN_(SMF_BATCH_TARGET_FEATURES)
+#define SMF_BATCH_TARGET_END SMF_BATCH_PRAGMA(GCC pop_options)
+#else
+#error "smf_batch: code for a chosen instruction set needs GCC or Clang"
+#endif
+
 #if defined(_MSC_VER) && !defined(__clang__)
 #define SMF_BATCH_INLINE __forceinline
 #define SMF_BATCH_NOINLINE __declspec(noinline)
@@ -44,7 +92,9 @@
 #define SMF_BATCH_INLINE_LAMBDA __attribute__((always_inline))
 #endif
 
+SMF_BATCH_TARGET_BEGIN
 namespace smf::batch {
+SMF_BATCH_ISA_BEGIN
 
 /// Lanes that fill one register of the instruction set this file is compiled for.
 #if defined(SMF_BATCH_AVX512)
@@ -560,4 +610,6 @@ template <int W> inline Vec<W> hypot(Vec<W> x, Vec<W> y) {
     return map_lanes(x, y, [](double a, double b) { return std::hypot(a, b); });
 }
 
+SMF_BATCH_ISA_END
 } // namespace smf::batch
+SMF_BATCH_TARGET_END

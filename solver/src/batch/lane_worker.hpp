@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <memory>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace smf::batch {
@@ -37,10 +38,12 @@ public:
     Stats stats;
 };
 
-/// For the number of lanes in the model. Both references must outlive the worker.
+/// For options.lanes lanes, compiled for the instruction set of this machine (instruction_set.cpp). Both references
+/// must outlive the worker.
 std::unique_ptr<LaneWorker> make_lane_worker(const Model &model, const CondensedKkt &kkt, const Options &options);
 
-template <int W>
-std::unique_ptr<LaneWorker> make_lane_worker_of(const Model &model, const CondensedKkt &kkt, const Options &options);
+/// For tests: solvers built from now on use instruction set `name` ("sse2", "avx2" or "avx512"), or again the one of
+/// this machine for "". False, and no change, when the build or the machine does not have it.
+bool use_instruction_set(std::string_view name);
 
 } // namespace smf::batch

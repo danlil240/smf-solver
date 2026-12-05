@@ -279,7 +279,8 @@ TEST(BatchCApi, Errors) {
     EXPECT_EQ(smf_batch_structure_create(-1, 0, 0), nullptr);
     EXPECT_EQ(std::string(smf_batch_status_string(99)), "unknown");
     EXPECT_EQ(smf_batch_c_abi_version(), SMF_BATCH_C_ABI_VERSION);
-    EXPECT_EQ(smf_batch_native_lanes(), kNativeLanes);
+    EXPECT_EQ(smf_batch_native_lanes(), native_lanes());
+    EXPECT_EQ(std::string(smf_batch_instruction_set()), instruction_set());
 }
 
 } // namespace

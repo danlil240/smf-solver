@@ -59,6 +59,8 @@ __all__ = [
     "load",
     "include_dir",
     "library_path",
+    "instruction_set",
+    "native_lanes",
     "STATUS_NAMES",
 ]
 
@@ -152,6 +154,7 @@ def _library() -> ctypes.CDLL:
     signatures = {
         "smf_batch_c_abi_version": (i, []),
         "smf_batch_native_lanes": (i, []),
+        "smf_batch_instruction_set": (s, []),
         "smf_batch_last_error": (s, []),
         "smf_batch_status_string": (s, [i]),
         "smf_batch_structure_create": (vp, [i, i, i]),
@@ -173,6 +176,21 @@ def _library() -> ctypes.CDLL:
         raise OSError(f"{path} has the C ABI version {lib.smf_batch_c_abi_version()}, this module {_ABI_VERSION}")
     _LIB = lib
     return lib
+
+
+def instruction_set() -> str:
+    """The instruction set the solver uses on this machine: "avx512", "avx2", "sse2", "neon" or "scalar".
+
+    On x86-64 the library holds the solver for SSE2, AVX2 and AVX-512 and takes the widest the processor runs; the
+    environment variable SMF_BATCH_ISA (sse2, avx2 or avx512), set before the first use, can lower the choice.
+    """
+    return _library().smf_batch_instruction_set().decode()
+
+
+def native_lanes() -> int:
+    """Problems in one register of that instruction set: 8, 4 or 2. A Solver without lanes= puts at most this many
+    problems side by side in each thread."""
+    return _library().smf_batch_native_lanes()
 
 
 def _check(code: int) -> None:
@@ -365,13 +383,24 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 def _msvc_environment(studio: pathlib.Path) -> tuple[str, dict]:
     """cl and the environment of Visual Studio's x64 developer prompt."""
-    out = subprocess.run(f'cmd /d /s /c ""{studio / _VCVARS}" >nul && set"', capture_output=True, text=True,
-                         creationflags=_NO_WINDOW)
-    env = dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
+    # vcvars64.bat adds to PATH, and cmd fails on lines over 8191 characters: a long PATH (as in Git Bash) breaks it.
+    # It needs only the system's programs and vswhere, so it gets those.
+    system = os.environ.get("SystemRoot", r"C:\Windows")
+    installer = pathlib.Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio"
+    path = [rf"{system}\System32", system, rf"{system}\System32\Wbem", rf"{system}\System32\WindowsPowerShell\v1.0",
+            str(installer / "Installer")]
+    base = {k: v for k, v in os.environ.items() if k.upper() != "PATH"}
+    marker = "==smf environment=="
+    # "&", not "&&": VsDevCmd.bat fails as a whole when one of its optional extensions does (as on some CI images),
+    # while the compiler's environment is complete; that is checked below.
+    out = subprocess.run(f'cmd /d /s /c ""{studio / _VCVARS}" & echo {marker}& set"', capture_output=True, text=True,
+                         env=dict(base, PATH=";".join(path)), creationflags=_NO_WINDOW)
+    before, found, after = out.stdout.partition(marker)
+    env = dict(line.split("=", 1) for line in after.splitlines() if "=" in line)
     # A full path: Windows looks for programs in the PATH of this process, not in that of the child.
     cl = shutil.which("cl", path=env.get("PATH") or env.get("Path") or "")
-    if out.returncode != 0 or not cl:
-        raise RuntimeError(f"cannot set up the compiler of {studio}: {out.stderr[-2000:]}")
+    if not found or not cl or not env.get("INCLUDE") or not env.get("LIB"):
+        raise RuntimeError(f"cannot set up the compiler of {studio}:\n{(before + out.stderr)[-2000:]}")
     return cl, env
 
 
@@ -429,7 +458,7 @@ def compile(blocks: Iterable[Any], *, compiler: Optional[str] = None, flags: Opt
     %LOCALAPPDATA%\\smf_solver\\blocks) under a hash of the code, the compiler and the flags, so compiling the same
     blocks again only loads them. compiler: the C++ compiler (default: SMF_BLOCKS_CXX, CXX, cl from Visual Studio on
     Windows, else c++, g++ or clang++); flags: instead of the optimization and instruction-set flags
-    (-O3 -march=native -ffp-contract=off, or /O2 /arch:AVX2 or /arch:AVX512 as the library was built).
+    (-O3 -march=native -ffp-contract=off, or /O2 and /arch:AVX2 or /arch:AVX512 for the instruction set in use).
     """
     from .casadi_blocks import header_text
     blocks = list(blocks)
@@ -440,7 +469,8 @@ def compile(blocks: Iterable[Any], *, compiler: Optional[str] = None, flags: Opt
     flags = list(flags) if flags is not None else _default_flags(kind)
     header, source = header_text(blocks), _library_source([b.name for b in blocks], "blocks")
     key = hashlib.sha256()
-    for part in [header, source, identity, kind, *flags, platform.machine(), sys.platform]:
+    # instruction_set(): a cache shared by machines of different processors keeps one library for each.
+    for part in [header, source, identity, kind, *flags, platform.machine(), sys.platform, instruction_set()]:
         key.update(part.encode() + b"\0")
     for name in ("smf_batch_c.h", "batch/batch_solver.hpp", "batch/registers.hpp", "batch/vec.hpp"):
         key.update((include / "smf" / name).read_bytes())
