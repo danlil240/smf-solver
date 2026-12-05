@@ -383,13 +383,22 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 def _msvc_environment(studio: pathlib.Path) -> tuple[str, dict]:
     """cl and the environment of Visual Studio's x64 developer prompt."""
-    out = subprocess.run(f'cmd /d /s /c ""{studio / _VCVARS}" >nul && set"', capture_output=True, text=True,
-                         creationflags=_NO_WINDOW)
-    env = dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
+    # vcvars64.bat adds to PATH, and cmd fails on lines over 8191 characters: a long PATH (as in Git Bash) breaks it.
+    # It needs only the system's programs and vswhere, so it gets those.
+    system = os.environ.get("SystemRoot", r"C:\Windows")
+    installer = pathlib.Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio"
+    path = [rf"{system}\System32", system, rf"{system}\System32\Wbem", rf"{system}\System32\WindowsPowerShell\v1.0",
+            str(installer / "Installer")]
+    base = {k: v for k, v in os.environ.items() if k.upper() != "PATH"}
+    marker = "==smf environment=="
+    out = subprocess.run(f'cmd /d /s /c ""{studio / _VCVARS}" && echo {marker}&& set"', capture_output=True, text=True,
+                         env=dict(base, PATH=";".join(path)), creationflags=_NO_WINDOW)
+    before, found, after = out.stdout.partition(marker)
+    env = dict(line.split("=", 1) for line in after.splitlines() if "=" in line)
     # A full path: Windows looks for programs in the PATH of this process, not in that of the child.
     cl = shutil.which("cl", path=env.get("PATH") or env.get("Path") or "")
-    if out.returncode != 0 or not cl:
-        raise RuntimeError(f"cannot set up the compiler of {studio}: {out.stderr[-2000:]}")
+    if out.returncode != 0 or not found or not cl:
+        raise RuntimeError(f"cannot set up the compiler of {studio}:\n{(before + out.stderr)[-2000:]}")
     return cl, env
 
 
