@@ -37,9 +37,11 @@
 #if defined(_MSC_VER) && !defined(__clang__)
 #define SMF_BATCH_INLINE __forceinline
 #define SMF_BATCH_NOINLINE __declspec(noinline)
+#define SMF_BATCH_INLINE_LAMBDA [[msvc::forceinline]]
 #else
 #define SMF_BATCH_INLINE inline __attribute__((always_inline))
 #define SMF_BATCH_NOINLINE __attribute__((noinline))
+#define SMF_BATCH_INLINE_LAMBDA __attribute__((always_inline))
 #endif
 
 namespace smf::batch {

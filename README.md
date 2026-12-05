@@ -254,8 +254,8 @@ On 512 instances each of four robot planners (N = 50 and 100), `smf_batch` solve
 
 | | 1 core | 8 cores | 16 cores |
 |---|---:|---:|---:|
-| Ryzen 9 9950X3D, AVX-512 | 6.0x | 5.0x | 3.7x |
-| i9-12900K, AVX2 | 3.6x | 3.2x | 3.2x |
+| Ryzen 9 9950X3D, AVX-512 | 6.4x | 5.4x | 4.6x |
+| i9-12900K, AVX2 | 4.3x | 3.9x | 4.1x |
 
 It solved all 4,096 problems, with objectives as good as IPOPT's on balance. The numbers per set and how they were measured are in `docs/performance/2026-12-04-batch-solver.md`.
 

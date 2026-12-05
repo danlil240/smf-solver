@@ -39,20 +39,13 @@ CondensedKkt::Built CondensedKkt::build(const Model &m) {
         const auto first = P.row_idx.begin() + P.col_ptr[z(col)], last = P.row_idx.begin() + P.col_ptr[z(col) + 1];
         return static_cast<int>(std::lower_bound(first, last, row) - P.row_idx.begin());
     };
-    std::vector<char> written(b.entries, 0);
-    const auto add = [&](std::vector<int> &to, int row, int col) {
-        to.push_back(place(row, col));
-        written[z(to.back())] = 1;
-    };
-    for (int e = 0; e < m.num_hess; ++e) add(b.hess, m.hess_row[z(e)], m.hess_col[z(e)]);
-    for (int e = 0; e < m.num_jac_eq; ++e) add(b.jac, nx + m.jac_row[z(e)], m.jac_col[z(e)]);
-    for (int k = 0; k < m.num_eq; ++k) add(b.diag_c, nx + k, nx + k);
-    for (int k = 0; k < nx; ++k) b.diag_x.push_back(place(k, k)); // added to what is there
+    for (int e = 0; e < m.num_hess; ++e) b.hess.push_back(place(m.hess_row[z(e)], m.hess_col[z(e)]));
+    for (int e = 0; e < m.num_jac_eq; ++e) b.jac.push_back(place(nx + m.jac_row[z(e)], m.jac_col[z(e)]));
+    for (int k = 0; k < nx; ++k) b.diag_x.push_back(place(k, k));
+    for (int k = nx; k < n; ++k) b.diag_c.push_back(place(k, k));
     for (int i = 0; i < m.num_ineq; ++i)
         for (int p = m.ineq_ptr[z(i)]; p < m.ineq_ptr[z(i) + 1]; ++p)
             for (int q = p; q < m.ineq_ptr[z(i) + 1]; ++q) b.product.push_back(place(m.jac_col[z(q)], m.jac_col[z(p)]));
-    for (std::size_t p = 0; p < written.size(); ++p)
-        if (!written[p]) b.only_products.push_back(static_cast<int>(p));
 
     const ErrorCode rc = b.analysis.analyse(P);
     if (rc == ErrorCode::OrderingFailed) throw std::runtime_error("smf::batch: no ordering; smf was built without AMD");
@@ -60,10 +53,49 @@ CondensedKkt::Built CondensedKkt::build(const Model &m) {
     return b;
 }
 
-CondensedKkt::CondensedKkt(Built &&b)
-    : hess_(std::move(b.hess)), jac_(std::move(b.jac)), diag_x_(std::move(b.diag_x)), diag_c_(std::move(b.diag_c)),
-      product_(std::move(b.product)), only_products_(std::move(b.only_products)), entries_(b.entries),
-      symbolic_(b.analysis.symbolic()) {}
+CondensedKkt::CondensedKkt(Built &&b) : symbolic_(b.analysis.symbolic()) {
+    // The entries that products are added to get a place of their own.
+    std::vector<int> sum(b.entries, -1);
+    for (const int p : b.product)
+        if (sum[z(p)] < 0) sum[z(p)] = static_cast<int>(num_sums_++);
+    for (const int p : b.product) product_.push_back(sum[z(p)]);
+    std::vector<char> in_hess(num_sums_, 0);
+    const auto sources = [&](const std::vector<int> &places, std::vector<Place> &to_sums) {
+        std::vector<int> of(b.entries, -1); // the others: source of each entry of the pattern
+        for (std::size_t k = 0; k < places.size(); ++k) {
+            const int s = sum[z(places[k])];
+            if (s < 0)
+                of[z(places[k])] = static_cast<int>(k);
+            else
+                to_sums.push_back({static_cast<int>(k), s});
+        }
+        return of;
+    };
+    std::vector<Place> none;
+    const std::vector<int> hess = sources(b.hess, sum_hess_), jac = sources(b.jac, none),
+                           diag_x = sources(b.diag_x, sum_diag_), diag_c = sources(b.diag_c, none);
+    for (const Place &p : sum_hess_) in_hess[z(p.to)] = 1;
+    for (std::size_t p = 0; p < num_sums_; ++p)
+        if (!in_hess[p]) sum_zero_.push_back(static_cast<int>(p));
+
+    const auto begin = [&] {
+        const auto size = [](const std::vector<Place> &v) { return static_cast<int>(v.size()); };
+        sources_.push_back({size(hess_), size(jac_), size(diag_x_), size(diag_c_), size(sum_)});
+    };
+    for (const LaneSymbolic::Node &s : symbolic_.nodes) {
+        begin();
+        for (int e = s.entry; e < s.entry_end; ++e) {
+            const std::size_t p = z(symbolic_.entry_from[z(e)]);
+            const int to = symbolic_.entry_to[z(e)];
+            if (sum[p] >= 0) sum_.push_back({sum[p], to});
+            if (hess[p] >= 0) hess_.push_back({hess[p], to});
+            if (jac[p] >= 0) jac_.push_back({jac[p], to});
+            if (diag_x[p] >= 0) diag_x_.push_back({diag_x[p], to});
+            if (diag_c[p] >= 0) diag_c_.push_back({diag_c[p], to});
+        }
+    }
+    begin();
+}
 
 CondensedKkt::CondensedKkt(const Model &m) : CondensedKkt(build(m)) {}
 

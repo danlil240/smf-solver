@@ -10,54 +10,50 @@ LaneSolver<W>::LaneSolver(const Model &model, const CondensedKkt &kkt, const Opt
     const auto allocate = [](int size, std::initializer_list<Array *> arrays) {
         for (Array *a : arrays) a->allocate(static_cast<std::size_t>(size) * W);
     };
-    allocate(m_.num_vars, {&x, &trial_x, &grad, &test_grad});
-    allocate(nx, {&phi_x, &rhs_x, &sigma_x, &step_x, &cor_x, &res_x, &ref_x, &ref_weight});
-    allocate(nd,
-             {&s, &phi_s, &rhs_s, &sigma_s, &step_s, &cor_s, &res_s, &trial_s, &row_weight, &row_inverse, &row_rhs});
-    allocate(nr, {&y, &g, &row_scale, &row_unscale, &eq_value, &rhs_y, &step_y, &cor_y, &res_y, &trial_g, &cor_rhs,
-                  &test_mult});
+    allocate(m_.num_vars, {&x, &trial_x, &grad, &phi_x, &test_grad});
+    allocate(nx, {&rhs_x, &sigma_x, &step_x, &cor_x, &ref_x, &ref_weight});
+    allocate(nd, {&s, &rhs_s, &sigma_s, &row_inverse, &step_s, &cor_s, &trial_s});
+    allocate(nc, {&eq_value});
+    allocate(nr, {&y, &g, &row_scale, &step_y, &cor_y, &trial_g, &cor_rhs, &test_mult});
     allocate(nr, {&n, &p, &zn, &zp, &step_n, &step_p, &cor_n, &cor_p, &trial_n, &trial_p, &rhs_n, &rhs_p, &inv_n,
                   &inv_p, &elastic, &row_diag});
-    allocate(count(m_.x_lower), {&zxl, &bxl, &dxl});
-    allocate(count(m_.x_upper), {&zxu, &bxu, &dxu});
-    allocate(count(m_.s_lower), {&zsl, &bsl, &dsl});
-    allocate(count(m_.s_upper), {&zsu, &bsu, &dsu});
+    allocate(count(m_.x_lower), {&zxl, &bxl});
+    allocate(count(m_.x_upper), {&zxu, &bxu});
+    allocate(count(m_.s_lower), {&zsl, &bsl});
+    allocate(count(m_.s_upper), {&zsu, &bsu});
     allocate(1, {&f, &f_scale, &trial_f, &f_weight, &test_weight});
     allocate(nj + 1, {&jac, &test_jac});
     allocate(nh + 1, {&hess});
     allocate(m_.num_params, {&params});
-    allocate(static_cast<int>(kkt.entries()), {&matrix});
+    allocate(static_cast<int>(kkt.sums()), {&sums});
     allocate(kkt.size(), {&reduced, &reduced_next, &work});
     // Lanes without a problem compute too, so nothing may be zero where the code divides.
-    for (const Array *a : {&dxl, &dxu, &dsl, &dsu, &zxl, &zxu, &zsl, &zsu, &f_scale, &row_scale, &row_unscale})
-        std::fill_n(a->data(), a->size(), 1.0);
+    for (const Array *a : {&zxl, &zxu, &zsl, &zsu, &f_scale, &row_scale}) std::fill_n(a->data(), a->size(), 1.0);
     for (int w = 0; w < W; ++w) {
         mu_[w] = 0.1;
         alpha_[w] = z_ratio_[w] = trial_theta_[w] = 0.0;
+        largest_unscale_[w] = 1.0;
         reset_np(w);
     }
-    find_segments();
+    x_segments_ = segments(nx, m_.x_lower, m_.x_upper);
+    s_segments_ = segments(nd, m_.s_lower, m_.s_upper);
     error_x_.resize(static_cast<std::size_t>(nx));
     error_s_.resize(static_cast<std::size_t>(nd));
 }
 
-template <int W> void LaneSolver<W>::find_segments() {
-    const auto only = [](const std::vector<int> &a, const std::vector<int> &b, std::vector<int> &out) {
-        for (int k = 0; k < count(a); ++k)
-            if (!std::binary_search(b.begin(), b.end(), a[static_cast<std::size_t>(k)])) out.push_back(k);
-    };
-    only(m_.x_lower, m_.x_upper, xl_only_);
-    only(m_.x_upper, m_.x_lower, xu_only_);
-    only(m_.s_lower, m_.s_upper, sl_only_);
-    only(m_.s_upper, m_.s_lower, su_only_);
+template <int W>
+std::vector<typename LaneSolver<W>::Segment> LaneSolver<W>::segments(int size, const std::vector<int> &lower,
+                                                                     const std::vector<int> &upper) {
+    std::vector<Segment> out;
     int a = 0, b = 0;
-    for (int i = 0; i < nd; ++i) {
-        const int l = a < count(m_.s_lower) && m_.s_lower[static_cast<std::size_t>(a)] == i ? a++ : -1;
-        const int u = b < count(m_.s_upper) && m_.s_upper[static_cast<std::size_t>(b)] == i ? b++ : -1;
-        if (segments_.empty() || (segments_.back().lower < 0) != (l < 0) || (segments_.back().upper < 0) != (u < 0))
-            segments_.push_back({i, i, l, u});
-        segments_.back().end = i + 1;
+    for (int i = 0; i < size; ++i) {
+        const int l = a < count(lower) && lower[static_cast<std::size_t>(a)] == i ? a++ : -1;
+        const int u = b < count(upper) && upper[static_cast<std::size_t>(b)] == i ? b++ : -1;
+        if (out.empty() || (out.back().lower < 0) != (l < 0) || (out.back().upper < 0) != (u < 0))
+            out.push_back({i, i, l, u});
+        out.back().end = i + 1;
     }
+    return out;
 }
 
 template <int W> void LaneSolver<W>::run(Work &todo) {
@@ -141,9 +137,11 @@ template <int W> void LaneSolver<W>::start(int w, int problem) {
     }
     for (int k = 0; k < m_.num_params; ++k) at(params, k, w) = q.params[static_cast<std::size_t>(k)];
     for (int k = 0; k < nr; ++k) {
-        at(row_scale, k, w) = at(row_unscale, k, w) = 1.0;
-        at(y, k, w) = at(eq_value, k, w) = 0.0;
+        at(row_scale, k, w) = 1.0;
+        at(y, k, w) = 0.0;
     }
+    for (int k = 0; k < nc; ++k) at(eq_value, k, w) = 0.0;
+    largest_unscale_[w] = 1.0;
     for (int i = 0; i < nd; ++i) at(s, i, w) = 0.0;
     at(f_scale, 0, w) = 1.0;
     for (const Array *a : {&zxl, &zxu, &zsl, &zsu})
@@ -167,7 +165,9 @@ template <int W> void LaneSolver<W>::finish(int w, Status status) {
     const Lane &l = lanes_[w];
     const auto problem = static_cast<std::size_t>(l.problem);
     if (!solved_[problem]) {
-        if (status == Status::RestorationFailed && l.kept.any) {
+        const bool no_way_on =
+            status == Status::RestorationFailed || status == Status::TinyStep || status == Status::StepFailed;
+        if (no_way_on && l.kept.any) {
             keep_point(w, false);
             status = Status::Acceptable;
         }
@@ -216,7 +216,7 @@ template <int W> void LaneSolver<W>::write_result(int w, Status status) {
     for (int k = 0; k < nr; ++k) {
         const auto v = static_cast<std::size_t>(m_.old_row[static_cast<std::size_t>(k)]);
         const double np = l.restoration ? at(p, k, w) - at(n, k, w) : 0.0,
-                     value = (at(g, k, w) + np + at(eq_value, k, w)) * at(row_unscale, k, w);
+                     value = (at(g, k, w) + np + (k < nc ? at(eq_value, k, w) : 0.0)) * (1.0 / at(row_scale, k, w));
         within(value, q.row_lower[v], q.row_upper[v]);
     }
     // In the restoration phase the multipliers belong to another problem.
@@ -245,14 +245,16 @@ template <int W> void LaneSolver<W>::scale(int w) {
     double largest = 0.0;
     for (int k = 0; k < nx; ++k) largest = std::max(largest, std::fabs(at(grad, k, w)));
     at(f_scale, 0, w) = factor(largest);
-    for (int k = 0; k < nr; ++k) at(row_unscale, k, w) = 0.0;
+    for (int k = 0; k < nr; ++k) at(row_scale, k, w) = 0.0;
     for (int e = 0; e < nj; ++e) {
-        double &v = at(row_unscale, m_.jac_row[static_cast<std::size_t>(e)], w);
+        double &v = at(row_scale, m_.jac_row[static_cast<std::size_t>(e)], w);
         v = std::max(v, std::fabs(at(jac, e, w)));
     }
+    largest_unscale_[w] = 1.0;
     for (int k = 0; k < nr; ++k) {
-        at(row_scale, k, w) = factor(at(row_unscale, k, w));
-        at(row_unscale, k, w) = 1.0 / at(row_scale, k, w);
+        double &v = at(row_scale, k, w);
+        v = factor(v);
+        largest_unscale_[w] = std::max(largest_unscale_[w], 1.0 / v);
     }
     const Problem &q = work_->problems[static_cast<std::size_t>(lanes_[w].problem)];
     const auto row_bound = [&](std::span<const double> b, int k) {
@@ -300,18 +302,19 @@ void LaneSolver<W>::push_inside(const Array &v, const Array &lower, const Array 
     }
 }
 
-template <int W> template <class F> void LaneSolver<W>::each_bound(int w, F &&fn) {
-    const auto go = [&](const Array &z, const Array &distance, const Array &step, const Array &trial,
-                        const Array &bound, const std::vector<int> &index, double sign) {
+template <int W> template <class F> void LaneSolver<W>::each_bound(int w, F &&fn, const double *distances) {
+    const auto go = [&](const Array &z, const Array &v, const Array &step, const Array &trial, const Array &bound,
+                        const std::vector<int> &index, double sign) {
         for (int k = 0; k < count(index); ++k) {
             const int i = index[static_cast<std::size_t>(k)];
-            fn(at(z, k, w), at(distance, k, w), sign * at(step, i, w), sign * (at(trial, i, w) - at(bound, k, w)));
+            const double b = at(bound, k, w), distance = distances ? *distances++ : sign * (at(v, i, w) - b);
+            fn(at(z, k, w), distance, sign * at(step, i, w), sign * (at(trial, i, w) - b));
         }
     };
-    go(zxl, dxl, step_x, trial_x, bxl, m_.x_lower, 1.0);
-    go(zxu, dxu, step_x, trial_x, bxu, m_.x_upper, -1.0);
-    go(zsl, dsl, step_s, trial_s, bsl, m_.s_lower, 1.0);
-    go(zsu, dsu, step_s, trial_s, bsu, m_.s_upper, -1.0);
+    go(zxl, x, step_x, trial_x, bxl, m_.x_lower, 1.0);
+    go(zxu, x, step_x, trial_x, bxu, m_.x_upper, -1.0);
+    go(zsl, s, step_s, trial_s, bsl, m_.s_lower, 1.0);
+    go(zsu, s, step_s, trial_s, bsu, m_.s_upper, -1.0);
     if (!lanes_[w].restoration) return;
     for (int k = 0; k < nr; ++k) {
         fn(at(zn, k, w), at(n, k, w), at(step_n, k, w), at(trial_n, k, w));

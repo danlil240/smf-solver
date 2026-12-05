@@ -6,16 +6,20 @@ namespace smf::batch {
 template <int W> void LaneSolver<W>::line_search(const bool *on) {
     bool done[W];
     longest_steps(on, done);
+    bool overwritten = false; // the trial points, by a solve
     while (!std::all_of(done, done + W, [](bool d) { return d; })) {
         bool want[W] = {}, first[W] = {};
         try_points(on, done, want, first);
-        if (std::any_of(want, want + W, [](bool b) { return b; })) correct(want, first, done);
+        overwritten = std::any_of(want, want + W, [](bool b) { return b; });
+        if (overwritten) correct(want, first, done);
     }
-    bool accepted[W], corrected[W];
+    bool accepted[W], corrected[W], any = false;
     for (int w = 0; w < W; ++w) {
         accepted[w] = on[w] && lanes_[w].accepted;
         corrected[w] = accepted[w] && lanes_[w].correcting;
+        any |= accepted[w];
     }
+    if (overwritten && any) trial_points(on);
     commit(corrected);
     accept(accepted);
     for (int w = 0; w < W; ++w) {
@@ -31,28 +35,26 @@ template <int W> void LaneSolver<W>::longest_steps(const bool *on, bool *done) {
     const T eps = 10.0 * kEpsilon, one = 1.0, mu = T::load(mu_);
     T dot = 0.0, size = -1.0, violation = 0.0; // size: positive when the step changes a variable noticeably
     T ratio = 0.0, z_ratio = 0.0;              // largest decrease of a distance and of a multiplier, relative to it
-    for (int k = 0; k < nx; ++k) {
-        const T d = get(step_x, k);
-        dot = fma(get(phi_x, k), d, dot);
-        size = max(size, fnma(eps, abs(get(x, k)) + one, abs(d)));
-    }
-    for (int k = 0; k < nc; ++k) violation = violation + abs(get(g, k));
-    const auto bound = [&](T d, T q, T z) { // step of the distance, distance, multiplier
+    const auto bound = [&](T d, T q, T z) {    // step of the distance, distance, multiplier
         const T inv = one / (q * z);
         ratio = max(ratio, -(d * z) * inv);
         z_ratio = max(z_ratio, (z * (q + d) - mu) * inv);
     };
-    for (int k = 0; k < count(m_.x_lower); ++k)
-        bound(get(step_x, m_.x_lower[static_cast<std::size_t>(k)]), get(dxl, k), get(zxl, k));
-    for (int k = 0; k < count(m_.x_upper); ++k)
-        bound(-get(step_x, m_.x_upper[static_cast<std::size_t>(k)]), get(dxu, k), get(zxu, k));
-    each_row([&]<bool LOWER, bool UPPER>(int i, int l, int u) {
+    each(x_segments_, [&]<bool LOWER, bool UPPER>(int i, int l, int u) {
+        const T d = get(step_x, i), xi = get(x, i);
+        dot = fma(get(phi_x, i), d, dot);
+        size = max(size, fnma(eps, abs(xi) + one, abs(d)));
+        if constexpr (LOWER) bound(d, xi - get(bxl, l), get(zxl, l));
+        if constexpr (UPPER) bound(-d, get(bxu, u) - xi, get(zxu, u));
+    });
+    for (int k = 0; k < nc; ++k) violation = violation + abs(get(g, k));
+    each(s_segments_, [&]<bool LOWER, bool UPPER>(int i, int l, int u) {
         const T d = get(step_s, i), si = get(s, i);
-        dot = fma(get(phi_s, i), d, dot);
+        dot = fma(phi_s(i), d, dot);
         size = max(size, fnma(eps, abs(si) + one, abs(d)));
         violation = violation + abs(get(g, nc + i) - si);
-        if constexpr (LOWER) bound(d, get(dsl, l), get(zsl, l));
-        if constexpr (UPPER) bound(-d, get(dsu, u), get(zsu, u));
+        if constexpr (LOWER) bound(d, si - get(bsl, l), get(zsl, l));
+        if constexpr (UPPER) bound(-d, get(bsu, u) - si, get(zsu, u));
     });
     if (any_restoration_) {
         const M rm = M::from(in_restoration_);
@@ -119,21 +121,26 @@ template <int W> void LaneSolver<W>::longest_steps(const bool *on, bool *done) {
     }
 }
 
-/// Evaluates one trial point per lane; lanes that are done repeat theirs. want: the lane asks for a second-order
-/// correction, `first` the first one of this search.
-template <int W> void LaneSolver<W>::try_points(const bool *on, bool *done, bool *want, bool *first) {
-    bool correcting[W];
+/// Evaluates one trial point per lane; lanes that are done repeat theirs.
+template <int W> void LaneSolver<W>::trial_points(const bool *on) {
+    bool correcting[W], any = false;
     for (int w = 0; w < W; ++w) {
-        correcting[w] = lanes_[w].correcting;
+        any |= correcting[w] = lanes_[w].correcting;
         alpha_[w] = !on[w] ? 0.0 : correcting[w] ? lanes_[w].alpha_correction : lanes_[w].alpha;
     }
     const M cm = M::from(correcting);
     const T alpha = T::load(alpha_);
-    for (int k = 0; k < nx; ++k) put(trial_x, k, fma(alpha, select(cm, get(cor_x, k), get(step_x, k)), get(x, k)));
     if (any_restoration_)
-        trial_values<true, true>(alpha, cm);
+        trial_values<true, true, true>(alpha, cm);
+    else if (any)
+        trial_values<false, true, true>(alpha, cm);
     else
-        trial_values<false, true>(alpha, cm);
+        trial_values<false, true, false>(alpha, cm);
+}
+
+/// One trial point per lane. want: the lane asks for a second-order correction, `first` the first one of this search.
+template <int W> void LaneSolver<W>::try_points(const bool *on, bool *done, bool *want, bool *first) {
+    trial_points(on);
     for (int w = 0; w < W; ++w) {
         if (done[w]) continue;
         Lane &l = lanes_[w];
@@ -194,20 +201,21 @@ template <int W> void LaneSolver<W>::correct(const bool *want, const bool *first
     alignas(64) double last[W];
     for (int w = 0; w < W; ++w) last[w] = lanes_[w].alpha_correction;
     const T alpha = T::load(last);
-    const M wm = M::from(want), fm = M::from(first);
-    const auto update = [&](int k, T violation) {
+    const M wm = M::from(want), fm = M::from(first), none = M::from(first_multipliers_);
+    const auto update = [&](int k, T start, T violation) {
         const T c = get(cor_rhs, k);
-        put(cor_rhs, k, select(wm, alpha * select(fm, get(rhs_y, k), c) - violation, c));
+        put(cor_rhs, k, select(wm, alpha * select(fm, start, c) - violation, c));
     };
-    for (int k = 0; k < nc; ++k) update(k, get(trial_g, k));
-    for (int i = 0; i < nd; ++i) update(nc + i, get(trial_g, nc + i) - get(trial_s, i));
+    for (int k = 0; k < nc; ++k) update(k, row_rhs<false, Rows::Violation, false>(k, none), get(trial_g, k));
+    for (int i = 0; i < nd; ++i)
+        update(nc + i, row_rhs<false, Rows::Violation, true>(nc + i, none), get(trial_g, nc + i) - get(trial_s, i));
     // solve() overwrites all second-order directions, so a lane that keeps its own takes it as its direction now.
     bool keep[W];
     for (int w = 0; w < W; ++w) keep[w] = lanes_[w].correcting && !want[w];
     commit(keep);
     double ratio[W];
     alignas(64) double longest[W];
-    solve(want, false, cor_rhs, cor_x, cor_s, cor_y, cor_n, cor_p, ratio);
+    solve(want, false, Rows::Correction, cor_x, cor_s, cor_y, cor_n, cor_p, ratio);
     max_step(cor_x, cor_s, cor_n, cor_p, longest);
     for (int w = 0; w < W; ++w) {
         if (!want[w]) continue;
@@ -219,25 +227,53 @@ template <int W> void LaneSolver<W>::correct(const bool *want, const bool *first
     }
 }
 
+/// The trial points' variables, and their part of the barrier terms.
+template <int W>
+template <bool STEP, bool CORRECTION>
+void LaneSolver<W>::trial_variables(T alpha, M correcting, LogSum<W> &logs_, T &single_) {
+    LogSum<W> logs = logs_;
+    T single = single_;
+    const T tiny = kTiny;
+    each(x_segments_, [&]<bool LOWER, bool UPPER>(int i, int l, int u) {
+        T q;
+        if constexpr (STEP) {
+            T d = get(step_x, i);
+            if constexpr (CORRECTION) d = select(correcting, get(cor_x, i), d);
+            q = fma(alpha, d, get(x, i));
+            put(trial_x, i, q);
+        } else {
+            q = get(trial_x, i);
+        }
+        if constexpr (LOWER) {
+            const T d = q - get(bxl, l);
+            logs.add(max(d, tiny));
+            if constexpr (!UPPER) single = single + d;
+        }
+        if constexpr (UPPER) {
+            const T d = get(bxu, u) - q;
+            logs.add(max(d, tiny));
+            if constexpr (!LOWER) single = single + d;
+        }
+    });
+    logs_ = logs;
+    single_ = single;
+}
+
 /// Functions at the trial points: scaled values, violation and barrier terms; for lanes in restoration those of both
-/// problems. STEP: s, n and p of the trial points are computed here, otherwise they are there already.
-template <int W> template <bool RESTORATION, bool STEP> void LaneSolver<W>::trial_values(T alpha, M correcting) {
+/// problems. STEP: the trial points are computed here, otherwise they are there already; CORRECTION: some with the
+/// second-order direction.
+template <int W>
+template <bool RESTORATION, bool STEP, bool CORRECTION>
+void LaneSolver<W>::trial_values(T alpha, M correcting) {
+    T single = 0.0, theta = 0.0, raw_theta = 0.0, raw_violation = 0.0, np_sum = 0.0;
+    LogSum<W> logs, np_logs;
+    trial_variables<STEP, CORRECTION>(alpha, correcting, logs, single);
     Lap lap;
     functions_.values(trial_x.data(), params.data(), row_scale.data(), trial_f.data(), trial_g.data());
     put(trial_f, 0, get(trial_f, 0) * get(f_scale, 0));
     lap(stats.evaluate);
     const M rm = M::from(in_restoration_);
     const T tiny = kTiny, zero = 0.0;
-    T single = 0.0, theta = 0.0, raw_theta = 0.0, raw_violation = 0.0, np_sum = 0.0;
-    LogSum<W> logs, np_logs;
-    for (int k = 0; k < count(m_.x_lower); ++k)
-        logs.add(max(get(trial_x, m_.x_lower[static_cast<std::size_t>(k)]) - get(bxl, k), tiny));
-    for (int k = 0; k < count(m_.x_upper); ++k)
-        logs.add(max(get(bxu, k) - get(trial_x, m_.x_upper[static_cast<std::size_t>(k)]), tiny));
-    for (const int k : xl_only_)
-        single = single + (get(trial_x, m_.x_lower[static_cast<std::size_t>(k)]) - get(bxl, k));
-    for (const int k : xu_only_)
-        single = single + (get(bxu, k) - get(trial_x, m_.x_upper[static_cast<std::size_t>(k)]));
     const auto slack = [&](int k, T violation) { // n - p of row k
         T a, b;
         if constexpr (STEP) {
@@ -262,10 +298,12 @@ template <int W> template <bool RESTORATION, bool STEP> void LaneSolver<W>::tria
         put(trial_g, k, v);
         theta = theta + abs(v);
     }
-    each_row([&]<bool LOWER, bool UPPER>(int i, int l, int u) {
+    each(s_segments_, [&]<bool LOWER, bool UPPER>(int i, int l, int u) {
         T v = get(trial_g, nc + i), q;
         if constexpr (STEP) {
-            q = fma(alpha, select(correcting, get(cor_s, i), get(step_s, i)), get(s, i));
+            T d = get(step_s, i);
+            if constexpr (CORRECTION) d = select(correcting, get(cor_s, i), d);
+            q = fma(alpha, d, get(s, i));
             put(trial_s, i, q);
         } else {
             q = get(trial_s, i);
@@ -315,14 +353,16 @@ void LaneSolver<W>::max_step(const Array &px, const Array &ps, const Array &pn, 
     for (int w = 0; w < W; ++w) tau[w] = lanes_[w].tau;
     const T ta = T::load(tau);
     T r = 0.0; // largest -step / distance
-    for (int k = 0; k < count(m_.x_lower); ++k)
-        r = max(r, -get(px, m_.x_lower[static_cast<std::size_t>(k)]) / get(dxl, k));
-    for (int k = 0; k < count(m_.x_upper); ++k)
-        r = max(r, get(px, m_.x_upper[static_cast<std::size_t>(k)]) / get(dxu, k));
-    for (int k = 0; k < count(m_.s_lower); ++k)
-        r = max(r, -get(ps, m_.s_lower[static_cast<std::size_t>(k)]) / get(dsl, k));
-    for (int k = 0; k < count(m_.s_upper); ++k)
-        r = max(r, get(ps, m_.s_upper[static_cast<std::size_t>(k)]) / get(dsu, k));
+    const auto add = [&](const Array &step, const Array &v, const std::vector<int> &index, const Array &bound, T sign) {
+        for (int k = 0; k < count(index); ++k) {
+            const int i = index[static_cast<std::size_t>(k)];
+            r = max(r, sign * get(step, i) / (sign * (get(bound, k) - get(v, i))));
+        }
+    };
+    add(px, x, m_.x_lower, bxl, -1.0);
+    add(px, x, m_.x_upper, bxu, 1.0);
+    add(ps, s, m_.s_lower, bsl, -1.0);
+    add(ps, s, m_.s_upper, bsu, 1.0);
     if (any_restoration_) {
         T q = r;
         for (int k = 0; k < nr; ++k) q = max(max(q, -get(pn, k) / get(n, k)), -get(pp, k) / get(p, k));
@@ -384,9 +424,9 @@ template <int W> double LaneSolver<W>::smallest_step(const Lane &l, double slope
 
 template <int W> void LaneSolver<W>::snapshot(int w, bool save) {
     std::vector<double> &data = lanes_[w].watchdog.data;
-    const std::size_t pos =
-        copy_lane(w, save, data, {&x,      &s,      &y,   &zxl, &zxu, &zsl, &zsu, &g,   &phi_x, &phi_s, &step_x,
-                                  &step_s, &step_y, &dxl, &dxu, &dsl, &dsu, &bxl, &bxu, &bsl,   &bsu});
+    const std::size_t pos = copy_lane(
+        w, save, data,
+        {&x, &s, &y, &zxl, &zxu, &zsl, &zsu, &g, &phi_x, &rhs_s, &step_x, &step_s, &step_y, &bxl, &bxu, &bsl, &bsu});
     if (lanes_[w].restoration) copy_lane(w, save, data, {&n, &p, &zn, &zp, &step_n, &step_p}, pos);
 }
 
@@ -452,7 +492,7 @@ template <int W> void LaneSolver<W>::go_back(int w, double shorter) {
     // IPOPT computes the smallest step from the restored gradient and the latest direction.
     double slope = 0.0;
     for (int k = 0; k < nx; ++k) slope += at(phi_x, k, w) * keep_x_[static_cast<std::size_t>(k)];
-    for (int i = 0; i < nd; ++i) slope += at(phi_s, i, w) * keep_s_[static_cast<std::size_t>(i)];
+    for (int i = 0; i < nd; ++i) slope += (at(y, nc + i, w) - at(rhs_s, i, w)) * keep_s_[static_cast<std::size_t>(i)];
     if (l.restoration) {
         const double cost = kRho + kDamping * l.mu;
         for (int k = 0; k < nr; ++k)
@@ -480,18 +520,18 @@ template <int W> void LaneSolver<W>::accept(const bool *accepted) {
     T ratio = T::load(z_ratio_);
     if (changed) {
         T longest = 0.0;
-        const auto add = [&](const Array &z, const Array &distance, const Array &step, const std::vector<int> &index,
-                             T sign) {
+        const auto add = [&](const Array &z, const Array &v, const Array &bound, const Array &step,
+                             const std::vector<int> &index, T sign) {
             for (int k = 0; k < count(index); ++k) {
-                const T zk = get(z, k), q = get(distance, k);
-                longest =
-                    max(longest, (zk * (q + sign * get(step, index[static_cast<std::size_t>(k)])) - mu) / (q * zk));
+                const int i = index[static_cast<std::size_t>(k)];
+                const T zk = get(z, k), q = sign * (get(v, i) - get(bound, k));
+                longest = max(longest, (zk * (q + sign * get(step, i)) - mu) / (q * zk));
             }
         };
-        add(zxl, dxl, step_x, m_.x_lower, one);
-        add(zxu, dxu, step_x, m_.x_upper, -one);
-        add(zsl, dsl, step_s, m_.s_lower, one);
-        add(zsu, dsu, step_s, m_.s_upper, -one);
+        add(zxl, x, bxl, step_x, m_.x_lower, one);
+        add(zxu, x, bxu, step_x, m_.x_upper, -one);
+        add(zsl, s, bsl, step_s, m_.s_lower, one);
+        add(zsu, s, bsu, step_s, m_.s_upper, -one);
         if (any_restoration_) {
             T q = longest;
             for (int k = 0; k < nr; ++k) {
@@ -505,19 +545,17 @@ template <int W> void LaneSolver<W>::accept(const bool *accepted) {
         ratio = select(M::from(renewed), longest, ratio);
     }
     const T alpha_z = select(am, select(ta < ratio, ta / ratio, one), zero), lowest = 1.0 / kSigma, highest = kSigma,
-            tiny = kTiny;
-    const auto next = [&](T z, T distance, T step, T new_distance) {
-        const T z1 = fma(alpha_z, (mu - z * (distance + step)) / distance, z), c = mu / max(new_distance, tiny);
-        return select(am, min(max(z1, c * lowest), c * highest), z);
+            least = T(kEpsilon) * min(one, mu);
+    const auto next = [&](T z, T distance, T step, T new_distance) SMF_BATCH_INLINE_LAMBDA {
+        const T z1 = fma(alpha_z, (mu - z * (distance + step)) / distance, z), c = mu / new_distance;
+        return select(am, select(new_distance < least, z1, min(max(z1, c * lowest), c * highest)), z);
     };
-    for (int k = 0; k < count(m_.x_lower); ++k) {
-        const int i = m_.x_lower[static_cast<std::size_t>(k)];
-        put(zxl, k, next(get(zxl, k), get(dxl, k), get(step_x, i), get(trial_x, i) - get(bxl, k)));
-    }
-    for (int k = 0; k < count(m_.x_upper); ++k) {
-        const int i = m_.x_upper[static_cast<std::size_t>(k)];
-        put(zxu, k, next(get(zxu, k), get(dxu, k), -get(step_x, i), get(bxu, k) - get(trial_x, i)));
-    }
+    each(x_segments_, [&]<bool LOWER, bool UPPER>(int i, int l, int u) {
+        const T q = get(trial_x, i), d = get(step_x, i), before = get(x, i);
+        put(x, i, select(am, q, before));
+        if constexpr (LOWER) put(zxl, l, next(get(zxl, l), before - get(bxl, l), d, q - get(bxl, l)));
+        if constexpr (UPPER) put(zxu, u, next(get(zxu, u), get(bxu, u) - before, -d, get(bxu, u) - q));
+    });
     if (any_restoration_) {
         for (int k = 0; k < nr; ++k) {
             const T a = get(trial_n, k), b = get(trial_p, k), u = get(n, k), v = get(p, k), z1 = get(zn, k),
@@ -534,14 +572,13 @@ template <int W> void LaneSolver<W>::accept(const bool *accepted) {
         put(g, k, select(am, get(trial_g, k), get(g, k)));
     };
     for (int k = 0; k < nc; ++k) row(k);
-    each_row([&]<bool LOWER, bool UPPER>(int i, int l, int u) {
-        const T q = get(trial_s, i), d = get(step_s, i);
+    each(s_segments_, [&]<bool LOWER, bool UPPER>(int i, int l, int u) {
+        const T q = get(trial_s, i), d = get(step_s, i), before = get(s, i);
         row(nc + i);
-        put(s, i, select(am, q, get(s, i)));
-        if constexpr (LOWER) put(zsl, l, next(get(zsl, l), get(dsl, l), d, q - get(bsl, l)));
-        if constexpr (UPPER) put(zsu, u, next(get(zsu, u), get(dsu, u), -d, get(bsu, u) - q));
+        put(s, i, select(am, q, before));
+        if constexpr (LOWER) put(zsl, l, next(get(zsl, l), before - get(bsl, l), d, q - get(bsl, l)));
+        if constexpr (UPPER) put(zsu, u, next(get(zsu, u), get(bsu, u) - before, -d, get(bsu, u) - q));
     });
-    for (int k = 0; k < nx; ++k) put(x, k, select(am, get(trial_x, k), get(x, k)));
     put(f, 0, select(am, get(trial_f, 0), get(f, 0)));
     for (int w = 0; w < W; ++w) {
         if (!accepted[w]) continue;

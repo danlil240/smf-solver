@@ -89,7 +89,7 @@ private:
         Filter filter;
         int filter_resets = 0, filter_rejections = 0, acceptable = 0;
         bool last_by_filter = false;
-        std::vector<double> data; ///< bound multipliers and distances
+        std::vector<double> data, distances; ///< bound multipliers, and distances to the bounds
     };
     /// Terms of the barrier function at one point, besides f. The last five are those of the restoration phase, where
     /// raw_theta and raw_violation are the sum and the maximum of the violation without n and p.
@@ -154,17 +154,19 @@ private:
     const int nx, nc, nd, nr, nj, nh; ///< free variables, equality rows, inequality rows, all rows, entries of J and H
 
     // Entry k of lane w is at [k * W + w] in all of these. Names: x variables, s slacks, y row multipliers; for the
-    // bounds of x and s: l lower, u upper, with z.. multiplier, b.. bound, d.. distance to it.
-    Array x, s, y, zxl, zxu, zsl, zsu, bxl, bxu, bsl, bsu, dxl, dxu, dsl, dsu;
-    Array params, f_scale, row_scale, row_unscale, eq_value;
+    // bounds of x and s: l lower, u upper, with z.. multiplier, b.. bound. What one operation gives from these arrays
+    // is computed where it is needed (below), because memory per lane decides how many lanes and threads pay.
+    Array x, s, y, zxl, zxu, zsl, zsu, bxl, bxu, bsl, bsu;
+    Array params, f_scale, row_scale, eq_value;
     Array f, g, grad, jac, hess; ///< scaled; g without the value an equality row should have
-    Array phi_x, phi_s;          ///< gradient of the barrier function (before: of the Lagrangian)
-    Array rhs_x, rhs_s, rhs_y, sigma_x, sigma_s;
-    Array row_weight, row_inverse, row_rhs;    ///< condensed inequality rows
-    Array matrix, reduced, reduced_next, work; ///< the condensed system
-    Array step_x, step_s, step_y, res_x, res_s, res_y;
+    Array phi_x;                 ///< J' y, later the gradient of the barrier function
+    Array rhs_x, rhs_s, sigma_x, sigma_s;
+    Array row_inverse;                       ///< 1 / (1 + row diagonal * shifted slack diagonal)
+    Array sums, reduced, reduced_next, work; ///< the condensed system: entries with products, right-hand side
+    Array step_x, step_s, step_y;
     Array cor_x, cor_s, cor_y, cor_rhs; ///< second-order direction and its right-hand side
     Array trial_x, trial_s, trial_f, trial_g;
+    Array &res_x = trial_x, &res_s = trial_s, &res_y = trial_g; ///< residuals; no solve needs the trial point
     // Restoration: n and p, multipliers, steps, right-hand sides, reciprocal of their diagonals; elastic: what they add
     // to the diagonal of the rows; row_diag: the factorized one.
     Array n, p, zn, zp, step_n, step_p, cor_n, cor_p, trial_n, trial_p, rhs_n, rhs_p, inv_n, inv_p, elastic, row_diag;
@@ -172,16 +174,17 @@ private:
     Array f_weight, test_grad, test_jac, test_weight, test_mult;
 
     bool in_restoration_[W] = {}, any_restoration_ = false, any_elastic_ = false;
-    alignas(64) double mu_[W], alpha_[W], z_ratio_[W];
+    bool first_multipliers_[W] = {};                           ///< lanes whose system is that of the first multipliers
+    double largest_unscale_[W];                                ///< largest 1 / row_scale
+    alignas(64) double mu_[W], dw_[W], alpha_[W], z_ratio_[W]; ///< dw_: lane's perturbation in this round
     alignas(64) double trial_theta_[W];
     Terms terms_[W], trial_terms_[W];
 
-    /// Inequality rows with the same kinds of bounds. lower, upper: place of the first one's bounds, or -1.
+    /// Variables or slacks with the same kinds of bounds. lower, upper: place of the first one's bounds, or -1.
     struct Segment {
         int begin, end, lower, upper;
     };
-    std::vector<Segment> segments_;
-    std::vector<int> xl_only_, xu_only_, sl_only_, su_only_; ///< bounds whose variable has none on the other side
+    std::vector<Segment> x_segments_, s_segments_;
     std::vector<double> saved_, keep_x_, keep_s_, keep_n_, keep_p_, error_x_, error_s_;
 
     Work *work_ = nullptr;
@@ -197,6 +200,10 @@ private:
         return a.data()[static_cast<std::size_t>(k) * W + static_cast<std::size_t>(w)];
     }
     static int count(const std::vector<int> &v) { return static_cast<int>(v.size()); }
+    /// Gradient of the barrier function for slack i, as long as y belongs to the last right-hand side.
+    SMF_BATCH_INLINE T phi_s(int i) const { return get(y, nc + i) - get(rhs_s, i); }
+    /// Weight of inequality row i in the condensed matrix.
+    SMF_BATCH_INLINE T row_weight(int i) const { return (get(sigma_s, i) + T(kShift)) * get(row_inverse, i); }
     static double seconds(Clock::time_point a, Clock::time_point b) {
         return std::chrono::duration<double>(b - a).count();
     }
@@ -210,10 +217,10 @@ private:
         }
     };
 
-    /// fn<has a lower bound, has an upper bound>(row, place of the lower bound, place of the upper bound), for all
-    /// inequality rows.
-    template <class F> SMF_BATCH_INLINE void each_row(F &&fn) const {
-        for (const Segment &q : segments_) {
+    /// fn<has a lower bound, has an upper bound>(entry, place of the lower bound, place of the upper bound), for all
+    /// entries.
+    template <class F> static SMF_BATCH_INLINE void each(const std::vector<Segment> &segments, F &&fn) {
+        for (const Segment &q : segments) {
             const int l = q.lower - q.begin, u = q.upper - q.begin;
             if (q.lower >= 0 && q.upper >= 0)
                 for (int i = q.begin; i < q.end; ++i) fn.template operator()<true, true>(i, i + l, i + u);
@@ -226,13 +233,14 @@ private:
         }
     }
     /// fn(multiplier, distance, step of the distance, distance at the trial point) for every bound of lane w.
-    template <class F> void each_bound(int w, F &&fn);
+    /// distances: those to use instead of the ones at x and s.
+    template <class F> void each_bound(int w, F &&fn, const double *distances = nullptr);
     /// Copies lane w of the arrays to `to` from position `pos` on, or back. Returns the next position.
     std::size_t copy_lane(int w, bool save, std::vector<double> &to, std::initializer_list<const Array *> arrays,
                           std::size_t pos = 0);
 
     // ---------------------------------------------------------------- problems (lane_solver_setup.hpp)
-    void find_segments();
+    static std::vector<Segment> segments(int size, const std::vector<int> &lower, const std::vector<int> &upper);
     void take(int w);
     void race(int w);
     void start(int w, int problem);
@@ -247,40 +255,50 @@ private:
     void round();
     void evaluate(bool starting);
     struct Errors {
-        T dual, primal, primal_unscaled, y_sum, z_sum, compl_max, compl_min;
+        T dual, primal, y_sum, z_sum, compl_max, compl_min;
     };
     void optimality(Errors &e);
-    void distances_x(T &smallest);
+    bool violation_at_most(int w, double limit, double scaled) const;
     bool move_bounds(T smallest);
     void check(const Errors &e);
     void build_system();
-    template <bool ELASTIC> void build_rows(T mu, T dw);
+    template <bool ELASTIC, class Add> void build_rows(Add &&add);
     void multiplier_system(int w);
+    template <bool ELASTIC> void factorize(Lap &lap);
     void terms_at_start();
     void regularize(int w);
     void relax_rows(const bool *on, double *ratio);
 
     // ---------------------------------------------------------------- linear systems (lane_solver_linear.hpp)
-    void solve(const bool *on, bool ready, const Array &b, const Array &px, const Array &ps, const Array &py,
+    /// Right-hand side of the rows: minus their violation, or cor_rhs.
+    enum class Rows { Violation, Correction };
+    void solve(const bool *on, bool ready, Rows rows, const Array &px, const Array &ps, const Array &py,
                const Array &pn, const Array &pp, double *ratio);
-    template <bool ELASTIC>
-    void solve_with(const bool *on, bool ready, const Array &b, const Array &px, const Array &ps, const Array &py,
-                    const Array &pn, const Array &pp, double *ratio);
-    template <bool ELASTIC> SMF_BATCH_INLINE T row_rhs_of(const Array &b, int k) const {
-        T q = get(b, k);
+    template <bool ELASTIC, Rows ROWS>
+    void solve_with(const bool *on, bool ready, const Array &px, const Array &ps, const Array &py, const Array &pn,
+                    const Array &pp, double *ratio);
+    template <bool ELASTIC, Rows ROWS, bool SLACK> SMF_BATCH_INLINE T row_rhs(int k, M none) const {
+        T q;
+        if constexpr (ROWS == Rows::Correction)
+            q = get(cor_rhs, k);
+        else if constexpr (SLACK)
+            q = select(none, T(0.0), get(s, k - nc) - get(g, k));
+        else
+            q = select(none, T(0.0), -get(g, k));
         if constexpr (ELASTIC) q = q - get(rhs_n, k) * get(inv_n, k) + get(rhs_p, k) * get(inv_p, k);
         return q;
     }
-    template <bool ELASTIC, bool FIRST>
-    void refine(const bool *go, const Array &b, const Array &px, const Array &ps, const Array &py, T &largest,
-                double *ratio);
+    template <bool ELASTIC, bool FIRST, Rows ROWS>
+    void refine(const bool *go, const Array &px, const Array &ps, const Array &py, T &largest, double *ratio);
 
     // ---------------------------------------------------------------- line search (lane_solver_search.hpp)
     void line_search(const bool *on);
     void longest_steps(const bool *on, bool *done);
+    void trial_points(const bool *on);
     void try_points(const bool *on, bool *done, bool *correct, bool *first);
     void correct(const bool *want, const bool *first, bool *done);
-    template <bool RESTORATION, bool STEP> void trial_values(T alpha, M correcting);
+    template <bool RESTORATION, bool STEP, bool CORRECTION> void trial_values(T alpha, M correcting);
+    template <bool STEP, bool CORRECTION> void trial_variables(T alpha, M correcting, LogSum<W> &logs, T &single);
     void max_step(const Array &px, const Array &ps, const Array &pn, const Array &pp, double *alpha) const;
     void commit(const bool *lanes);
     void take_steps(const bool *lanes);
@@ -324,8 +342,12 @@ private:
     void leave_restoration(int w);
     void best_np(int w, double mu);
     void reset_np(int w);
+    /// Smallest distance to a bound that counts. A smaller one was lost to rounding: it says nothing about the
+    /// multiplier, and move_bounds() moves the bound.
+    static double least_distance(double mu) { return kEpsilon * std::min(1.0, mu); }
     static void clamp_multiplier(double &z, double mu, double distance) {
-        const double c = mu / std::max(distance, kTiny);
+        if (distance < least_distance(mu)) return;
+        const double c = mu / distance;
         z = std::min(std::max(z, c / kSigma), c * kSigma);
     }
 };

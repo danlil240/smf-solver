@@ -4,28 +4,37 @@
 
 namespace smf::batch {
 
-/// Solves for the lanes in `on` with the right-hand side (rhs_x, rhs_s, b), and rhs_n, rhs_p in restoration, into
-/// (px, ps, py, pn, pp); the other lanes get zeros. ready: the condensed right-hand side is in `reduced` already.
-/// ratio: residual of the exact system relative to the solution and the right-hand side.
+/// Solves for the lanes in `on` with the right-hand side (rhs_x, rhs_s, rows), and rhs_n, rhs_p in restoration, into
+/// (px, ps, py, pn, pp); the other lanes get zeros. ready: factorize() has begun the first solution.
+/// ratio: residual of the exact system relative to the solution and the right-hand side. Overwrites the trial point.
 template <int W>
-void LaneSolver<W>::solve(const bool *on, bool ready, const Array &b, const Array &px, const Array &ps, const Array &py,
+void LaneSolver<W>::solve(const bool *on, bool ready, Rows rows, const Array &px, const Array &ps, const Array &py,
                           const Array &pn, const Array &pp, double *ratio) {
-    if (any_elastic_)
-        solve_with<true>(on, ready, b, px, ps, py, pn, pp, ratio);
-    else
-        solve_with<false>(on, ready, b, px, ps, py, pn, pp, ratio);
+    if (rows == Rows::Correction) {
+        if (any_elastic_)
+            solve_with<true, Rows::Correction>(on, ready, px, ps, py, pn, pp, ratio);
+        else
+            solve_with<false, Rows::Correction>(on, ready, px, ps, py, pn, pp, ratio);
+    } else {
+        if (any_elastic_)
+            solve_with<true, Rows::Violation>(on, ready, px, ps, py, pn, pp, ratio);
+        else
+            solve_with<false, Rows::Violation>(on, ready, px, ps, py, pn, pp, ratio);
+    }
 }
 
 template <int W>
-template <bool ELASTIC>
-void LaneSolver<W>::solve_with(const bool *on, bool ready, const Array &b, const Array &px, const Array &ps,
-                               const Array &py, const Array &pn, const Array &pp, double *ratio) {
+template <bool ELASTIC, typename LaneSolver<W>::Rows ROWS>
+void LaneSolver<W>::solve_with(const bool *on, bool ready, const Array &px, const Array &ps, const Array &py,
+                               const Array &pn, const Array &pp, double *ratio) {
     if (!ready) {
         const int *const ptr = m_.ineq_ptr.data(), *const col = m_.jac_col.data();
+        const M none = M::from(first_multipliers_);
         for (int k = 0; k < nx; ++k) put(reduced, k, get(rhs_x, k));
-        for (int k = 0; k < nc; ++k) put(reduced, nx + k, row_rhs_of<ELASTIC>(b, k));
+        for (int k = 0; k < nc; ++k) put(reduced, nx + k, row_rhs<ELASTIC, ROWS, false>(k, none));
         for (int i = 0; i < nd; ++i) {
-            const T q = fma(get(row_weight, i), row_rhs_of<ELASTIC>(b, nc + i), get(row_inverse, i) * get(rhs_s, i));
+            const T q =
+                fma(row_weight(i), row_rhs<ELASTIC, ROWS, true>(nc + i, none), get(row_inverse, i) * get(rhs_s, i));
             for (int e = ptr[i], end = ptr[i + 1]; e < end; ++e)
                 put(reduced, col[e], fma(get(jac, e), q, get(reduced, col[e])));
         }
@@ -38,11 +47,14 @@ void LaneSolver<W>::solve_with(const bool *on, bool ready, const Array &b, const
     }
     T largest = 0.0;
     for (int pass = 0;; ++pass) {
-        ldlt_.solve(reduced.data(), work.data());
-        if (pass == 0)
-            refine<ELASTIC, true>(go, b, px, ps, py, largest, ratio);
+        if (ready && pass == 0)
+            ldlt_.solve_rest(reduced.data(), work.data());
         else
-            refine<ELASTIC, false>(go, b, px, ps, py, largest, ratio);
+            ldlt_.solve(reduced.data(), work.data());
+        if (pass == 0)
+            refine<ELASTIC, true, ROWS>(go, px, ps, py, largest, ratio);
+        else
+            refine<ELASTIC, false, ROWS>(go, px, ps, py, largest, ratio);
         bool any = false;
         for (int w = 0; w < W; ++w) {
             if (!go[w]) continue;
@@ -68,12 +80,12 @@ void LaneSolver<W>::solve_with(const bool *on, bool ready, const Array &b, const
 /// the residual of the exact system (FIRST: starts from the right-hand side), and leaves the condensed right-hand side
 /// for that residual in `reduced`. One pass over the inequality rows does all of it for them.
 template <int W>
-template <bool ELASTIC, bool FIRST>
-void LaneSolver<W>::refine(const bool *go, const Array &b, const Array &px, const Array &ps, const Array &py,
-                           T &largest_, double *ratio) {
+template <bool ELASTIC, bool FIRST, typename LaneSolver<W>::Rows ROWS>
+void LaneSolver<W>::refine(const bool *go, const Array &px, const Array &ps, const Array &py, T &largest_,
+                           double *ratio) {
     const int *const ptr = m_.ineq_ptr.data(), *const col = m_.jac_col.data(), *const row = m_.jac_row.data();
     const int *const hr = m_.hess_row.data(), *const hc = m_.hess_col.data();
-    const M gm = M::from(go);
+    const M gm = M::from(go), none = M::from(first_multipliers_);
     const T zero = 0.0, shift = kShift;
     T residual = 0.0, solution = 0.0, nan = 0.0, largest = largest_; // nan: zero, or NaN when a residual is not finite
     for (int k = 0; k < nx; ++k) {
@@ -96,7 +108,11 @@ void LaneSolver<W>::refine(const bool *go, const Array &b, const Array &px, cons
     }
     for (int k = 0; k < nc; ++k) {
         const T q = select(gm, get(reduced, nx + k), zero);
-        T sum = q, r = FIRST ? row_rhs_of<ELASTIC>(b, k) : get(res_y, k);
+        T sum = q, r;
+        if constexpr (FIRST)
+            r = row_rhs<ELASTIC, ROWS, false>(k, none);
+        else
+            r = get(res_y, k);
         if constexpr (FIRST)
             largest = max(largest, abs(r));
         else
@@ -114,8 +130,13 @@ void LaneSolver<W>::refine(const bool *go, const Array &b, const Array &px, cons
     }
     for (int i = 0; i < nd; ++i) {
         const int begin = ptr[i], end = ptr[i + 1];
-        const T r = FIRST ? row_rhs_of<ELASTIC>(b, nc + i) : get(res_y, nc + i), u = get(FIRST ? rhs_s : res_s, i);
-        const T weight = get(row_weight, i), inverse = get(row_inverse, i);
+        T r;
+        if constexpr (FIRST)
+            r = row_rhs<ELASTIC, ROWS, true>(nc + i, none);
+        else
+            r = get(res_y, nc + i);
+        const T u = get(FIRST ? rhs_s : res_s, i), sigma = get(sigma_s, i), inverse = get(row_inverse, i),
+                weight = (sigma + shift) * inverse;
         if constexpr (FIRST) largest = max(largest, max(abs(r), abs(u)));
         T jx = 0.0;
         for (int e = begin; e < end; ++e) jx = fma(get(jac, e), get(reduced, col[e]), jx);
@@ -128,7 +149,7 @@ void LaneSolver<W>::refine(const bool *go, const Array &b, const Array &px, cons
             ds = select(gm, fnma(shift, dy, q), zero);
             r1 = r - jx + ds;
         }
-        const T u1 = fnma(get(sigma_s, i), ds, u) + dy, next = fma(weight, r1, inverse * u1);
+        const T u1 = fnma(sigma, ds, u) + dy, next = fma(weight, r1, inverse * u1);
         T sum_s = ds, sum_y = dy;
         if constexpr (!FIRST) {
             sum_s = sum_s + get(ps, i);

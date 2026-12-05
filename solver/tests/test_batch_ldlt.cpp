@@ -20,21 +20,10 @@ struct Pattern {
     ScalarLdlt analysis;
 };
 
-/// Quasi-definite [H A'; A -D] with a chain in H (long supernodes) and random entries.
-Pattern pattern(int nx, int m, unsigned seed) {
-    std::mt19937 gen(seed);
-    std::uniform_int_distribution<int> col(0, nx - 1);
-    std::map<std::pair<int, int>, int> e; // (col, row)
-    for (int i = 0; i < nx; ++i)
-        for (int j = i; j < std::min(nx, i + 4); ++j) e[{i, j}] = 0;
-    for (int k = 0; k < nx / 4; ++k) {
-        const int i = col(gen), j = col(gen);
-        e[{std::min(i, j), std::max(i, j)}] = 0;
-    }
-    for (int r = 0; r < m; ++r) {
-        for (int k = 0; k < 3; ++k) e[{col(gen), nx + r}] = 0;
-        e[{nx + r, nx + r}] = 0;
-    }
+using Entries = std::map<std::pair<int, int>, int>; ///< keys: (col, row) of the lower triangle
+
+/// [H A'; A -D] of size nx + m with these entries.
+Pattern analysed(int nx, int m, const Entries &e) {
     Pattern p;
     p.negative = m;
     p.lower.n = nx + m;
@@ -47,6 +36,44 @@ Pattern pattern(int nx, int m, unsigned seed) {
     p.lower.values.assign(p.lower.row_idx.size(), 1.0);
     EXPECT_EQ(p.analysis.analyse(p.lower), ErrorCode::Success);
     return p;
+}
+
+/// Quasi-definite, with a chain in H (long supernodes) and random entries.
+Pattern pattern(int nx, int m, unsigned seed) {
+    std::mt19937 gen(seed);
+    std::uniform_int_distribution<int> col(0, nx - 1);
+    Entries e;
+    for (int i = 0; i < nx; ++i)
+        for (int j = i; j < std::min(nx, i + 4); ++j) e[{i, j}] = 0;
+    for (int k = 0; k < nx / 4; ++k) {
+        const int i = col(gen), j = col(gen);
+        e[{std::min(i, j), std::max(i, j)}] = 0;
+    }
+    for (int r = 0; r < m; ++r) {
+        for (int k = 0; k < 3; ++k) e[{col(gen), nx + r}] = 0;
+        e[{nx + r, nx + r}] = 0;
+    }
+    return analysed(nx, m, e);
+}
+
+/// Dense blocks of these sizes, all coupled with every one of the last `border` rows, which are coupled with each
+/// other.
+Pattern blocks(const std::vector<int> &sizes, int border) {
+    Entries e;
+    int n = 0;
+    for (const int size : sizes) n += size;
+    const int end = n + border;
+    int first = 0;
+    const auto dense = [&](int size) {
+        for (int i = first; i < first + size; ++i) {
+            for (int j = i; j < first + size; ++j) e[{i, j}] = 0;
+            for (int j = std::max(n, i); j < end; ++j) e[{i, j}] = 0;
+        }
+        first += size;
+    };
+    for (const int size : sizes) dense(size);
+    dense(border);
+    return analysed(end, 0, e);
 }
 
 /// Values of one lane: random, with a diagonal that makes both blocks definite.
@@ -112,9 +139,19 @@ template <int W> struct Solution {
 };
 
 TEST(BatchLdlt, SolvesInEveryWidth) {
+    std::vector<Pattern> patterns;
     for (const auto &[nx, m] :
-         {std::pair{1, 0}, std::pair{6, 2}, std::pair{40, 0}, std::pair{90, 35}, std::pair{400, 150}}) {
-        const Pattern p = pattern(nx, m, static_cast<unsigned>(nx));
+         {std::pair{1, 0}, std::pair{6, 2}, std::pair{40, 0}, std::pair{90, 35}, std::pair{400, 150}})
+        patterns.push_back(pattern(nx, m, static_cast<unsigned>(nx)));
+    // Small leaves of the elimination tree, and small systems without any.
+    for (const int border : {0, 1, 3, 9}) {
+        for (int size = 1; size <= 5; ++size) {
+            patterns.push_back(blocks({size}, border));
+            patterns.push_back(blocks(std::vector<int>(12, size), border));
+        }
+        patterns.push_back(blocks({4, 1, 3, 9, 2, 2, 4, 1, 6, 3}, border));
+    }
+    for (const Pattern &p : patterns) {
         std::vector<std::vector<double>> a;
         for (unsigned w = 0; w < 8; ++w) a.push_back(values(p, 100 + w));
         const Solution<8> r8(p, a);

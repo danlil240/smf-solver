@@ -40,11 +40,10 @@ template <int W> void LaneSolver<W>::round() {
     any_elastic_ |= any_restoration_;
     build_system();
     lap(stats.other);
-    kkt_.template assemble<W>(m_, hess.data(), jac.data(), sigma_x.data(), kShift, row_weight.data(), row_diag.data(),
-                              row_rhs.data(), matrix.data(), reduced.data());
-    lap(stats.assemble);
-    ldlt_.factor(matrix.data());
-    lap(stats.factor);
+    if (any_elastic_)
+        factorize<true>(lap);
+    else
+        factorize<false>(lap);
 
     bool on[W], any = false;
     for (int w = 0; w < W; ++w) {
@@ -58,7 +57,7 @@ template <int W> void LaneSolver<W>::round() {
     }
     if (any) {
         double ratio[W];
-        solve(on, true, rhs_y, step_x, step_s, step_y, step_n, step_p, ratio);
+        solve(on, true, Rows::Violation, step_x, step_s, step_y, step_n, step_p, ratio);
         relax_rows(on, ratio);
         for (int w = 0; w < W; ++w) {
             if (!on[w] || ratio[w] <= kRefineLimit) continue;
@@ -99,6 +98,27 @@ template <int W> void LaneSolver<W>::round() {
     }
 }
 
+/// The condensed matrix of all lanes and its factorization. Completes the condensed right-hand side.
+template <int W> template <bool ELASTIC> void LaneSolver<W>::factorize(Lap &lap) {
+    kkt_.template add_products<W>(
+        m_, hess.data(), jac.data(), sigma_x.data(), kShift,
+        [&](auto &&add) SMF_BATCH_INLINE_LAMBDA { build_rows<ELASTIC>(add); }, sums.data(), reduced.data());
+    lap(stats.assemble);
+    const auto delta = [&]([[maybe_unused]] int k) {
+        if constexpr (ELASTIC)
+            return get(row_diag, k);
+        else
+            return T(kShift);
+    };
+    ldlt_.factor_with(
+        [&](int node, double *panel) {
+            kkt_.template put_entries<W>(node, hess.data(), jac.data(), sigma_x.data(), kShift, delta, sums.data(),
+                                         panel);
+        },
+        reduced.data(), work.data());
+    lap(stats.factor);
+}
+
 /// Dependent equality rows can leave no solution. The lanes that found none then solve J dx - kShift dy = -c instead,
 /// with the same factorization.
 template <int W> void LaneSolver<W>::relax_rows(const bool *on, double *ratio) {
@@ -124,7 +144,7 @@ template <int W> void LaneSolver<W>::relax_rows(const bool *on, double *ratio) {
         for (int k = 0; k < nc; ++k) at(elastic, k, w) += kShift;
     }
     double second[W];
-    solve(relax, false, rhs_y, cor_x, cor_s, cor_y, cor_n, cor_p, second);
+    solve(relax, false, Rows::Violation, cor_x, cor_s, cor_y, cor_n, cor_p, second);
     for (int w = 0; w < W; ++w)
         if (relax[w]) ratio[w] = second[w];
     take_steps(relax);
@@ -138,10 +158,11 @@ template <int W> void LaneSolver<W>::evaluate(bool starting) {
         const M mask = M::from(now);
         functions_.values(x.data(), params.data(), row_scale.data(), trial_f.data(), trial_g.data());
         put(f, 0, select(mask, get(trial_f, 0) * get(f_scale, 0), get(f, 0)));
-        for (int k = 0; k < nr; ++k) put(g, k, select(mask, get(trial_g, k) - get(eq_value, k), get(g, k)));
+        for (int k = 0; k < nc; ++k) put(g, k, select(mask, get(trial_g, k) - get(eq_value, k), get(g, k)));
+        for (int k = nc; k < nr; ++k) put(g, k, select(mask, get(trial_g, k), get(g, k)));
     }
     functions_.derivatives(x.data(), params.data(), row_scale.data(), f_weight.data(), y.data(), grad.data(),
-                           jac.data(), hess.data());
+                           jac.data(), hess.data(), phi_x.data());
     const T scale = get(f_scale, 0);
     for (int k = 0; k < nx; ++k) put(grad, k, get(grad, k) * scale);
     if (!any_restoration_) return;
@@ -153,75 +174,64 @@ template <int W> void LaneSolver<W>::evaluate(bool starting) {
         put(grad, k, select(rm, weight * get(ref_weight, k) * (get(x, k) - get(ref_x, k)), get(grad, k)));
 }
 
-/// Distances to the bounds, gradient of the Lagrangian (into phi_x, without bound terms), optimality errors.
+/// Optimality errors.
 template <int W> void LaneSolver<W>::optimality(Errors &e) {
-    T z_sum, cmax, cmin, dual, primal, primal0, y_sum;
+    T z_sum, cmax, cmin, dual, primal, y_sum, nan;
     for (int pass = 0; pass < 2; ++pass) {
-        T smallest = 1.0;
-        distances_x(smallest);
-        T zs = 0.0, c1 = 0.0, c0 = std::numeric_limits<double>::infinity(), du = 0.0, pr = 0.0, p0 = 0.0, ys = 0.0;
-        each_row([&]<bool LOWER, bool UPPER>(int i, int l, int u) {
+        T smallest = 1.0, zs = 0.0, c1 = 0.0, c0 = std::numeric_limits<double>::infinity(), du = 0.0, pr = 0.0,
+          ys = 0.0;
+        T bad = 0.0;                       // stays zero unless a derivative is not finite
+        const auto bound = [&](T q, T z) { // distance, multiplier
+            const T c = z * q;
+            zs = zs + z;
+            c1 = max(c1, c);
+            c0 = min(c0, c);
+            smallest = min(q, smallest);
+        };
+        each(s_segments_, [&]<bool LOWER, bool UPPER>(int i, int l, int u) {
             const T si = get(s, i), yi = get(y, nc + i), v = abs(get(g, nc + i) - si);
             T r = -yi;
             if constexpr (LOWER) {
-                const T q = si - get(bsl, l), z = get(zsl, l), c = z * q;
-                put(dsl, l, q);
+                const T z = get(zsl, l);
                 r = r - z;
-                zs = zs + z;
-                c1 = max(c1, c);
-                c0 = min(c0, c);
-                smallest = min(q, smallest);
+                bound(si - get(bsl, l), z);
             }
             if constexpr (UPPER) {
-                const T q = get(bsu, u) - si, z = get(zsu, u), c = z * q;
-                put(dsu, u, q);
+                const T z = get(zsu, u);
                 r = r + z;
-                zs = zs + z;
-                c1 = max(c1, c);
-                c0 = min(c0, c);
-                smallest = min(q, smallest);
+                bound(get(bsu, u) - si, z);
             }
             du = max(du, abs(r));
             pr = max(pr, v);
-            p0 = max(p0, v * get(row_unscale, nc + i));
             ys = ys + abs(yi);
+        });
+        each(x_segments_, [&]<bool LOWER, bool UPPER>(int i, int l, int u) {
+            const T xi = get(x, i);
+            T r = get(grad, i) + get(phi_x, i);
+            if constexpr (LOWER) {
+                const T z = get(zxl, l);
+                r = r - z;
+                bound(xi - get(bxl, l), z);
+            }
+            if constexpr (UPPER) {
+                const T z = get(zxu, u);
+                r = r + z;
+                bound(get(bxu, u) - xi, z);
+            }
+            du = max(du, abs(r));
+            bad = bad + (r - r);
         });
         z_sum = zs;
         cmax = c1;
         cmin = c0;
         dual = du;
         primal = pr;
-        primal0 = p0;
         y_sum = ys;
+        nan = bad;
         if (pass || !move_bounds(smallest)) break;
     }
-    // phi_x = grad f + J' y
-    for (int k = 0; k < nx; ++k) put(phi_x, k, get(grad, k));
-    const int *const row = m_.jac_row.data(), *const col = m_.jac_col.data();
-    for (int k = 0; k < nj; ++k) put(phi_x, col[k], fma(get(jac, k), get(y, row[k]), get(phi_x, col[k])));
-    for (int k = 0; k < nx; ++k) put(rhs_x, k, get(phi_x, k));
-    const auto bound_terms = [&](const Array &z, const Array &distance, const std::vector<int> &index, T sign) {
-        for (int k = 0; k < count(index); ++k) {
-            const int i = index[static_cast<std::size_t>(k)];
-            const T zk = get(z, k), c = zk * get(distance, k);
-            put(rhs_x, i, get(rhs_x, i) + sign * zk);
-            z_sum = z_sum + zk;
-            cmax = max(cmax, c);
-            cmin = min(cmin, c);
-        }
-    };
-    bound_terms(zxl, dxl, m_.x_lower, T(-1.0));
-    bound_terms(zxu, dxu, m_.x_upper, T(1.0));
-    T nan = 0.0; // stays zero unless a derivative is not finite
-    for (int k = 0; k < nx; ++k) {
-        const T q = get(rhs_x, k);
-        dual = max(dual, abs(q));
-        nan = nan + (q - q);
-    }
     for (int k = 0; k < nc; ++k) {
-        const T q = abs(get(g, k));
-        primal = max(primal, q);
-        primal0 = max(primal0, q * get(row_unscale, k));
+        primal = max(primal, abs(get(g, k)));
         y_sum = y_sum + abs(get(y, k));
     }
     if (any_restoration_) {
@@ -239,47 +249,47 @@ template <int W> void LaneSolver<W>::optimality(Errors &e) {
         z_sum = select(rm, z2, z_sum);
         cmax = select(rm, c1, cmax);
         cmin = select(rm, c0, cmin);
-        primal0 = select(rm, primal, primal0);
     }
-    e = {dual + nan, primal, primal0, y_sum, z_sum, cmax, cmin};
+    e = {dual + nan, primal, y_sum, z_sum, cmax, cmin};
 }
 
-template <int W> void LaneSolver<W>::distances_x(T &smallest) {
-    for (int k = 0; k < count(m_.x_lower); ++k) {
-        const T q = get(x, m_.x_lower[static_cast<std::size_t>(k)]) - get(bxl, k);
-        put(dxl, k, q);
-        smallest = min(q, smallest);
-    }
-    for (int k = 0; k < count(m_.x_upper); ++k) {
-        const T q = get(bxu, k) - get(x, m_.x_upper[static_cast<std::size_t>(k)]);
-        put(dxu, k, q);
-        smallest = min(q, smallest);
-    }
+/// Is the largest violation in the caller's units at most `limit`? scaled: the largest scaled one. In the restoration
+/// phase that is the one which counts.
+template <int W> bool LaneSolver<W>::violation_at_most(int w, double limit, double scaled) const {
+    if (lanes_[w].restoration) return scaled <= limit;
+    if (scaled * largest_unscale_[w] <= limit) return true;
+    for (int k = 0; k < nr; ++k)
+        if (!(std::fabs(at(g, k, w) - (k < nc ? 0.0 : at(s, k - nc, w))) * (1.0 / at(row_scale, k, w)) <= limit))
+            return false;
+    return true;
 }
 
-/// A distance lost to rounding moves the bound, as in IPOPT. Returns whether one did.
+/// A distance lost to rounding moves the bound, as in IPOPT, but at least to the next number. Returns whether one did.
 template <int W> bool LaneSolver<W>::move_bounds(T smallest) {
     alignas(64) double v[W];
     smallest.store(v);
     bool moved = false;
     for (int w = 0; w < W; ++w) {
-        const double least = kEpsilon * std::min(1.0, mu_[w]);
+        const double least = least_distance(mu_[w]);
         if (v[w] >= least || (lanes_[w].phase != Phase::Iterate && lanes_[w].phase != Phase::Refactor)) continue;
         moved = true;
-        const auto fix = [&](const Array &distance, const Array &bound, const Array &z, double sign) {
-            for (int k = 0; k < static_cast<int>(distance.size() / W); ++k) {
-                double &q = at(distance, k, w), &b = at(bound, k, w);
+        const auto fix = [&](const Array &v_, const std::vector<int> &index, const Array &bound, const Array &z,
+                             double sign) {
+            for (int k = 0; k < count(index); ++k) {
+                double &b = at(bound, k, w);
+                const double value = at(v_, index[static_cast<std::size_t>(k)], w), q = sign * (b - value);
                 if (q >= least) continue;
                 const double room = std::pow(kEpsilon, 0.75) * std::max(1.0, std::fabs(b)) + std::max(q, 0.0);
                 const double wanted = std::min(std::max(mu_[w] / at(z, k, w), least), room);
                 b += sign * (wanted - q);
-                q = wanted;
+                if (sign * (b - value) < least)
+                    b = std::nextafter(value, sign * std::numeric_limits<double>::infinity());
             }
         };
-        fix(dxl, bxl, zxl, -1.0);
-        fix(dxu, bxu, zxu, 1.0);
-        fix(dsl, bsl, zsl, -1.0);
-        fix(dsu, bsu, zsu, 1.0);
+        fix(x, m_.x_lower, bxl, zxl, -1.0);
+        fix(x, m_.x_upper, bxu, zxu, 1.0);
+        fix(s, m_.s_lower, bsl, zsl, -1.0);
+        fix(s, m_.s_upper, bsu, zsu, 1.0);
     }
     return moved;
 }
@@ -288,14 +298,23 @@ template <int W> bool LaneSolver<W>::move_bounds(T smallest) {
 template <int W> void LaneSolver<W>::terms_at_start() {
     T single = 0.0;
     LogSum<W> logs;
-    const auto add = [&](const Array &distance, const std::vector<int> &only) {
-        for (int k = 0; k < static_cast<int>(distance.size() / W); ++k) logs.add(max(get(distance, k), T(kTiny)));
-        for (const int k : only) single = single + get(distance, k);
+    const auto add = [&](const std::vector<Segment> &segments, const Array &v, const Array &lower, const Array &upper) {
+        each(segments, [&]<bool LOWER, bool UPPER>(int i, int l, int u) {
+            const T q = get(v, i);
+            if constexpr (LOWER) {
+                const T d = q - get(lower, l);
+                logs.add(max(d, T(kTiny)));
+                if constexpr (!UPPER) single = single + d;
+            }
+            if constexpr (UPPER) {
+                const T d = get(upper, u) - q;
+                logs.add(max(d, T(kTiny)));
+                if constexpr (!LOWER) single = single + d;
+            }
+        });
     };
-    add(dxl, xl_only_);
-    add(dxu, xu_only_);
-    add(dsl, sl_only_);
-    add(dsu, su_only_);
+    add(x_segments_, x, bxl, bxu);
+    add(s_segments_, s, bsl, bsu);
     alignas(64) double a[W], b[W];
     logs.get().store(a);
     single.store(b);
@@ -308,10 +327,9 @@ template <int W> void LaneSolver<W>::terms_at_start() {
 
 /// Is the lane done? If not, the barrier parameter and the perturbation for its next step.
 template <int W> void LaneSolver<W>::check(const Errors &e) {
-    alignas(64) double dual[W], primal[W], primal0[W], y_sum[W], z_sum[W], cmax[W], cmin[W];
+    alignas(64) double dual[W], primal[W], y_sum[W], z_sum[W], cmax[W], cmin[W];
     e.dual.store(dual);
     e.primal.store(primal);
-    e.primal_unscaled.store(primal0);
     e.y_sum.store(y_sum);
     e.z_sum.store(z_sum);
     e.compl_max.store(cmax);
@@ -328,13 +346,15 @@ template <int W> void LaneSolver<W>::check(const Errors &e) {
             finish(w, Status::InvalidNumber);
             continue;
         }
-        const bool solved =
-            error <= l.tolerance && dual[w] * unscale <= 1.0 && primal0[w] <= 1e-4 && cmax[w] * unscale <= 1e-4;
+        const bool solved = error <= l.tolerance && dual[w] * unscale <= 1.0 && cmax[w] * unscale <= 1e-4 &&
+                            violation_at_most(w, 1e-4, primal[w]);
         if (solved && !l.restoration) {
             finish(w, Status::Solved);
             continue;
         }
-        l.acceptable = error <= kAcceptable && primal0[w] <= 1e-2 && cmax[w] * unscale <= 1e-2 ? l.acceptable + 1 : 0;
+        l.acceptable = error <= kAcceptable && cmax[w] * unscale <= 1e-2 && violation_at_most(w, 1e-2, primal[w])
+                           ? l.acceptable + 1
+                           : 0;
         if (l.acceptable > 0 && !l.restoration) keep_point(w, true);
         if (l.restoration && (solved || l.acceptable >= kAcceptableCount)) {
             // Optimal for the restoration problem, but the regular filter does not take the point.
@@ -393,35 +413,28 @@ template <int W> void LaneSolver<W>::check(const Errors &e) {
 
 /// Right-hand sides and diagonal terms. The exact system carries the perturbation dw, the factorized one dw + kShift.
 template <int W> void LaneSolver<W>::build_system() {
-    alignas(64) double perturbation[W];
-    for (int w = 0; w < W; ++w) perturbation[w] = lanes_[w].phase == Phase::Multipliers ? 0.0 : lanes_[w].dw;
-    const T mu = T::load(mu_), damping = T(kDamping) * mu, dw = T::load(perturbation);
-    for (int k = 0; k < nx; ++k) {
-        put(rhs_x, k, get(phi_x, k));
-        put(sigma_x, k, dw);
-    }
-    const auto barrier_terms = [&](const Array &z, const Array &distance, const std::vector<int> &index,
-                                   const std::vector<int> &only, T sign) {
-        for (int k = 0; k < count(index); ++k) {
-            const int i = index[static_cast<std::size_t>(k)];
-            const T inv = T(1.0) / get(distance, k);
-            put(rhs_x, i, get(rhs_x, i) + sign * (mu * inv));
-            put(sigma_x, i, fma(get(z, k), inv, get(sigma_x, i)));
+    for (int w = 0; w < W; ++w) dw_[w] = lanes_[w].phase == Phase::Multipliers ? 0.0 : lanes_[w].dw;
+    const T mu = T::load(mu_), damping = T(kDamping) * mu, dw = T::load(dw_);
+    each(x_segments_, [&]<bool LOWER, bool UPPER>(int i, int l, int u) {
+        const T xi = get(x, i), gradient = get(grad, i) + get(phi_x, i);
+        T b = gradient, sigma = dw;
+        if constexpr (LOWER) {
+            const T inv = T(1.0) / (xi - get(bxl, l));
+            b = b - mu * inv;
+            sigma = fma(get(zxl, l), inv, sigma);
+            if constexpr (!UPPER) b = b + damping;
         }
-        for (const int k : only) {
-            const int i = index[static_cast<std::size_t>(k)];
-            put(rhs_x, i, get(rhs_x, i) - sign * damping);
+        if constexpr (UPPER) {
+            const T inv = T(1.0) / (get(bxu, u) - xi);
+            b = b + mu * inv;
+            sigma = fma(get(zxu, u), inv, sigma);
+            if constexpr (!LOWER) b = b - damping;
         }
-    };
-    barrier_terms(zxl, dxl, m_.x_lower, xl_only_, T(-1.0));
-    barrier_terms(zxu, dxu, m_.x_upper, xu_only_, T(1.0));
-    // phi_x becomes the gradient of the barrier function; it was that of the Lagrangian.
-    for (int k = 0; k < nx; ++k) {
-        const T b = get(rhs_x, k);
-        put(phi_x, k, b - get(phi_x, k) + get(grad, k));
-        put(rhs_x, k, -b);
-    }
-    for (int k = 0; k < nc; ++k) put(rhs_y, k, -get(g, k));
+        put(phi_x, i, b - gradient + get(grad, i)); // now of the barrier function
+        put(rhs_x, i, -b);
+        put(reduced, i, -b);
+        put(sigma_x, i, sigma);
+    });
     if (any_elastic_) {
         const M rm = M::from(in_restoration_);
         const T rho = kRho, zero = 0.0, one = 1.0, shift = kShift;
@@ -443,79 +456,63 @@ template <int W> void LaneSolver<W>::build_system() {
             put(row_diag, k, shift + c + d);
         }
         for (int k = 0; k < nx; ++k) put(sigma_x, k, fma(prox, get(ref_weight, k), get(sigma_x, k)));
-        build_rows<true>(mu, dw);
-    } else {
-        for (int k = 0; k < nc; ++k) put(row_diag, k, kShift);
-        build_rows<false>(mu, dw);
     }
-    for (int w = 0; w < W; ++w)
-        if (lanes_[w].phase == Phase::Multipliers) multiplier_system(w);
-    for (int k = 0; k < nx; ++k) put(reduced, k, get(rhs_x, k));
+    for (int w = 0; w < W; ++w) {
+        first_multipliers_[w] = lanes_[w].phase == Phase::Multipliers;
+        if (first_multipliers_[w]) multiplier_system(w);
+    }
+    const M none = M::from(first_multipliers_);
     if (any_elastic_)
-        for (int k = 0; k < nc; ++k) put(reduced, nx + k, row_rhs_of<true>(rhs_y, k));
+        for (int k = 0; k < nc; ++k) put(reduced, nx + k, row_rhs<true, Rows::Violation, false>(k, none));
     else
-        for (int k = 0; k < nc; ++k) put(reduced, nx + k, get(rhs_y, k));
+        for (int k = 0; k < nc; ++k) put(reduced, nx + k, row_rhs<false, Rows::Violation, false>(k, none));
 }
 
-/// The inequality rows' part of build_system().
-template <int W> template <bool ELASTIC> void LaneSolver<W>::build_rows(T mu, T dw) {
-    const T one = 1.0, shift = kShift, damping = T(kDamping) * mu;
-    each_row([&]<bool LOWER, bool UPPER>(int i, int l, int u) {
+/// The inequality rows' part of build_system(). add(row, weight, q): see CondensedKkt::add_products().
+template <int W> template <bool ELASTIC, class Add> SMF_BATCH_INLINE void LaneSolver<W>::build_rows(Add &&add) {
+    const T one = 1.0, zero = 0.0, shift = kShift, mu = T::load(mu_), dw = T::load(dw_), damping = T(kDamping) * mu;
+    const M none = M::from(first_multipliers_);
+    each(s_segments_, [&]<bool LOWER, bool UPPER>(int i, int l, int u) {
         const T yi = get(y, nc + i), si = get(s, i);
-        T b = -yi, sigma = dw;
+        T b = -yi, sigma = dw, z = zero; // z: multipliers of the bounds
         if constexpr (LOWER) {
-            const T inv = one / get(dsl, l);
+            const T inv = one / (si - get(bsl, l));
             b = b - mu * inv;
+            z = z + get(zsl, l);
             sigma = fma(get(zsl, l), inv, sigma);
             if constexpr (!UPPER) b = b + damping;
         }
         if constexpr (UPPER) {
-            const T inv = one / get(dsu, u);
+            const T inv = one / (get(bsu, u) - si);
             b = b + mu * inv;
+            z = z - get(zsu, u);
             sigma = fma(get(zsu, u), inv, sigma);
             if constexpr (!LOWER) b = b - damping;
         }
-        const T shifted = sigma + shift, r = si - get(g, nc + i);
-        T d = shift, v = r;
-        if constexpr (ELASTIC) {
-            const int k = nc + i;
-            d = get(row_diag, k);
-            v = r - get(rhs_n, k) * get(inv_n, k) + get(rhs_p, k) * get(inv_p, k);
-        }
-        const T inv = one / fma(d, shifted, one), weight = shifted * inv;
-        put(phi_s, i, b + yi);
-        put(rhs_s, i, -b);
-        put(rhs_y, nc + i, r);
+        sigma = select(none, one, sigma);
+        const T d = ELASTIC ? get(row_diag, nc + i) : shift, rhs = select(none, z, -b),
+                inverse = one / fma(d, sigma + shift, one), weight = (sigma + shift) * inverse;
+        put(rhs_s, i, rhs);
         put(sigma_s, i, sigma);
-        put(row_inverse, i, inv);
-        put(row_weight, i, weight);
-        put(row_rhs, i, fnma(inv, b, weight * v));
+        put(row_inverse, i, inverse);
+        add(i, weight, fma(inverse, rhs, weight * row_rhs<ELASTIC, Rows::Violation, true>(nc + i, none)));
     });
 }
 
-/// System of the least-squares multipliers for lane w: identity instead of the Hessian and the bound terms.
+/// System of the least-squares multipliers for lane w: identity instead of the Hessian and the bound terms. Its rows
+/// are those of build_rows().
 template <int W> void LaneSolver<W>::multiplier_system(int w) {
     for (int e = 0; e < nh; ++e) at(hess, e, w) = 0.0;
     for (int k = 0; k < nx; ++k) {
         at(sigma_x, k, w) = 1.0;
         at(rhs_x, k, w) = -at(grad, k, w);
     }
-    for (int i = 0; i < nd; ++i) at(rhs_s, i, w) = 0.0;
     const auto add = [&](const Array &to, const Array &z, const std::vector<int> &index, double sign) {
         for (int k = 0; k < count(index); ++k) at(to, index[static_cast<std::size_t>(k)], w) += sign * at(z, k, w);
     };
     add(rhs_x, zxl, m_.x_lower, 1.0);
     add(rhs_x, zxu, m_.x_upper, -1.0);
-    add(rhs_s, zsl, m_.s_lower, 1.0);
-    add(rhs_s, zsu, m_.s_upper, -1.0);
-    for (int k = 0; k < nr; ++k) at(rhs_y, k, w) = 0.0;
-    const double shifted = 1.0 + kShift, inv = 1.0 / (1.0 + kShift * shifted);
-    for (int i = 0; i < nd; ++i) {
-        at(sigma_s, i, w) = 1.0;
-        at(row_weight, i, w) = shifted * inv;
-        at(row_inverse, i, w) = inv;
-        at(row_rhs, i, w) = inv * at(rhs_s, i, w);
-    }
+    for (int k = 0; k < nx; ++k) at(reduced, k, w) = at(rhs_x, k, w);
 }
 
 /// IPOPT's rule for the perturbation of the Hessian after a factorization with the wrong inertia.

@@ -71,9 +71,9 @@ template <int W> bool LaneSolver<W>::soft_step(int w) {
         at(trial_p, k, w) = at(p, k, w) + alpha * at(step_p, k, w);
     }
     if (any_restoration_)
-        trial_values<true, false>(0.0, M::from(in_restoration_));
+        trial_values<true, false, false>(0.0, M::from(in_restoration_));
     else
-        trial_values<false, false>(0.0, M::from(in_restoration_));
+        trial_values<false, false, false>(0.0, M::from(in_restoration_));
     const double theta = trial_theta_[w], phi = phi_of(l, at(trial_f, 0, w), trial_terms_[w]);
     if (!std::isfinite(theta) || !std::isfinite(phi)) return false;
     const bool ok = acceptable(l, 0.0, theta, phi), primal_only = ok && l.soft;
@@ -199,7 +199,9 @@ template <int W> void LaneSolver<W>::enter_restoration(int w) {
     o.filter_rejections = l.filter_rejections;
     o.acceptable = l.acceptable;
     o.last_by_filter = l.last_by_filter;
-    copy_lane(w, true, o.data, {&zxl, &zxu, &zsl, &zsu, &dxl, &dxu, &dsl, &dsu});
+    copy_lane(w, true, o.data, {&zxl, &zxu, &zsl, &zsu});
+    o.distances.clear();
+    each_bound(w, [&](double, double distance, double, double) { o.distances.push_back(distance); });
     l.filter.clear();
     l.restoration = l.first_restoration = true;
     l.mu = mu_[w] = std::max(l.mu, violation);
@@ -259,18 +261,23 @@ template <int W> void LaneSolver<W>::leave_restoration(int w) {
     l.watchdog.short_steps = l.soft_steps = 0;
     reset_np(w);
     // Bound multipliers: as if the whole restoration had been one Newton step from where it started.
-    copy_lane(w, false, o.data, {&zxl, &zxu, &zsl, &zsu, &dxl, &dxu, &dsl, &dsu});
+    copy_lane(w, false, o.data, {&zxl, &zxu, &zsl, &zsu});
+    const double *const start = o.distances.data();
     for (int k = 0; k < nx; ++k) at(trial_x, k, w) = at(x, k, w);
     for (int i = 0; i < nd; ++i) at(trial_s, i, w) = at(s, i, w);
     const auto step_z = [&](double z, double before, double now) { return (l.mu + (before - now) * z) / before - z; };
     double ratio = 0.0, largest = 0.0;
     each_bound(
-        w, [&](double &z, double before, double, double now) { ratio = std::max(ratio, -step_z(z, before, now) / z); });
+        w, [&](double &z, double before, double, double now) { ratio = std::max(ratio, -step_z(z, before, now) / z); },
+        start);
     const double alpha = ratio > l.tau ? l.tau / ratio : 1.0;
-    each_bound(w, [&](double &z, double before, double, double now) {
-        z += alpha * step_z(z, before, now);
-        largest = std::max(largest, z);
-    });
+    each_bound(
+        w,
+        [&](double &z, double before, double, double now) {
+            z += alpha * step_z(z, before, now);
+            largest = std::max(largest, z);
+        },
+        start);
     if (largest > 1000.0) each_bound(w, [](double &z, double, double, double) { z = 1.0; });
     each_bound(w, [&](double &z, double, double, double now) { clamp_multiplier(z, l.mu, now); });
 }
