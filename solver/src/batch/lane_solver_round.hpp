@@ -1,7 +1,9 @@
 #pragma once
 // LaneSolver: one round of all lanes. Included by lane_solver.hpp.
 
+SMF_BATCH_TARGET_BEGIN
 namespace smf::batch {
+SMF_BATCH_ISA_BEGIN
 
 template <int W> void LaneSolver<W>::round() {
     Lap lap;
@@ -108,8 +110,8 @@ template <int W> void LaneSolver<W>::round() {
 
 /// The condensed matrix of all lanes and its factorization. Completes the condensed right-hand side.
 template <int W> template <bool ELASTIC> void LaneSolver<W>::factorize(Lap &lap) {
-    kkt_.template add_products<W>(
-        m_, hess.data(), jac.data(), sigma_x.data(), kShift,
+    add_products<W>(
+        kkt_, m_, hess.data(), jac.data(), sigma_x.data(), kShift,
         [&](auto &&add) SMF_BATCH_INLINE_LAMBDA { build_rows<ELASTIC>(add); }, sums.data(), reduced.data());
     lap(stats.assemble);
     const auto delta = [&]([[maybe_unused]] int k) {
@@ -120,8 +122,7 @@ template <int W> template <bool ELASTIC> void LaneSolver<W>::factorize(Lap &lap)
     };
     ldlt_.factor_with(
         [&](int node, double *panel) {
-            kkt_.template put_entries<W>(node, hess.data(), jac.data(), sigma_x.data(), kShift, delta, sums.data(),
-                                         panel);
+            put_entries<W>(kkt_, node, hess.data(), jac.data(), sigma_x.data(), kShift, delta, sums.data(), panel);
         },
         reduced.data(), work.data());
     lap(stats.factor);
@@ -481,7 +482,7 @@ template <int W> void LaneSolver<W>::build_system() {
         for (int k = 0; k < nc; ++k) put(reduced, nx + k, row_rhs<false, Rows::Violation, false>(k, none));
 }
 
-/// The inequality rows' part of build_system(). add(row, weight, q): see CondensedKkt::add_products().
+/// The inequality rows' part of build_system(). add(row, weight, q): see add_products().
 template <int W> template <bool ELASTIC, class Add> SMF_BATCH_INLINE void LaneSolver<W>::build_rows(Add &&add) {
     const T one = 1.0, zero = 0.0, shift = kShift, mu = T::load(mu_), dw = T::load(dw_), damping = T(kDamping) * mu;
     const M none = M::from(first_multipliers_);
@@ -547,4 +548,6 @@ template <int W> void LaneSolver<W>::regularize(int w) {
     finish(w, std::isfinite(sum) ? Status::StepFailed : Status::InvalidNumber);
 }
 
+SMF_BATCH_ISA_END
 } // namespace smf::batch
+SMF_BATCH_TARGET_END

@@ -95,11 +95,15 @@ Arrays have one row for all problems or one per problem. `Solver` analyses the s
 variables are fixed, which rows are equalities and which bounds are finite, and every problem must have bounds of the
 same kinds. `batch.write_sources` writes the C++ for a build of your own, and `batch.load` loads that library.
 
-The wheels on PyPI do not contain `smf_batch` yet, because it is compiled for one instruction set. Build the package
-from source with it:
+On x86-64 the library holds the solver for SSE2, AVX2 and AVX-512 and uses the widest the processor runs:
+`batch.instruction_set()` and `batch.native_lanes()` say which, and the environment variable `SMF_BATCH_ISA` (`sse2`,
+`avx2` or `avx512`, set before the first use) lowers the choice.
+
+The wheels built from this tree contain `smf_batch`; the ones on PyPI up to 0.2.3 do not. Until a release has it,
+build the package from source:
 
 ```bash
-CMAKE_ARGS="-DSMF_BUILD_BATCH=ON" pip install ./packaging/python
+pip install ./packaging/python
 ```
 
 or point `SMF_LIB_DIR` at a build of smf configured with `-DSMF_BUILD_BATCH=ON` (`libsmf_batch_c`).

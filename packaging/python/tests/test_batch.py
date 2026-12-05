@@ -121,6 +121,12 @@ class BatchTest(unittest.TestCase):
         t = self.t
         return batch.Solver(t.structure, t.x_lower, t.x_upper, t.row_lower, t.row_upper, **options)
 
+    def test_instruction_set(self) -> None:
+        lanes = {"avx512": 8, "avx2": 4, "sse2": 2, "neon": 2, "scalar": 2}
+        self.assertIn(batch.instruction_set(), lanes)
+        self.assertEqual(batch.native_lanes(), lanes[batch.instruction_set()])
+        self.assertLessEqual(self.solver().lanes, batch.native_lanes())
+
     def test_derivatives(self) -> None:
         rng = np.random.default_rng(0)
         for b in self.blocks:

@@ -1,7 +1,9 @@
 #pragma once
 // LaneSolver: filter line search with second-order corrections and watchdog. Included by lane_solver.hpp.
 
+SMF_BATCH_TARGET_BEGIN
 namespace smf::batch {
+SMF_BATCH_ISA_BEGIN
 
 template <int W> void LaneSolver<W>::line_search(const bool *on) {
     bool done[W];
@@ -590,4 +592,6 @@ template <int W> void LaneSolver<W>::accept(const bool *accepted) {
     }
 }
 
+SMF_BATCH_ISA_END
 } // namespace smf::batch
+SMF_BATCH_TARGET_END

@@ -1,7 +1,9 @@
 #pragma once
 // LaneSolver: what happens when the line search finds nothing. Included by lane_solver.hpp.
 
+SMF_BATCH_TARGET_BEGIN
 namespace smf::batch {
+SMF_BATCH_ISA_BEGIN
 
 /// n, p and all that belongs to them for a lane outside the restoration phase.
 template <int W> void LaneSolver<W>::reset_np(int w) {
@@ -282,4 +284,6 @@ template <int W> void LaneSolver<W>::leave_restoration(int w) {
     each_bound(w, [&](double &z, double, double, double now) { clamp_multiplier(z, l.mu, now); });
 }
 
+SMF_BATCH_ISA_END
 } // namespace smf::batch
+SMF_BATCH_TARGET_END

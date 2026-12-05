@@ -69,6 +69,7 @@ The options most people touch:
 | `SMF_BUILD_C_API` | ON | Build shared C ABI library (`libsmf_c`, `smf_c.h`) and `pkg-config` (`smf-solver.pc`) |
 | `SMF_BUILD_BENCHMARKS` | ON | Build the benchmark drivers in `solver/benchmarks/` |
 | `SMF_BUILD_BATCH` | OFF | Build `smf_batch`, an interior-point solver for batches of similar problems ([below](#batches-of-similar-problems-opt-in)) |
+| `SMF_BATCH_DISPATCH` | ON on x86-64 with GCC or Clang unless `SMF_MARCH=native` | Compile `smf_batch` for SSE2, AVX2 and AVX-512 and use the widest the processor runs |
 | `SMF_SANITIZE` | OFF | Build with address and UB sanitizers |
 | `SMF_MARCH` | `native` | GCC/Clang `-march=` value. `native` needs the build machine's CPU at run time; use `x86-64-v3` (AVX2 + FMA) for portable x86-64 binaries, or `none` to let the toolchain control target flags |
 
@@ -288,7 +289,7 @@ What to know before using it:
 - The problems need the same functions, the same sparsity and the same kinds of bounds. Parameters, bound values and starting points can differ.
 - It factors without pivoting and keeps every number once per lane. That suits sparse problems with up to some thousands of unknowns, not large ones with big dense fronts.
 - The cache limits how far it scales with the number of threads. The library therefore chooses the lanes per thread from the thread's share of the last-level cache (`Options::lanes` sets them).
-- It is compiled for one instruction set (`SMF_MARCH`, or `SMF_MSVC_ARCH` with MSVC), so the Python wheels on PyPI do not contain it yet.
+- On x86-64 with GCC or Clang (clang-cl too), the library holds the solver for SSE2, AVX2 and AVX-512 and uses the widest the processor runs, so a build for a baseline (`SMF_MARCH=none` or `x86-64-v3`, as in the packages) still gets 8 lanes on AVX-512. `smf::batch::instruction_set()` names the choice; the environment variable `SMF_BATCH_ISA` (`sse2`, `avx2` or `avx512`) lowers it. AVX2 and AVX-512 give the same results for the same number of lanes; SSE2 has no fused multiply-add, so its results differ in the last bits. With `SMF_MARCH=native`, or with MSVC's `cl`, the solver is compiled for the build's instruction set only (`SMF_BATCH_DISPATCH=OFF`).
 - `Options::race` (on by default) lets lanes that run out of work restart slow problems from a slightly shifted point. With `race = false` and a fixed number of `lanes`, every result is the same bit for bit, whatever the batch and the number of threads.
 
 #### From Python
@@ -313,7 +314,7 @@ r2 = solver.solve(params=new_params, warm=r)      # replans from r's solutions a
 
 On the planner batches above it is as fast as the C++ program: Python's own time is 3-26 ms per batch of 512 problems (at most 0.6%), and with the same compiler flags the results are the same. Compiling a planner's blocks takes 1.5-3.3 s the first time. Details: `docs/performance/2026-12-05-batch-python.md`.
 
-Install it with `CMAKE_ARGS="-DSMF_BUILD_BATCH=ON" pip install ./packaging/python`, or set `SMF_LIB_DIR` to a build of smf with `-DSMF_BUILD_BATCH=ON`. `packaging/python/README.md` has a complete example.
+The wheels built from this tree contain it (the ones on PyPI up to 0.2.3 do not). Until a release has it, install it with `pip install ./packaging/python`, or set `SMF_LIB_DIR` to a build of smf with `-DSMF_BUILD_BATCH=ON`. `packaging/python/README.md` has a complete example.
 
 ## Where it stands
 

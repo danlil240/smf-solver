@@ -32,15 +32,6 @@ const char *to_string(Status status) {
     return "unknown";
 }
 
-std::unique_ptr<LaneWorker> make_lane_worker(const Model &model, const CondensedKkt &kkt, const Options &options) {
-    switch (options.lanes) {
-    case 1: return make_lane_worker_of<1>(model, kkt, options);
-    case 2: return make_lane_worker_of<2>(model, kkt, options);
-    case 4: return make_lane_worker_of<4>(model, kkt, options);
-    default: return make_lane_worker_of<8>(model, kkt, options);
-    }
-}
-
 namespace {
 
 /// Bytes that a worker uses per lane in every round: the arrays of LaneSolver without those of the restoration phase,
@@ -59,7 +50,7 @@ int lanes_of(const Model &m, const CondensedKkt &kkt, const Options &o) {
             throw std::invalid_argument("smf::batch: the blocks have no functions for this number of lanes");
         return o.lanes;
     }
-    const auto native = std::find_if(m.lanes.begin() + 1, m.lanes.end(), [](int w) { return w > kNativeLanes; });
+    const auto native = std::find_if(m.lanes.begin() + 1, m.lanes.end(), [](int w) { return w > native_lanes(); });
     return choose_lanes({m.lanes.begin(), native}, bytes_per_lane(m, kkt), cache_per_thread(o.threads));
 }
 

@@ -1,7 +1,9 @@
 #pragma once
 // LaneSolver: problems in and out of a lane. Included by lane_solver.hpp.
 
+SMF_BATCH_TARGET_BEGIN
 namespace smf::batch {
+SMF_BATCH_ISA_BEGIN
 
 template <int W>
 LaneSolver<W>::LaneSolver(const Model &model, const CondensedKkt &kkt, const Options &options)
@@ -389,4 +391,6 @@ std::size_t LaneSolver<W>::copy_lane(int w, bool save, std::vector<double> &to,
     return pos;
 }
 
+SMF_BATCH_ISA_END
 } // namespace smf::batch
+SMF_BATCH_TARGET_END

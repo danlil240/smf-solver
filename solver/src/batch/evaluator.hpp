@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <cstring>
 
+SMF_BATCH_TARGET_BEGIN
 namespace smf::batch {
+SMF_BATCH_ISA_BEGIN
 
 /// Functions and derivatives of W problems at once, from the blocks. Entry k of lane w is at [k * W + w] everywhere.
 /// Not shared between threads: it owns the blocks' scratch arrays.
@@ -97,4 +99,6 @@ private:
     AlignedArray vars_, params_, rows_, objective_, gradient_, jac_, hess_;
 };
 
+SMF_BATCH_ISA_END
 } // namespace smf::batch
+SMF_BATCH_TARGET_END

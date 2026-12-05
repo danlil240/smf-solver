@@ -98,7 +98,7 @@ def main():
               f"{int(r.iterations.sum())} iterations, {failed} failed")
         print(f"  structure {1e3 * (built - begin):.1f} ms, analysis {1e3 * (analysed - built):.1f} ms, solve "
               f"{end - analysed:.4f} s of which the solver {r.stats['seconds']:.4f} s: Python "
-              f"{1e3 * (end - analysed - r.stats['seconds']):.2f} ms, {solver.lanes} lanes", flush=True)
+              f"{1e3 * (end - analysed - r.stats['seconds']):.2f} ms, {solver.lanes} lanes ({batch.instruction_set()})", flush=True)
 
 
 if __name__ == "__main__":

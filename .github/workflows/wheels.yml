@@ -64,6 +64,7 @@ jobs:
           EOF
           python -m pip install --force-reinstall --no-deps dist/*.whl
           pytest -q packaging/python/tests
+          python -c "from smf_solver import batch; assert '_libs' in batch.library_path(); print('smf_batch:', batch.instruction_set(), batch.native_lanes(), 'lanes')"
           SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
           import os, tomllib, casadi as ca, smf_solver
           with open("packaging/python/pyproject.toml", "rb") as fh:
@@ -142,6 +143,7 @@ jobs:
           EOF
           python -m pip install --force-reinstall --no-deps dist/*.whl
           pytest -q packaging/python/tests
+          python -c "from smf_solver import batch; assert '_libs' in batch.library_path(); print('smf_batch:', batch.instruction_set(), batch.native_lanes(), 'lanes')"
           SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
           import os, tomllib, casadi as ca, smf_solver
           with open("packaging/python/pyproject.toml", "rb") as fh:
@@ -229,6 +231,7 @@ jobs:
           EOF
           python -m pip install --force-reinstall --no-deps dist/*.whl
           pytest -q packaging/python/tests
+          python -c "from smf_solver import batch; assert '_libs' in batch.library_path(); print('smf_batch:', batch.instruction_set(), batch.native_lanes(), 'lanes')"
           SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
           import os, tomllib, casadi as ca, smf_solver
           with open("packaging/python/pyproject.toml", "rb") as fh:
@@ -340,6 +343,7 @@ jobs:
           EOF
           python -m pip install --force-reinstall --no-deps dist/*.whl
           pytest -q packaging/python/tests
+          python -c "from smf_solver import batch; assert '_libs' in batch.library_path(); print('smf_batch:', batch.instruction_set(), batch.native_lanes(), 'lanes')"
           SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
           import os, tomllib, casadi as ca, smf_solver
           with open("packaging/python/pyproject.toml", "rb") as fh:

@@ -2,7 +2,6 @@
 #include "smf/smf_batch_c.h"
 
 #include "smf/batch/batch_solver.hpp"
-#include "smf/batch/vec.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -98,7 +97,8 @@ BlockType type_of(const smf_batch_block_type_t &t) {
 extern "C" {
 
 int smf_batch_c_abi_version(void) { return SMF_BATCH_C_ABI_VERSION; }
-int smf_batch_native_lanes(void) { return kNativeLanes; }
+int smf_batch_native_lanes(void) { return native_lanes(); }
+const char *smf_batch_instruction_set(void) { return instruction_set(); }
 const char *smf_batch_last_error(void) { return last_error.c_str(); }
 
 const char *smf_batch_status_string(int status) {

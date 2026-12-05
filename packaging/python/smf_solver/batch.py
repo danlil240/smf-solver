@@ -59,6 +59,8 @@ __all__ = [
     "load",
     "include_dir",
     "library_path",
+    "instruction_set",
+    "native_lanes",
     "STATUS_NAMES",
 ]
 
@@ -152,6 +154,7 @@ def _library() -> ctypes.CDLL:
     signatures = {
         "smf_batch_c_abi_version": (i, []),
         "smf_batch_native_lanes": (i, []),
+        "smf_batch_instruction_set": (s, []),
         "smf_batch_last_error": (s, []),
         "smf_batch_status_string": (s, [i]),
         "smf_batch_structure_create": (vp, [i, i, i]),
@@ -173,6 +176,21 @@ def _library() -> ctypes.CDLL:
         raise OSError(f"{path} has the C ABI version {lib.smf_batch_c_abi_version()}, this module {_ABI_VERSION}")
     _LIB = lib
     return lib
+
+
+def instruction_set() -> str:
+    """The instruction set the solver uses on this machine: "avx512", "avx2", "sse2", "neon" or "scalar".
+
+    On x86-64 the library holds the solver for SSE2, AVX2 and AVX-512 and takes the widest the processor runs; the
+    environment variable SMF_BATCH_ISA (sse2, avx2 or avx512), set before the first use, can lower the choice.
+    """
+    return _library().smf_batch_instruction_set().decode()
+
+
+def native_lanes() -> int:
+    """Problems in one register of that instruction set: 8, 4 or 2. A Solver without lanes= puts at most this many
+    problems side by side in each thread."""
+    return _library().smf_batch_native_lanes()
 
 
 def _check(code: int) -> None:
@@ -429,7 +447,7 @@ def compile(blocks: Iterable[Any], *, compiler: Optional[str] = None, flags: Opt
     %LOCALAPPDATA%\\smf_solver\\blocks) under a hash of the code, the compiler and the flags, so compiling the same
     blocks again only loads them. compiler: the C++ compiler (default: SMF_BLOCKS_CXX, CXX, cl from Visual Studio on
     Windows, else c++, g++ or clang++); flags: instead of the optimization and instruction-set flags
-    (-O3 -march=native -ffp-contract=off, or /O2 /arch:AVX2 or /arch:AVX512 as the library was built).
+    (-O3 -march=native -ffp-contract=off, or /O2 and /arch:AVX2 or /arch:AVX512 for the instruction set in use).
     """
     from .casadi_blocks import header_text
     blocks = list(blocks)
@@ -440,7 +458,8 @@ def compile(blocks: Iterable[Any], *, compiler: Optional[str] = None, flags: Opt
     flags = list(flags) if flags is not None else _default_flags(kind)
     header, source = header_text(blocks), _library_source([b.name for b in blocks], "blocks")
     key = hashlib.sha256()
-    for part in [header, source, identity, kind, *flags, platform.machine(), sys.platform]:
+    # instruction_set(): a cache shared by machines of different processors keeps one library for each.
+    for part in [header, source, identity, kind, *flags, platform.machine(), sys.platform, instruction_set()]:
         key.update(part.encode() + b"\0")
     for name in ("smf_batch_c.h", "batch/batch_solver.hpp", "batch/registers.hpp", "batch/vec.hpp"):
         key.update((include / "smf" / name).read_bytes())

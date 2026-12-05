@@ -1,6 +1,7 @@
 // The batch solver on small problems with known solutions, and on trajectories that avoid obstacles.
 #include "smf/batch/batch_solver.hpp"
 #include "batch/cache.hpp"
+#include "batch/lane_worker.hpp"
 #include "smf/batch/block_function.hpp"
 #include <gtest/gtest.h>
 
@@ -10,6 +11,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace smf::batch {
@@ -495,6 +497,43 @@ TEST(BatchSolver, ResultsDoNotDependOnTheBatch) {
     with(8, 1);
 }
 
+TEST(BatchSolver, InstructionSets) {
+    // A library built for several instruction sets: each one that the machine runs solves the problems in every width,
+    // and AVX2 and AVX-512 give the same results, for both fuse multiplications and additions.
+    const std::string_view machine = instruction_set();
+    EXPECT_TRUE(machine == "avx512" || machine == "avx2" || machine == "sse2" || machine == "neon" ||
+                machine == "scalar");
+    EXPECT_EQ(native_lanes(), machine == "avx512" ? 8 : machine == "avx2" ? 4 : 2);
+    const std::vector<Data> d = vehicles(12);
+    Options o;
+    o.race = false;
+    std::vector<std::vector<Result>> fused;
+    for (const std::string_view name : {"sse2", "avx2", "avx512"}) {
+        if (!use_instruction_set(name)) continue;
+        SCOPED_TRACE(std::string(name));
+        EXPECT_EQ(instruction_set(), name);
+        EXPECT_EQ(native_lanes(), name == "sse2" ? 2 : name == "avx2" ? 4 : 8);
+        EXPECT_EQ(BatchSolver(vehicle(), d[0], o).lanes(), native_lanes());
+        std::vector<Result> first;
+        for (const int lanes : {1, 2, 4, 8}) {
+            Options q = o;
+            q.lanes = lanes;
+            const std::vector<Result> r = BatchSolver(vehicle(), d[0], q).solve(problems(d));
+            for (std::size_t i = 0; i < d.size(); ++i) {
+                EXPECT_TRUE(r[i].ok());
+                if (!first.empty()) expect_same(r[i], first[i]);
+            }
+            if (first.empty()) first = r;
+        }
+        if (name != "sse2") fused.push_back(first);
+    }
+    EXPECT_TRUE(use_instruction_set(""));
+    EXPECT_EQ(instruction_set(), machine);
+    EXPECT_FALSE(use_instruction_set("avx1024"));
+    if (fused.size() == 2)
+        for (std::size_t i = 0; i < d.size(); ++i) expect_same(fused[1][i], fused[0][i]);
+}
+
 TEST(BatchSolver, LanesThatSuitTheCache) {
     const int all[] = {1, 2, 4, 8}, only_wide[] = {4, 8};
     EXPECT_EQ(choose_lanes(all, 100, 0), 8); // unknown cache
@@ -511,7 +550,7 @@ TEST(BatchSolver, LanesThatSuitTheCache) {
 TEST(BatchSolver, ChoosesTheNumberOfLanes) {
     const Data d = vehicle_data(0);
     // Small problems fit into any cache, so they get the widest registers.
-    EXPECT_EQ(BatchSolver(vehicle(), d).lanes(), kNativeLanes);
+    EXPECT_EQ(BatchSolver(vehicle(), d).lanes(), native_lanes());
     Structure s = vehicle();
     s.types[1] = block_type<Circle, 2>();
     EXPECT_EQ(BatchSolver(s, d).lanes(), 2);
