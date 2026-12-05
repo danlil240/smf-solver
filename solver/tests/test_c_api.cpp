@@ -16,6 +16,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <gtest/gtest.h>
 #include <span>
@@ -878,4 +879,78 @@ TEST(CApiTest, BandedSpdPartialSolvesWorkUnderDefaultAutoOrdering) {
         EXPECT_NEAR(x_split[i], x_true[i], 1e-12);
     }
     smf_ipm_free(&sess);
+}
+
+/* The analysis cache: a session freed after a solve keeps its analysis for a
+ * later session of the same pattern and control (IPOPT replanning), and a
+ * different pattern never takes it. */
+namespace {
+
+bool ipm_cache_on() {
+    const char* c = std::getenv("SMF_ANALYSIS_CACHE");
+    return c == nullptr || std::atoi(c) != 0;
+}
+
+/* y = A x for a lower CSC A. */
+std::vector<double> lower_times(int n, const int* cp, const int* ri, const double* v, const double* x) {
+    std::vector<double> y(n, 0.0);
+    for (int j = 0; j < n; ++j)
+        for (int p = cp[j]; p < cp[j + 1]; ++p) {
+            const int i = ri[p];
+            y[i] += v[p] * x[j];
+            if (i != j) y[j] += v[p] * x[i];
+        }
+    return y;
+}
+
+/* One IPOPT-like solve: deferred analysis, two factorizations, one solve each;
+ * returns the first factorization's analysis time. */
+double ipm_solve_twice(int n, const int* cp, const int* ri, const double* v1, const double* v2) {
+    smf_ipm_control_t ctrl;
+    smf_ipm_default_control(&ctrl);
+    ctrl.num_threads = 1;
+    smf_ipm_session_t sess = nullptr;
+    EXPECT_EQ(smf_ipm_create(&sess), SMF_OK);
+    smf_ipm_info_t info;
+    EXPECT_EQ(smf_ipm_analyse(sess, n, cp, ri, nullptr, &ctrl, &info), SMF_OK);
+    double first_analyse = -1.0;
+    const std::vector<double> x_true = {1.0, -2.0, 0.5, 3.0};
+    for (const double* v : {v1, v2}) {
+        EXPECT_EQ(smf_ipm_factor(sess, SMF_INDEF, v, &ctrl, &info, nullptr), SMF_OK);
+        if (first_analyse < 0.0) first_analyse = info.analyse_seconds;
+        EXPECT_EQ(info.num_pos, 2);
+        EXPECT_EQ(info.num_neg, 2);
+        std::vector<double> b = lower_times(n, cp, ri, v, x_true.data());
+        EXPECT_EQ(smf_ipm_solve(sess, SMF_SOLVE_FULL, 1, b.data(), n, &ctrl, &info), SMF_OK);
+        for (int i = 0; i < n; ++i) EXPECT_NEAR(b[i], x_true[i], 1e-12);
+    }
+    smf_ipm_free(&sess);
+    return first_analyse;
+}
+
+}  // namespace
+
+TEST(CApiTest, IpmSessionReusesTheAnalysisOfAFreedSession) {
+    /* The 4x4 saddle point of IpmSessionDeferredAnalyse... and a pattern with
+     * the same counts and other couplings. */
+    static const int    cp[]  = {0, 2, 4, 5, 6};
+    static const int    ri[]  = {0, 2, 1, 3, 2, 3};
+    static const int    ri2[] = {0, 3, 1, 2, 2, 3};
+    static const double v1[]  = {2.0, 1.0, 3.0, 1.0, 0.0, 0.0};
+    static const double v2[]  = {5.0, 1.5, 7.0, 0.5, -1e-8, -1e-8};
+    static const double v3[]  = {4.0, 2.0, 1.0, 3.0, 0.0, 0.0};
+
+    EXPECT_GT(ipm_solve_twice(4, cp, ri, v1, v2), 0.0);
+    /* Same pattern and control: the freed session's analysis is taken. */
+    const double again = ipm_solve_twice(4, cp, ri, v3, v1);
+    if (ipm_cache_on()) {
+        EXPECT_EQ(again, 0.0);
+    } else {
+        EXPECT_GT(again, 0.0);
+    }
+    /* Another pattern with the same counts analyses itself and solves. */
+    EXPECT_GT(ipm_solve_twice(4, cp, ri2, v1, v3), 0.0);
+    /* Both are cached now; each still solves its own pattern. */
+    ipm_solve_twice(4, cp, ri2, v3, v2);
+    ipm_solve_twice(4, cp, ri, v2, v3);
 }

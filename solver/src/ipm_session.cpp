@@ -55,6 +55,8 @@ ErrorCode IpmSession::analyse(const CscLower& pattern, std::span<const double> v
   reg_sign_.clear();
   refine_mat_ = RefineMatrix{};
   scalar_ = ScalarLdlt{};
+  scalar_analysed_ = false;
+  scalar_unusable_ = false;
   scalar_off_ = false;
   scalar_active_ = false;
   scalar_unconfirmed_ = false;
@@ -120,6 +122,119 @@ ErrorCode IpmSession::analyse(const CscLower& pattern, std::span<const double> v
 
   load_values(values);
   return run_analysis();
+}
+
+bool IpmSession::restart(const Control& ctrl) {
+  if (!ak_) return false;
+  // The factor is gone, with what it carried from one factorization to the
+  // next (the scale-on-delay state). A re-analysis history ends: a pending
+  // revert is carried out, an adopted analysis on probation is kept.
+  fk_ = FactorKeep{};
+  if (revert_pending_) {
+    ak_ = std::move(prev_ak_);
+    info_ = prev_info_;
+  }
+  prev_ak_.reset();
+  ak_->slack_fallbacks_in_row = 0;
+  ++factor_generation_;
+  info_.analyse_seconds = 0.0;
+  solve_info_ = Info{};
+  stats_ = IpmStats{};
+  ctrl_ = ctrl;
+  ctrl_.matching_trigger = MatchingTrigger::Predicted;  // see analyse()
+  factor_ctrl_ = ctrl_;
+  factor_scale_.clear();
+  expected_neg_.reset();
+  user_scale_once_ = false;
+  solvable_ = false;
+  aborted_ = false;
+  pending_accept_ = false;
+  last_spd_ok_ = false;
+  prev_info_ = Info{};
+  order_perm_.clear();
+  order_pairs_.clear();
+  reanalyse_armed_ = false;
+  trigger_delays_ = 0;
+  trigger_flops_ = 0.0;
+  last_attempt_ = -1;
+  probation_ = false;
+  probation_delays_ = 0;
+  revert_pending_ = false;
+  reanalyse_stopped_ = false;
+  reg_sign_.clear();  // rows are classified again from the next values
+  refine_values_generation_ = ~std::uint64_t{0};
+  scalar_off_ = scalar_unusable_;
+  scalar_active_ = false;
+  scalar_unconfirmed_ = false;
+  scalar_failures_ = 0;
+  scalar_agreed_ = 0;
+  scalar_wrong_in_row_ = 0;
+  scalar_constraints_ = 0;
+  scalar_diag_.clear();
+  return true;
+}
+
+void IpmSession::release_workspaces() {
+  fk_ = FactorKeep{};
+  solvable_ = aborted_ = pending_accept_ = last_spd_ok_ = scalar_active_ = false;
+  ++factor_generation_;
+  nws_ = NumericWorkspace{};
+  sws_ = SolveWorkspace{};
+  refine_rhs_ = {};
+  scalar_x_ = {};
+  scalar_r_ = {};
+  scalar_work_ = {};
+}
+
+namespace {
+template <class V>
+std::size_t vector_bytes(const V& v) {
+  return v.capacity() * sizeof(typename V::value_type);
+}
+std::size_t csc_bytes(const CscLower& a) {
+  return vector_bytes(a.col_ptr) + vector_bytes(a.row_idx) + vector_bytes(a.values);
+}
+std::size_t analysis_bytes(const AnalysisKeep& a) {
+  std::size_t b = sizeof(a) + csc_bytes(a.cleaned) + vector_bytes(a.orig_col_ptr) + vector_bytes(a.orig_row_idx) +
+                  vector_bytes(a.orig_to_clean_idx) + vector_bytes(a.orig_to_perm_direct) +
+                  vector_bytes(a.perm_col_ptr) + vector_bytes(a.perm_row_idx) + vector_bytes(a.orig_to_perm_idx) +
+                  vector_bytes(a.perm) + vector_bytes(a.iperm) + vector_bytes(a.etree.parent) +
+                  vector_bytes(a.etree.postorder) + vector_bytes(a.supernodes) + vector_bytes(a.child_ptr) +
+                  vector_bytes(a.child_idx) + vector_bytes(a.front_row_ptr) + vector_bytes(a.front_row_idx) +
+                  vector_bytes(a.cpr_ptr) + vector_bytes(a.cpr_idx) + vector_bytes(a.postorder) +
+                  vector_bytes(a.solve_postorder) + vector_bytes(a.matching_scale) +
+                  vector_bytes(a.rejected_matching_scale);
+  if (a.slack) {
+    const SlackPlan& p = *a.slack;
+    b += vector_bytes(p.red_to_full) + vector_bytes(p.pairs) + vector_bytes(p.b_slot) + vector_bytes(p.b_row) +
+         vector_bytes(p.sdiag) + vector_bytes(p.blk) + vector_bytes(p.keep_src) + vector_bytes(p.keep_dst) +
+         vector_bytes(p.clean_ptr) + vector_bytes(p.clean_row);
+    if (p.reduced) b += analysis_bytes(*p.reduced);
+    {
+      const std::lock_guard<std::mutex> lock(p.full_mu);
+      if (p.full && p.full.get() != &a) b += analysis_bytes(*p.full);
+    }
+  }
+  if (a.matching_reanalysis) b += analysis_bytes(*a.matching_reanalysis);
+  return b;
+}
+}  // namespace
+
+std::size_t IpmSession::memory_bytes() const {
+  std::size_t b = sizeof(*this) + csc_bytes(mat_) + vector_bytes(entry_map_) + vector_bytes(scalar_values_) +
+                  vector_bytes(scalar_diag_);
+  if (ak_) b += analysis_bytes(*ak_);
+  if (prev_ak_) b += analysis_bytes(*prev_ak_);
+  // The scalar path: three indices per entry of L, its values, and per row
+  // about ten more numbers.
+  if (scalar_analysed_)
+    b += static_cast<std::size_t>(scalar_.factor_entries()) * (3 * sizeof(Int) + sizeof(double)) +
+         static_cast<std::size_t>(mat_.n) * 10 * sizeof(double);
+  // The factor: its values and pivot records (the workspaces are of the
+  // same order: counted as the factor once more).
+  b += 2 * (fk_.factor_values.capacity() * sizeof(double) + vector_bytes(fk_.factor_col_ptr) +
+            vector_bytes(fk_.band_factor));
+  return b;
 }
 
 void IpmSession::load_values(std::span<const double> values) {
@@ -284,7 +399,7 @@ bool IpmSession::try_scalar() {
       if (const Int c = ak_->orig_to_clean_idx[k]; c >= 0)
         scalar_values_[static_cast<std::size_t>(c)] += mat_.values[k];
   }
-  if (scalar_diag_.empty()) {
+  if (!scalar_analysed_) {
     // A matching order pairs a constraint with a variable, which the
     // shifted factor does not need: AMD there, else the analysis' order.
     const ErrorCode ec = info_.ordering_used == static_cast<int>(OrderingMethod::Matching)
@@ -292,9 +407,14 @@ bool IpmSession::try_scalar() {
                              : scalar_.analyse(A, ak_->perm);
     if (ec != ErrorCode::Success || scalar_.factor_work() > ipm_.scalar_max_work) {
       scalar_ = ScalarLdlt{};
+      scalar_unusable_ = true;
       scalar_off_ = true;
       return false;
     }
+    scalar_analysed_ = true;
+  }
+  if (scalar_diag_.empty()) {
+    // The rows are classified from the first values of a history.
     std::vector<double> diag(n, 0.0);
     for (std::size_t j = 0; j < n; ++j)
       for (Int p = A.col_ptr[j]; p < A.col_ptr[j + 1]; ++p)

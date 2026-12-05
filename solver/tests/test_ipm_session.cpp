@@ -1195,3 +1195,143 @@ TEST(IpmSession, IgnoresRealizedDelayTrigger) {
     EXPECT_EQ(s.info().matching_reanalyses, 0);
     EXPECT_EQ(s.analysis_keep()->matching_reanalysis, nullptr);
 }
+
+// restart(): a new history on the kept analysis. Factoring new values on it
+// gives exactly what a fresh session analysed from the same values gives.
+TEST(IpmSession, RestartKeepsTheAnalysis) {
+    const CscLower A = small_kkt();
+    CscLower B = small_kkt();
+    for (Int j = 0; j < kN; ++j) entry(B, j, j) *= 1.5;
+    const Control ctrl = ipopt_control();
+    const int n = static_cast<int>(A.n);
+
+    IpmSession s;
+    EXPECT_FALSE(s.restart(ctrl));  // nothing analysed yet
+    ASSERT_EQ(s.analyse(A, {}, ctrl, abort_on()), ErrorCode::Success);
+    ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);  // the analysis reads A's values
+    std::vector<double> x = rhs(A.n);
+    ASSERT_EQ(s.solve(x.data(), n, 1), 0);
+    ASSERT_TRUE(s.expected_negatives().has_value());
+    const AnalysisKeep *kept = s.analysis_keep();
+    const std::uint64_t generation = s.factor_generation();
+
+    ASSERT_TRUE(s.restart(ctrl));
+    EXPECT_EQ(s.analysis_keep(), kept);
+    EXPECT_GT(s.factor_generation(), generation);
+    EXPECT_FALSE(s.expected_negatives().has_value());
+    EXPECT_EQ(s.stats().factorizations, 0);
+    EXPECT_EQ(s.stats().accepted, 0);
+    EXPECT_EQ(s.info().analyse_seconds, 0.0);
+    std::vector<double> y = rhs(A.n);
+    EXPECT_NE(s.solve(y.data(), n, 1), 0);  // the factor is gone
+
+    IpmSession fresh;
+    ASSERT_EQ(fresh.analyse(A, A.values, ctrl, abort_on()), ErrorCode::Success);
+    for (const CscLower *M : std::initializer_list<const CscLower *>{&B, &A}) {
+        ASSERT_EQ(s.factor(M->values), IpmFactorStatus::Ok);
+        ASSERT_EQ(fresh.factor(M->values), IpmFactorStatus::Ok);
+        EXPECT_EQ(s.inertia().positive, fresh.inertia().positive);
+        EXPECT_EQ(s.inertia().negative, fresh.inertia().negative);
+        EXPECT_EQ(s.inertia().zero, fresh.inertia().zero);
+        std::vector<double> xs = rhs(A.n), xf = rhs(A.n);
+        ASSERT_EQ(s.solve(xs.data(), n, 1), 0);
+        ASSERT_EQ(fresh.solve(xf.data(), n, 1), 0);
+        EXPECT_EQ(xs, xf);
+    }
+    EXPECT_EQ(s.stats().factorizations, 2);
+    EXPECT_EQ(s.stats().accepted, 2);
+    EXPECT_EQ(s.expected_negatives(), fresh.expected_negatives());
+}
+
+// The same on recorded IPOPT sequences: a restarted session factors the
+// second half of a sequence exactly as a fresh one analysed from the first
+// step's values does, every step (no history carried over).
+TEST(IpmSession, RestartOnReplayMatchesAFreshAnalysis) {
+    int ran = 0;
+    for (const char *model : {"acopf_grid_80", "pde_control_120"}) {
+        Replay r;
+        if (!load_replay(model, r) || r.steps.size() < 4) continue;
+        ++ran;
+        const Control ctrl = ipopt_control();
+        const int n = static_cast<int>(r.A.n);
+        const std::size_t half = r.steps.size() / 2;
+        IpmSession s;
+        ASSERT_EQ(s.analyse(r.A, {}, ctrl, features_off()), ErrorCode::Success);
+        for (std::size_t k = 0; k < half; ++k) {
+            ASSERT_NE(s.factor(r.steps[k]), IpmFactorStatus::Error);
+            std::vector<double> x = rhs(r.A.n);
+            s.solve(x.data(), n, 1);
+        }
+        ASSERT_TRUE(s.restart(ctrl));
+        IpmSession fresh;
+        ASSERT_EQ(fresh.analyse(r.A, r.steps[0], ctrl, features_off()), ErrorCode::Success);
+        for (std::size_t k = half; k < r.steps.size(); ++k) {
+            const IpmFactorStatus a = s.factor(r.steps[k]);
+            const IpmFactorStatus b = fresh.factor(r.steps[k]);
+            ASSERT_EQ(a, b) << model << " step " << k;
+            EXPECT_EQ(s.info().delayed_pivots, fresh.info().delayed_pivots) << model << " step " << k;
+            EXPECT_EQ(s.inertia().negative, fresh.inertia().negative) << model << " step " << k;
+            if (a == IpmFactorStatus::Error) continue;
+            std::vector<double> xs = rhs(r.A.n), xf = rhs(r.A.n);
+            ASSERT_EQ(s.solve(xs.data(), n, 1), fresh.solve(xf.data(), n, 1));
+            EXPECT_EQ(xs, xf) << model << " step " << k;
+        }
+    }
+    if (ran == 0) GTEST_SKIP() << "acopf_grid_80 / pde_control_120 fixtures not present";
+}
+
+// The shifted scalar path keeps its analysis over a restart but classifies
+// the rows again from the new values.
+TEST(IpmSession, RestartKeepsTheScalarAnalysis) {
+    const CscLower A = small_kkt();
+    CscLower B = small_kkt();
+    for (Int j = 0; j < kN; ++j) entry(B, j, j) *= 1.5;
+    const Control ctrl = ipopt_control();
+    IpmControl ipm = features_off();
+    ipm.learn_inertia = true;
+    ipm.scalar_shift = 1e-8;
+    const int n = static_cast<int>(A.n);
+
+    IpmSession s;
+    ASSERT_EQ(s.analyse(A, {}, ctrl, ipm), ErrorCode::Success);
+    ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+    std::vector<double> x = rhs(A.n);
+    ASSERT_EQ(s.solve(x.data(), n, 1), 0);
+    ASSERT_TRUE(s.restart(ctrl));
+    IpmSession fresh;
+    ASSERT_EQ(fresh.analyse(A, A.values, ctrl, ipm), ErrorCode::Success);
+    for (const CscLower *M : std::initializer_list<const CscLower *>{&B, &A, &B}) {
+        ASSERT_EQ(s.factor(M->values), fresh.factor(M->values));
+        EXPECT_EQ(s.info().scalar_path, fresh.info().scalar_path);
+        EXPECT_EQ(s.inertia().negative, fresh.inertia().negative);
+        std::vector<double> xs = rhs(A.n), xf = rhs(A.n);
+        ASSERT_EQ(s.solve(xs.data(), n, 1), fresh.solve(xf.data(), n, 1));
+        EXPECT_EQ(xs, xf);
+    }
+    EXPECT_EQ(s.stats().scalar_kept, fresh.stats().scalar_kept);
+    EXPECT_EQ(s.stats().scalar_checked, fresh.stats().scalar_checked);
+}
+
+// release_workspaces() frees the factor and keeps the analysis.
+TEST(IpmSession, ReleaseWorkspacesKeepsTheAnalysis) {
+    const CscLower A = small_kkt();
+    const Control ctrl = ipopt_control();
+    const int n = static_cast<int>(A.n);
+    IpmSession s;
+    ASSERT_EQ(s.analyse(A, {}, ctrl, features_off()), ErrorCode::Success);
+    ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+    std::vector<double> x = rhs(A.n);
+    ASSERT_EQ(s.solve(x.data(), n, 1), 0);
+    const std::size_t with_factor = s.memory_bytes();
+    const AnalysisKeep *kept = s.analysis_keep();
+    s.release_workspaces();
+    EXPECT_EQ(s.analysis_keep(), kept);
+    EXPECT_LT(s.memory_bytes(), with_factor);
+    EXPECT_GT(s.memory_bytes(), 0u);
+    std::vector<double> y = rhs(A.n);
+    EXPECT_NE(s.solve(y.data(), n, 1), 0);
+    ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+    std::vector<double> z = rhs(A.n);
+    ASSERT_EQ(s.solve(z.data(), n, 1), 0);
+    EXPECT_EQ(z, x);
+}
