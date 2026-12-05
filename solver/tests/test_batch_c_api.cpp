@@ -154,7 +154,7 @@ TEST(BatchCApi, Hs071ColdAndWarmAsInCpp) {
     const std::vector<Result> want = cpp.solve({&q, 1});
     expect_same(r, d, want[0]);
     EXPECT_EQ(r.status, SMF_BATCH_SOLVED);
-    EXPECT_STREQ(smf_batch_status_string(r.status), "solved");
+    EXPECT_EQ(std::string(smf_batch_status_string(r.status)), "solved");
     EXPECT_NEAR(r.objective, 17.0140172891520, 1e-6);
 
     smf_batch_stats_t stats{};
@@ -252,7 +252,7 @@ TEST(BatchCApi, Errors) {
     c.structure = smf_batch_structure_create(4, 3, 0); // row 2 has no block
     int index = -1;
     ASSERT_EQ(smf_batch_structure_add_type(c.structure, &ct, &index), SMF_BATCH_OK);
-    EXPECT_STREQ(smf_batch_last_error(), "");
+    EXPECT_EQ(std::string(smf_batch_last_error()), "");
 
     const int vars[] = {0, 1, 2, 3}, rows[] = {0, 1};
     EXPECT_EQ(smf_batch_structure_add_blocks(c.structure, 1, 1, vars, rows, nullptr), SMF_BATCH_ERR_INVALID_ARG);
@@ -265,7 +265,7 @@ TEST(BatchCApi, Errors) {
                                 nullptr,      nullptr,      nullptr,      nullptr};
     EXPECT_EQ(smf_batch_solver_create(c.structure, &p, nullptr, &c.solver), SMF_BATCH_ERR_INVALID_ARG);
     EXPECT_EQ(c.solver, nullptr);
-    EXPECT_STRNE(smf_batch_last_error(), "");
+    EXPECT_NE(std::string(smf_batch_last_error()), "");
 
     smf_batch_options_t o;
     smf_batch_default_options(&o);
@@ -277,7 +277,7 @@ TEST(BatchCApi, Errors) {
     half.derivatives[0] = nullptr;
     EXPECT_EQ(smf_batch_structure_add_type(c.structure, &half, &index), SMF_BATCH_ERR_INVALID_ARG);
     EXPECT_EQ(smf_batch_structure_create(-1, 0, 0), nullptr);
-    EXPECT_STREQ(smf_batch_status_string(99), "unknown");
+    EXPECT_EQ(std::string(smf_batch_status_string(99)), "unknown");
     EXPECT_EQ(smf_batch_c_abi_version(), SMF_BATCH_C_ABI_VERSION);
     EXPECT_EQ(smf_batch_native_lanes(), kNativeLanes);
 }
