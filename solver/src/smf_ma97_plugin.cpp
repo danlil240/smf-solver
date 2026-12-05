@@ -17,6 +17,7 @@
 #include "smf/factor_indef.hpp"
 #include "smf/info.hpp"
 #include "smf/ipm_session.hpp"
+#include "smf/ipm_session_cache.hpp"
 #include "smf/ipopt_plugin_control.hpp"
 #include "smf/slack_elimination.hpp"
 #include "smf/types.hpp"
@@ -88,9 +89,11 @@ struct ma97_info_d
     double rspare[10];
 };
 
-// A new IpmSession whose statistics are added to the unload summary when the
-// last of akeep / fkeep frees it.
-static std::shared_ptr<smf::IpmSession> make_session();
+// A new or cached IpmSession whose statistics are added to the unload
+// summary when the last of akeep / fkeep frees it; the session then goes to
+// the analysis cache (see g_cache).
+static std::shared_ptr<smf::IpmSession> make_session(std::unique_ptr<smf::IpmSession> s,
+                                                     std::shared_ptr<smf::IpmCacheKey> key);
 
 // The plugin's own per-session state, beside the IpmSession and shared by
 // akeep and fkeep like it. Only the SMF_PLUGIN_STATS trace reads it; it never
@@ -110,8 +113,12 @@ struct PluginSession
 // fkeep share it: MA97 callers may free akeep and still solve with fkeep.
 struct SmfAkeep
 {
-    std::shared_ptr<smf::IpmSession> session = make_session();
+    std::shared_ptr<smf::IpmCacheKey> key = std::make_shared<smf::IpmCacheKey>();
+    std::shared_ptr<smf::IpmSession> session;
     std::shared_ptr<PluginSession> state = std::make_shared<PluginSession>();
+    bool cacheable = false;     // the session may go to the analysis cache (analysed without values)
+    bool reused = false;        // the session came from the analysis cache
+    bool factored_once = false; // a factorization of this akeep has run
     smf::Control ctrl;          // factor control, updated from every MA97 control block
     smf::CscLower mat;          // pattern + this factorization's values (CSC order)
     std::vector<int> sort_perm; // CSC entry -> caller's entry
@@ -214,6 +221,8 @@ static int test_delay_budget()
 // stderr when the plugin unloads. Sessions may run concurrently (one per
 // IPOPT instance), so the totals are atomics or guarded by `mutex`; the
 // per-session trace state is PluginSession's.
+static smf::IpmSessionCache& analysis_cache(); // g_cache, below
+
 struct PluginStats
 {
     const bool enabled = std::getenv("SMF_PLUGIN_STATS") != nullptr;
@@ -229,6 +238,31 @@ struct PluginStats
     // IpmSession statistics of the sessions freed so far (one per analysis).
     long sessions = 0;
     smf::IpmStats ipm;
+    // Set-up per analysis: ma97_analyse_d calls, the analyses deferred into
+    // a first factorization, those first factorizations (without their
+    // analysis; included in factor_s) and the frees.
+    std::atomic<long> cache_hits{0}, cache_reanalysed{0}; // the analysis cache
+    long analyses = 0, first_factors = 0, frees = 0;
+    double analyse_call_s = 0.0, deferred_analyse_s = 0.0, first_factor_s = 0.0, free_s = 0.0;
+    void add_analyse(double seconds)
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        ++analyses;
+        analyse_call_s += seconds;
+    }
+    void add_first_factor(double analysis_seconds, double factor_seconds)
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        ++first_factors;
+        deferred_analyse_s += analysis_seconds;
+        first_factor_s += factor_seconds;
+    }
+    void add_free(double seconds)
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        ++frees;
+        free_s += seconds;
+    }
     // Counts a factorization; returns its trace id (1, 2, ... over the process).
     long add_factor(double seconds)
     {
@@ -281,6 +315,13 @@ struct PluginStats
                      smf::plugin_threads().threads, smf::plugin_threads_source_name(smf::plugin_threads().source),
                      n_factors, factor_s, n_solves, n_rhs, solve_s,
                      n_solves > 0 ? 1e6 * solve_s / static_cast<double>(n_solves) : 0.0);
+        std::fprintf(stderr,
+                     "[smf_ma97] setup: analyse calls=%ld (%.3f s) deferred analyses=%ld (%.3f s) "
+                     "first factors (%.3f s, in factors) frees=%ld (%.3f s) cache hits=%ld (analysed again %ld) "
+                     "holds %zu (%.1f MiB)\n",
+                     analyses, analyse_call_s, first_factors, deferred_analyse_s, first_factor_s, frees, free_s,
+                     cache_hits.load(), cache_reanalysed.load(), analysis_cache().size(),
+                     static_cast<double>(analysis_cache().bytes()) / (1024.0 * 1024.0));
         for (const auto& [k, v] : solves_by_nrhs)
             std::fprintf(stderr, "[smf_ma97] solves nrhs=%d: %ld calls, %.3f ms, %.1f us/call\n", k, v.first,
                          1e3 * v.second, 1e6 * v.second / static_cast<double>(v.first));
@@ -323,14 +364,51 @@ static void pin_this_module()
 }
 static const bool g_pinned = (pin_this_module(), true);
 
-static std::shared_ptr<smf::IpmSession> make_session()
+// Analysis cache (smf::IpmSessionCache). An application that replans calls
+// IPOPT again and again on problems of one structure, and IPOPT analyses
+// every problem anew. The cache keeps the analysed sessions IPOPT frees, and a
+// later analysis of the same pattern under the same control blocks takes one
+// instead of analysing: IpmSession::restart keeps the ordering, the symbolic
+// factorization, the slack plan and the scalar path's analysis, and starts
+// everything else from scratch. The kept analysis was made from an earlier
+// problem's values, so its value-dependent choices (the matching trial, the
+// ordering) are that problem's; a first factorization with another
+// zero-diagonal set or another scaling decision is analysed again. Only
+// analyses without values (IPOPT's) are cached. A session is taken by one
+// akeep at a time, so concurrent IPOPT instances never share one.
+// SMF_ANALYSIS_CACHE=k keeps at most k sessions (default 4, 0: off),
+// SMF_ANALYSIS_CACHE_MB=m at most m MiB (default 256, IpmSession::
+// memory_bytes()). Off with SMF_PLUGIN_UNLOAD, where the settings a key
+// leaves out are read again per load.
+static smf::IpmSessionCache& make_cache()
 {
-    return std::shared_ptr<smf::IpmSession>(new smf::IpmSession(), [](smf::IpmSession* s) {
+    const char* u = std::getenv("SMF_PLUGIN_UNLOAD");
+    const bool unload = u != nullptr && std::atoi(u) != 0;
+    return *new smf::IpmSessionCache(unload ? 0 : smf::IpmSessionCache::sessions_from_environment(smf::kIpmCacheSessions),
+                                     smf::IpmSessionCache::bytes_from_environment(smf::kIpmCacheBytes));
+}
+// Never destroyed: a session freed during process exit (an IPOPT object in a
+// static) may still return to it, and the sessions it holds then are left to
+// the operating system rather than freed after the runtimes they use.
+static smf::IpmSessionCache& g_cache = make_cache();
+static smf::IpmSessionCache& analysis_cache()
+{
+    return g_cache;
+}
+
+static std::shared_ptr<smf::IpmSession> make_session(std::unique_ptr<smf::IpmSession> s,
+                                                     std::shared_ptr<smf::IpmCacheKey> key)
+{
+    return std::shared_ptr<smf::IpmSession>(s.release(), [key = std::move(key)](smf::IpmSession* p) {
         if (g_stats.enabled)
-            g_stats.add_session(s->stats());
-        delete s;
+            g_stats.add_session(p->stats());
+        g_cache.put(key, std::unique_ptr<smf::IpmSession>(p)); // frees p when not kept
     });
 }
+
+// The analysis call's settings, as the cache compares them: the control
+// block's fields and the array base.
+static std::string analyse_options(const ma97_control_d* ctrl, int base);
 
 // KKT capture for benchmarking (SMF_KKT_DUMP_DIR): the first factorization of
 // each analysis writes <dir>/kkt_s<id>.mtx (cleaned lower triangle, entries in
@@ -449,6 +527,32 @@ static smf::Ma97Options ma97_options(const ma97_control_d& c)
     return o;
 }
 
+static void append_options(std::string& s, const ma97_control_d* ctrl)
+{
+    smf::append_option(s, ctrl != nullptr);
+    if (!ctrl)
+        return;
+    const smf::Ma97Options o = ma97_options(*ctrl);
+    smf::append_option(s, o.action);
+    smf::append_option(s, o.nemin);
+    smf::append_option(s, o.multiplier);
+    smf::append_option(s, o.ordering);
+    smf::append_option(s, o.print_level);
+    smf::append_option(s, o.scaling);
+    smf::append_option(s, o.small);
+    smf::append_option(s, o.u);
+    smf::append_option(s, o.solve_blas3);
+    smf::append_option(s, o.solve_mf);
+}
+
+static std::string analyse_options(const ma97_control_d* ctrl, int base)
+{
+    std::string s;
+    smf::append_option(s, base);
+    append_options(s, ctrl);
+    return s;
+}
+
 // Every MA97 control block maps through smf::apply_ma97_options()
 // (smf/ipopt_plugin_control.hpp), the single source of the plugin's Control
 // that bench_replay's ipopt-plugin track builds from too.
@@ -515,6 +619,16 @@ extern "C"
         if (!info)
             return;
         std::memset(info, 0, sizeof(*info));
+        const auto t_analyse = std::chrono::steady_clock::now();
+        struct AnalyseTimer
+        {
+            std::chrono::steady_clock::time_point t0;
+            ~AnalyseTimer()
+            {
+                if (g_stats.enabled)
+                    g_stats.add_analyse(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+            }
+        } analyse_timer{t_analyse};
         if (!akeep || n <= 0 || !ptr || !row)
         {
             info->flag = -1;
@@ -536,12 +650,52 @@ extern "C"
             return;
         }
 
-        if (!build_csc_pattern(ak, n, ptr, row, base))
+        // The analysis cache: a session analysed for this same call.
+        ak->cacheable = g_cache.enabled() && val == nullptr && ptr[0] == base && ptr[n] - base >= 0;
+        std::string options;
+        smf::IpmSessionCache::Taken hit;
+        if (ak->cacheable)
         {
-            info->flag = -1;
-            delete ak;
-            *akeep = nullptr;
-            return;
+            options = analyse_options(ctrl, base);
+            hit = g_cache.take(n, ptr, row, options);
+        }
+        if (hit.session)
+        {
+            ak->key = std::move(hit.key);
+            ak->mat.n = n;
+            ak->mat.col_ptr = ak->key->pattern.col_ptr;
+            ak->mat.row_idx = ak->key->pattern.row_idx;
+            ak->mat.values.assign(ak->mat.row_idx.size(), 0.0);
+            ak->sort_perm = ak->key->entry_map;
+            ak->n = n;
+            hit.session->restart(ak->ctrl);
+            ak->session = make_session(std::move(hit.session), ak->key);
+            ak->reused = true;
+            if (g_stats.enabled)
+                g_stats.cache_hits.fetch_add(1);
+        }
+        else
+        {
+            if (!build_csc_pattern(ak, n, ptr, row, base))
+            {
+                info->flag = -1;
+                delete ak;
+                *akeep = nullptr;
+                return;
+            }
+            if (ak->cacheable)
+            {
+                smf::IpmCacheKey& key = *ak->key;
+                key.n = n;
+                key.col_ptr.assign(ptr, ptr + n + 1);
+                key.row_idx.assign(row, row + (ptr[n] - base));
+                key.analyse_options = std::move(options);
+                key.pattern.n = n;
+                key.pattern.col_ptr = ak->mat.col_ptr;
+                key.pattern.row_idx = ak->mat.row_idx;
+                key.entry_map = ak->sort_perm;
+            }
+            ak->session = make_session(std::make_unique<smf::IpmSession>(), ak->key);
         }
 
         // smf's analysis needs values to recognise saddle-point matrices
@@ -556,7 +710,7 @@ extern "C"
             values = ak->mat.values;
         }
         const smf::BlasThreadGuard blas(ak->ctrl.num_threads);
-        if (ak->session->analyse(ak->mat, values, ak->ctrl, ak->ipm_ctrl) != smf::ErrorCode::Success)
+        if (!ak->reused && ak->session->analyse(ak->mat, values, ak->ctrl, ak->ipm_ctrl) != smf::ErrorCode::Success)
         {
             info->flag = -3;
             delete ak;
@@ -641,7 +795,12 @@ extern "C"
         // no scaling. The decision is smf::ma97_scaling_call()
         // (smf/ipopt_plugin_control.hpp), shared with bench_replay's
         // ipopt-plugin track; SMF_PLUGIN_MC64 is smf::plugin_mc64_always().
-        const smf::AnalysisKeep* analysed = ak->session->analysis_keep();
+        // A deferred analysis runs inside the first factorization, which
+        // therefore sees none; one from the analysis cache must not change
+        // that factorization's scaling decision.
+        const bool first_factor = !ak->factored_once;
+        ak->factored_once = true;
+        const smf::AnalysisKeep* analysed = (first_factor && ak->reused) ? nullptr : ak->session->analysis_keep();
         // Whether the matching was rejected is the full matrix's own analysis'
         // finding (with a slack plan, made now when a matching is requested).
         const bool rejected = analysed != nullptr &&
@@ -656,6 +815,31 @@ extern "C"
 
         fill_values(ak, val);
         dump_kkt(ak);
+
+        // The analysis cache: the first factorization completes the key (a
+        // deferred analysis runs with its Control, and reads which diagonal
+        // entries are zero). A cached session analysed under another first
+        // factorization is analysed again here.
+        if (first_factor && ak->cacheable)
+        {
+            std::string options;
+            append_options(options, ctrl);
+            smf::append_option(options, matrix_type);
+            smf::append_option(options, computed_scaling);
+            smf::append_option(options, reuse_scaling);
+            smf::append_option(options, unit_scale);
+            options += smf::zero_diagonal_signature(ak->mat);
+            if (!ak->key->first_factorization(std::move(options)) && ak->reused)
+            {
+                if (ak->session->analyse(ak->mat, {}, ak->ctrl, ak->ipm_ctrl) != smf::ErrorCode::Success)
+                {
+                    info->flag = -1;
+                    return;
+                }
+                if (g_stats.enabled)
+                    g_stats.cache_reanalysed.fetch_add(1);
+            }
+        }
         smf::IpmSession& session = *ak->session;
         // A scale computed here goes back to IPOPT for reuse, so it must be
         // the full matrix's: such factorizations do not take the slack plan.
@@ -742,8 +926,13 @@ extern "C"
             state.cascade.after_factor(si.front_work, free_work, scaling_call.cascade_honoured && computed_scaling);
         }
         if (g_stats.enabled)
-            state.last_factor_id = g_stats.add_factor(
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - t_factor).count() - analyse_s);
+        {
+            const double factor_s =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t_factor).count() - analyse_s;
+            state.last_factor_id = g_stats.add_factor(factor_s);
+            if (!analysed_before)
+                g_stats.add_first_factor(analyse_s, factor_s);
+        }
         // A successful SPD factor reports no inertia counts of its own.
         const bool pd = ak->ctrl.matrix_type == smf::MatrixType::RealSymmetricPositiveDefinite &&
                         fs == smf::FactorStatus::Success;
@@ -1034,8 +1223,11 @@ extern "C"
 
     void ma97_finalise_d(void** akeep, void** fkeep)
     {
+        const auto t0 = std::chrono::steady_clock::now();
         ma97_free_fkeep_d(fkeep);
         ma97_free_akeep_d(akeep);
+        if (g_stats.enabled)
+            g_stats.add_free(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     }
 
 } // extern "C"

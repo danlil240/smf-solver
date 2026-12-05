@@ -589,6 +589,7 @@ add_library(smf STATIC
     src/solve_diag.cpp
     src/pivot_order.cpp
     src/ipm_session.cpp
+    src/ipm_session_cache.cpp
     src/solve.cpp
     src/slack_elimination.cpp
     src/scaling.cpp

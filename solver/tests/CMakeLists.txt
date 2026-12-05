@@ -384,6 +384,16 @@ endif()
 add_test(NAME IpmSession COMMAND test_ipm_session)
 set_tests_properties(IpmSession PROPERTIES TIMEOUT 60)
 
+# --- IpmSessionCache: analysed sessions kept between solves of one structure ---
+
+add_executable(test_ipm_session_cache test_ipm_session_cache.cpp)
+target_link_libraries(test_ipm_session_cache PRIVATE smf GTest::gtest_main)
+if(WIN32)
+    target_link_libraries(test_ipm_session_cache PRIVATE psapi)
+endif()
+add_test(NAME IpmSessionCache COMMAND test_ipm_session_cache)
+set_tests_properties(IpmSessionCache PROPERTIES TIMEOUT 60)
+
 # --- IPM mode Feature 3b: IpmSession Regularized (quasidefinite) mode ---
 
 add_executable(test_ipm_regularized
