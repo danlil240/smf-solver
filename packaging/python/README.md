@@ -99,8 +99,8 @@ On x86-64 the library holds the solver for SSE2, AVX2 and AVX-512 and uses the w
 `batch.instruction_set()` and `batch.native_lanes()` say which, and the environment variable `SMF_BATCH_ISA` (`sse2`,
 `avx2` or `avx512`, set before the first use) lowers the choice.
 
-The wheels built from this tree contain `smf_batch`; the ones on PyPI up to 0.2.3 do not. Until a release has it,
-build the package from source:
+The wheels on PyPI contain `smf_batch` since 0.3.0 (`pip install "smf-solver>=0.3"`). To use a build of your own,
+install the package from this tree:
 
 ```bash
 pip install ./packaging/python
