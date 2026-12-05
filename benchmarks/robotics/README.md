@@ -42,6 +42,23 @@ python benchmarks/robotics/diag_suite.py --out diag.jsonl --cells p_truck_traile
 
 The KKT sequences IPOPT requested can be captured with the plugin (`SMF_KKT_DUMP_DIR`) and replayed with `bench_replay`. `benchmarks/manifests/robotics_kkt.json` is the manifest; the fixtures in `benchmarks/fixtures/robotics/` are not committed.
 
+## Batches of one planner
+
+`batch_planners.py` writes four of the problems (car_track, quad_forest, drone_swap, truck_trailer) as sums of blocks, for the batch solver `smf_batch` (`SMF_BUILD_BATCH=ON`). The instances of a batch differ in their seed. `bench_batch_planners` solves them with `smf_batch` or with IPOPT. Both use the same compiled functions, so the comparison leaves out CasADi's interpreter:
+
+```bash
+# -DSMF_BUILD_IPOPT_BENCHMARK=ON adds --solver ipopt when CMake finds IPOPT
+cmake -S solver -B build -DSMF_BUILD_BATCH=ON -DPython3_EXECUTABLE=<a Python 3 with CasADi and NumPy>
+cmake --build build --config Release --target bench_batch_planners
+
+python benchmarks/robotics/batch_planners.py data car_50.bin car 50 64 100    # planner, N, problems, first seed
+bench_batch_planners car_50.bin                                                # one thread, the library chooses its lanes
+bench_batch_planners car_50.bin --threads 8 --lanes 4 --csv results.csv
+bench_batch_planners car_50.bin --solver ipopt --hsllib <smf_ma97 library>
+```
+
+The file name must start with the planner's name (`car`, `quad`, `drone`, `truck`). The results are in `docs/performance/2026-12-04-batch-solver.md`.
+
 ## Results
 
 `results/` holds the measurements made with the suite (2026-11-06, 1 thread, seed 0 unless noted):

@@ -13,6 +13,7 @@
 #include "smf/csc_matrix.hpp"
 #include "smf/info.hpp"
 #include "smf/ipm_session.hpp"
+#include "smf/ipm_session_cache.hpp"
 #include "smf/ipopt_plugin_control.hpp"
 #include "smf/refinement.hpp"
 #include "smf/slack_elimination.hpp"
@@ -28,7 +29,23 @@
 #include <cstring>
 #include <memory>
 #include <span>
+#include <string>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#ifdef small
+#undef small
+#endif
+#else
+#include <dlfcn.h>
+#endif
 
 #ifndef SMF_VERSION_STR
 #  define SMF_VERSION_STR "0.2.3"
@@ -303,17 +320,81 @@ void smf_free_factor(smf_factor_t* handle) {
  * ------------------------------------------------------------------------- */
 
 struct smf_ipm_session_s {
-    smf::IpmSession      session;
+    std::unique_ptr<smf::IpmSession> session = std::make_unique<smf::IpmSession>();
+    std::shared_ptr<smf::IpmCacheKey> key;  ///< set when the analysis may be cached
     smf::Ma97CascadeState cascade;
     smf::CscLower        mat;
     std::vector<int>     sort_perm;     ///< empty when input was already sorted lower-CSC
     std::vector<double>  rhs_pack;      ///< scratch when ldx > n
     smf::Control         last_ctrl;
+    smf::IpmControl      ipm_ctrl;      ///< scalar path settings (smf_ipm_control_t::scalar)
     int                  n = 0;
     std::size_t          input_nnz = 0;
     bool                 analysed = false;
     bool                 factored = false;
+    bool                 reused = false;          ///< the analysis came from the cache
+    bool                 factored_once = false;   ///< a factorization since the analysis
 };
+
+// Analysis cache (smf::IpmSessionCache): a session freed (smf_ipm_free) or
+// analysed again goes to the cache, and a later smf_ipm_analyse of the same
+// pattern with the same control, without values, takes it instead of
+// analysing; its first factorization analyses again when its options or
+// its zero-diagonal set differ from the cached analysis'. The kept analysis
+// was made from an earlier problem's values (its matching and ordering
+// choices are that problem's). SMF_ANALYSIS_CACHE=k keeps at most k sessions
+// (default 4, 0: off), SMF_ANALYSIS_CACHE_MB=m at most m MiB (default 256).
+// Never destroyed (see the MA97 plugin's cache). An application that loads
+// this library per solve (IPOPT's smflib option unloads it after each one)
+// would lose the cache, and the sessions in it, with every unload: when the
+// cache is on, the library pins itself on its first analysis.
+static void pin_this_library() {
+#if defined(_WIN32)
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                       reinterpret_cast<LPCWSTR>(&pin_this_library), &self);
+#else
+    Dl_info di{};
+    if (dladdr(reinterpret_cast<void*>(&pin_this_library), &di) != 0 && di.dli_fname != nullptr)
+        dlopen(di.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
+#endif
+}
+
+static smf::IpmSessionCache& make_ipm_cache() {
+    auto* cache = new smf::IpmSessionCache(smf::IpmSessionCache::sessions_from_environment(smf::kIpmCacheSessions),
+                                           smf::IpmSessionCache::bytes_from_environment(smf::kIpmCacheBytes));
+    if (cache->enabled()) pin_this_library();
+    return *cache;
+}
+
+static smf::IpmSessionCache& ipm_cache() {
+    static smf::IpmSessionCache& cache = make_ipm_cache();
+    return cache;
+}
+
+// The settings of a Control that an analysis depends on, encoded for the
+// cache.
+static void append_control(std::string& o, const smf::Control& c) {
+    smf::append_option(o, c.matrix_type);
+    smf::append_option(o, c.pivot_u);
+    smf::append_option(o, c.small_pivot);
+    smf::append_option(o, c.nemin);
+    smf::append_option(o, c.factor_memory_multiplier);
+    smf::append_option(o, c.continue_on_singular);
+    smf::append_option(o, c.deterministic);
+    smf::append_option(o, c.num_threads);
+    smf::append_option(o, c.ordering);
+    smf::append_option(o, c.scaling);
+    smf::append_option(o, c.pivoting);
+    smf::append_option(o, c.slack_elimination);
+}
+
+// Gives the session's analysis to the cache (when it may be cached).
+static void release_to_cache(smf_ipm_session_s* s) {
+    if (s->key && s->session) ipm_cache().put(std::move(s->key), std::move(s->session));
+    s->key.reset();
+    s->session.reset();
+}
 
 static void reset_ipm_info(smf_ipm_info_t* info, int status) noexcept {
     if (!info) return;
@@ -540,8 +621,52 @@ int smf_ipm_analyse(smf_ipm_session_t        session,
         if (!validate_and_apply_ipm_control(ctrl, SMF_INDEF, smf_ctrl)) {
             return SMF_ERR_INVALID_ARG;
         }
-        if (!build_ipm_csc_pattern(session, n, col_ptr, row_idx)) {
-            return SMF_ERR_INVALID_ARG;
+        const int scalar = ctrl ? ctrl->scalar : SMF_SCALAR_OFF;
+        // The cache: a session analysed for this same call.
+        release_to_cache(session);
+        const bool cacheable = ipm_cache().enabled() && values == nullptr && n > 0 && col_ptr && row_idx &&
+                               col_ptr[0] == 0 && col_ptr[n] >= 0;
+        std::string options;
+        smf::IpmSessionCache::Taken hit;
+        if (cacheable) {
+            append_control(options, smf_ctrl);
+            smf::append_option(options, scalar);  // the session keeps its IpmControl
+            hit = ipm_cache().take(n, col_ptr, row_idx, options);
+        }
+        session->reused = hit.session != nullptr;
+        session->factored_once = false;
+        session->ipm_ctrl = smf::IpmControl{};
+        if (scalar != SMF_SCALAR_OFF) {
+            session->ipm_ctrl.scalar_shift = 1e-8;
+            session->ipm_ctrl.scalar_auto = scalar == SMF_SCALAR_AUTO;
+        }
+        if (session->reused) {
+            session->key = std::move(hit.key);
+            session->session = std::move(hit.session);
+            session->n = n;
+            session->input_nnz = static_cast<std::size_t>(col_ptr[n]);
+            session->mat.n = static_cast<smf::Int>(n);
+            session->mat.col_ptr = session->key->pattern.col_ptr;
+            session->mat.row_idx = session->key->pattern.row_idx;
+            session->mat.values.assign(session->mat.row_idx.size(), 0.0);
+            session->sort_perm = session->key->entry_map;
+        } else {
+            session->session = std::make_unique<smf::IpmSession>();
+            if (!build_ipm_csc_pattern(session, n, col_ptr, row_idx)) {
+                return SMF_ERR_INVALID_ARG;
+            }
+            if (cacheable) {
+                auto key = std::make_shared<smf::IpmCacheKey>();
+                key->n = n;
+                key->col_ptr.assign(col_ptr, col_ptr + n + 1);
+                key->row_idx.assign(row_idx, row_idx + col_ptr[n]);
+                key->analyse_options = std::move(options);
+                key->pattern.n = session->mat.n;
+                key->pattern.col_ptr = session->mat.col_ptr;
+                key->pattern.row_idx = session->mat.row_idx;
+                key->entry_map = session->sort_perm;
+                session->key = std::move(key);
+            }
         }
         session->cascade = smf::Ma97CascadeState{};
         session->last_ctrl = smf_ctrl;
@@ -555,12 +680,10 @@ int smf_ipm_analyse(smf_ipm_session_t        session,
         }
 
         const smf::BlasThreadGuard blas(smf_ctrl.num_threads);
-        smf::IpmControl ipm_ctrl;
-        if (ctrl && ctrl->scalar != SMF_SCALAR_OFF) {
-            ipm_ctrl.scalar_shift = 1e-8;
-            ipm_ctrl.scalar_auto = ctrl->scalar == SMF_SCALAR_AUTO;
-        }
-        const smf::ErrorCode ec = session->session.analyse(session->mat, val_span, smf_ctrl, ipm_ctrl);
+        const smf::ErrorCode ec = session->reused
+                                      ? (session->session->restart(smf_ctrl) ? smf::ErrorCode::Success
+                                                                             : smf::ErrorCode::NotInitialised)
+                                      : session->session->analyse(session->mat, val_span, smf_ctrl, session->ipm_ctrl);
         if (ec != smf::ErrorCode::Success) {
             const int rc = map_error(ec);
             if (info) info->status = rc;
@@ -571,8 +694,8 @@ int smf_ipm_analyse(smf_ipm_session_t        session,
         if (info) {
             info->status = SMF_OK;
             info->matrix_rank = n;
-            if (const smf::AnalysisKeep* ak = session->session.analysis_keep()) {
-                const smf::Info& si = session->session.info();
+            if (const smf::AnalysisKeep* ak = session->session->analysis_keep()) {
+                const smf::Info& si = session->session->info();
                 info->num_sup         = static_cast<int>(ak->supernodes.size());
                 info->maxdepth        = si.max_tree_depth;
                 info->maxfront        = si.max_front_size;
@@ -611,8 +734,14 @@ int smf_ipm_factor(smf_ipm_session_t        session,
         bool reuse_scaling = false;
         bool cascade_honoured = false;
 
+        // A deferred analysis runs inside the first factorization, which
+        // therefore sees none; one from the cache must not change that
+        // factorization's scaling decision.
+        const bool first_factor = !session->factored_once;
+        session->factored_once = true;
         if (scale != nullptr && smf_ctrl.scaling != smf::ScalingMethod::Auto) {
-            const smf::AnalysisKeep* analysed = session->session.analysis_keep();
+            const smf::AnalysisKeep* analysed =
+                (first_factor && session->reused) ? nullptr : session->session->analysis_keep();
             const bool rejected = analysed != nullptr &&
                                   (smf_ctrl.scaling == smf::ScalingMethod::Matching
                                        ? smf::slack_full_analysis(*analysed).matching_rejected
@@ -627,17 +756,37 @@ int smf_ipm_factor(smf_ipm_session_t        session,
         }
 
         fill_ipm_values(session, values);
+        // The cache: the first factorization completes the key (a deferred
+        // analysis runs with its Control and reads which diagonal entries are
+        // zero). A cached session analysed under another one analyses again.
+        if (first_factor && session->key) {
+            std::string options;
+            append_control(options, smf_ctrl);
+            smf::append_option(options, scale != nullptr);
+            smf::append_option(options, computed_scaling);
+            smf::append_option(options, reuse_scaling);
+            smf::append_option(options, unit_scale);
+            options += smf::zero_diagonal_signature(session->mat);
+            if (!session->key->first_factorization(std::move(options)) && session->reused) {
+                const smf::ErrorCode ec =
+                    session->session->analyse(session->mat, {}, session->last_ctrl, session->ipm_ctrl);
+                if (ec != smf::ErrorCode::Success) {
+                    reset_ipm_info(info, map_error(ec));
+                    return map_error(ec);
+                }
+            }
+        }
         smf::Control fc = smf_ctrl;
         if (computed_scaling) fc.slack_elimination = smf::SlackElimination::Off;
-        session->session.set_control(fc);
+        session->session->set_control(fc);
         if (reuse_scaling) {
-            session->session.set_user_scale(scale);
+            session->session->set_user_scale(scale);
         }
 
-        const bool analysed_before = (session->session.analysis_keep() != nullptr);
+        const bool analysed_before = (session->session->analysis_keep() != nullptr);
         const smf::BlasThreadGuard blas(smf_ctrl.num_threads);
         const auto t0 = std::chrono::steady_clock::now();
-        smf::IpmFactorStatus status = session->session.factor(session->mat.values);
+        smf::IpmFactorStatus status = session->session->factor(session->mat.values);
 
         // Stale-scale retry: if a reused caller scale causes singularity,
         // recompute a fresh matching scale once and return it in scale[].
@@ -646,23 +795,23 @@ int smf_ipm_factor(smf_ipm_session_t        session,
             fresh.scaling = smf::ScalingMethod::Matching;
             smf::Control ffc = fresh;
             ffc.slack_elimination = smf::SlackElimination::Off;
-            session->session.set_control(ffc);
-            const smf::IpmFactorStatus retried = session->session.factor(session->mat.values);
+            session->session->set_control(ffc);
+            const smf::IpmFactorStatus retried = session->session->factor(session->mat.values);
             if (retried == smf::IpmFactorStatus::Ok || retried == smf::IpmFactorStatus::Singular) {
                 status = retried;
                 smf_ctrl = fresh;
                 computed_scaling = true;
             } else {
-                session->session.set_control(smf_ctrl);
-                session->session.set_user_scale(scale);
-                status = session->session.factor(session->mat.values);
+                session->session->set_control(smf_ctrl);
+                session->session->set_user_scale(scale);
+                status = session->session->factor(session->mat.values);
             }
         }
         const double elapsed_s =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
-        const smf::Info& si = session->session.info();
-        if (session->session.analysis_keep() == nullptr) {
+        const smf::Info& si = session->session->info();
+        if (session->session->analysis_keep() == nullptr) {
             reset_ipm_info(info, SMF_ERR_INTERNAL);
             return SMF_ERR_INTERNAL;
         }
@@ -671,7 +820,7 @@ int smf_ipm_factor(smf_ipm_session_t        session,
         const double factor_s  = std::max(0.0, elapsed_s - analyse_s);
 
         if (status == smf::IpmFactorStatus::Ok || status == smf::IpmFactorStatus::Singular) {
-            const smf::AnalysisKeep& fak = *session->session.analysis_keep();
+            const smf::AnalysisKeep& fak = *session->session->analysis_keep();
             const double free_work = session->cascade.free_work_of(
                 fak.serial, [&fak] { return smf::delay_free_front_work(fak); });
             session->cascade.after_factor(si.front_work, free_work,
@@ -679,7 +828,7 @@ int smf_ipm_factor(smf_ipm_session_t        session,
         }
 
         session->last_ctrl = smf_ctrl;
-        const smf::FactorKeep& fk = session->session.factor_keep();
+        const smf::FactorKeep& fk = session->session->factor_keep();
         if (computed_scaling && scale && !fk.scale.empty()) {
             std::copy(fk.scale.begin(), fk.scale.end(), scale);
         } else if (unit_scale && scale) {
@@ -716,7 +865,7 @@ int smf_ipm_factor(smf_ipm_session_t        session,
             info->maxfront        = si.max_front_size;
             info->maxsupernode    = si.max_supernode_size;
             info->maxdepth        = si.max_tree_depth;
-            info->num_sup         = static_cast<int>(session->session.analysis_keep()->supernodes.size());
+            info->num_sup         = static_cast<int>(session->session->analysis_keep()->supernodes.size());
             info->ordering_used   = si.ordering_used;
             info->inertia_exact   = si.inertia_exact ? 1 : 0;
             info->threads_used    = si.threads_used;
@@ -765,7 +914,7 @@ int smf_ipm_solve(smf_ipm_session_t        session,
             if (!validate_and_apply_ipm_control(ctrl, mtype, solve_ctrl)) {
                 return SMF_ERR_INVALID_ARG;
             }
-            session->session.set_control(solve_ctrl);
+            session->session->set_control(solve_ctrl);
             restore_ctrl = true;
         }
         struct ControlRestore {
@@ -775,14 +924,14 @@ int smf_ipm_solve(smf_ipm_session_t        session,
             ~ControlRestore() {
                 if (active) sess.set_control(saved);
             }
-        } ctrl_restore{session->session, session->last_ctrl, restore_ctrl};
+        } ctrl_restore{*session->session, session->last_ctrl, restore_ctrl};
 
         const smf::BlasThreadGuard blas(solve_ctrl.num_threads);
         const auto t0 = std::chrono::steady_clock::now();
         int rc = 0;
         const int n = session->n;
         if (ldx == n || nrhs == 1) {
-            rc = session->session.solve(rhs, n, nrhs, sjob);
+            rc = session->session->solve(rhs, n, nrhs, sjob);
         } else {
             session->rhs_pack.resize(static_cast<std::size_t>(n) * static_cast<std::size_t>(nrhs));
             for (int r = 0; r < nrhs; ++r) {
@@ -790,7 +939,7 @@ int smf_ipm_solve(smf_ipm_session_t        session,
                           rhs + static_cast<std::size_t>(r) * static_cast<std::size_t>(ldx) + n,
                           session->rhs_pack.data() + static_cast<std::size_t>(r) * static_cast<std::size_t>(n));
             }
-            rc = session->session.solve(session->rhs_pack.data(), n, nrhs, sjob);
+            rc = session->session->solve(session->rhs_pack.data(), n, nrhs, sjob);
             if (rc == 0) {
                 for (int r = 0; r < nrhs; ++r) {
                     std::copy(session->rhs_pack.data() + static_cast<std::size_t>(r) * static_cast<std::size_t>(n),
@@ -809,12 +958,12 @@ int smf_ipm_solve(smf_ipm_session_t        session,
         if (info) {
             info->status        = SMF_OK;
             info->solve_seconds = solve_s;
-            const smf::InertiaCounts in = session->session.inertia();
+            const smf::InertiaCounts in = session->session->inertia();
             info->num_pos       = in.positive;
             info->num_neg       = in.negative;
             info->num_zero      = in.zero;
             info->matrix_rank   = n - in.zero;
-            info->scalar_path   = session->session.info().scalar_path;
+            info->scalar_path   = session->session->info().scalar_path;
         }
         return SMF_OK;
     } catch (...) {
@@ -825,6 +974,10 @@ int smf_ipm_solve(smf_ipm_session_t        session,
 
 void smf_ipm_free(smf_ipm_session_t* session) {
     if (!session || !*session) return;
+    try {
+        release_to_cache(*session);
+    } catch (...) {
+    }
     delete *session;
     *session = nullptr;
 }

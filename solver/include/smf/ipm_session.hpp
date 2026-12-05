@@ -186,6 +186,24 @@ class IpmSession {
   ErrorCode analyse(const CscLower& pattern, std::span<const double> values,
                     const Control& ctrl, const IpmControl& ipm);
 
+  /// Start a new history on the analysed pattern, as analyse() would for the
+  /// same pattern and IpmControl, but keep the analysis, the scalar path's
+  /// analysis and the workspaces. For a caller that solves one problem of
+  /// this structure after another (replanning): the analysis was made from
+  /// an earlier problem's values, so its value-dependent choices (ordering,
+  /// matching) are that problem's. Everything learned from values (stats(),
+  /// the expected inertia, the scalar path's row classes and failures, a
+  /// re-analysis history) starts again; the factor is gone. Returns false,
+  /// changing nothing, when there is no analysis to keep.
+  bool restart(const Control& ctrl);
+
+  /// Free the factor and the workspaces (they grow again at the next
+  /// factor() and solve()); the analysis stays.
+  void release_workspaces();
+  /// An estimate of the memory the session holds: its analyses (the slack
+  /// plan's and the scalar path's included), the factor and the workspaces.
+  std::size_t memory_bytes() const;
+
   /// Factor new values in the pattern's entry order with the current
   /// Control (set_control / set_user_scale). Ok also covers
   /// FactorStatus::MaxPivotDelays; Singular is a factor with zero pivots
@@ -281,6 +299,8 @@ class IpmSession {
   bool scalar_solve(double* b, int nrhs);
   void scalar_failure();
   ScalarLdlt scalar_;                  // analysed on ak_->cleaned's pattern
+  bool scalar_analysed_ = false;       // scalar_ holds this pattern's analysis
+  bool scalar_unusable_ = false;       // its analysis failed or is too large: off for every history
   bool scalar_off_ = false;            // given up for this pattern
   bool scalar_active_ = false;         // the last factor() kept a scalar factor
   bool scalar_unconfirmed_ = false;    // wrong count: judge by the multifrontal inertia

@@ -220,6 +220,52 @@ TEST(Ma97PluginRuntime, ChangedValuesAndInertia) {
     EXPECT_EQ(fkeep, nullptr);
 }
 
+// IPOPT replanning: one analyse / factor / solve / finalise cycle after another
+// on one pattern (with a duplicate entry) takes the analysis the previous cycle
+// left in the cache; a pattern with the same counts and other rows never does.
+// Every cycle must give the right inertia and solution either way.
+TEST(Ma97PluginRuntime, RepeatedSolvesOfOnePatternAndAnother) {
+    PluginSymbols sym;
+    ASSERT_TRUE(sym.load());
+    ma97_control_d ctrl{};
+    sym.default_control(&ctrl);
+    ctrl.f_arrays = 1;
+
+    const int n = 3;
+    const int ptr[4] = {1, 5, 7, 8};
+    const int row_a[7] = {1, 1, 2, 3, 2, 3, 3};  // (1,1) twice
+    const int row_b[7] = {1, 1, 3, 2, 2, 3, 3};  // the same counts, (3,1) before (2,1)
+    // Diagonal 4, -3, s; couplings 1 and 0.5 (row_a) or 0.5 and 1 (row_b), and 1.
+    auto cycle = [&](const int *row, double s, int expect_neg) {
+        void *akeep = nullptr, *fkeep = nullptr;
+        ma97_info_d info{};
+        sym.analyse(1, n, ptr, row, nullptr, &akeep, &ctrl, &info, nullptr);
+        ASSERT_EQ(info.flag, 0);
+        const double val[7] = {2.0, 2.0, 1.0, 0.5, -3.0, 1.0, s};
+        for (int k = 0; k < 2; ++k) {
+            sym.factor(4, ptr, row, val, &akeep, &fkeep, &ctrl, &info, nullptr);
+            ASSERT_EQ(info.flag, 0);
+            EXPECT_EQ(info.num_neg, expect_neg);
+            // A x for x = [1, 1, 1]: build it from the entries.
+            double rhs[3] = {0.0, 0.0, 0.0};
+            for (int j = 0; j < n; ++j)
+                for (int p = ptr[j] - 1; p < ptr[j + 1] - 1; ++p) {
+                    const int i = row[p] - 1;
+                    rhs[i] += val[p];
+                    if (i != j) rhs[j] += val[p];
+                }
+            sym.solve(0, 1, rhs, 3, &akeep, &fkeep, &ctrl, &info);
+            ASSERT_EQ(info.flag, 0);
+            for (double x : rhs) EXPECT_NEAR(x, 1.0, 1e-11);
+        }
+        sym.finalise(&akeep, &fkeep);
+    };
+    for (int k = 0; k < 3; ++k) cycle(row_a, 5.0, 1);
+    cycle(row_b, 5.0, 1);
+    cycle(row_a, -5.0, 2);
+    cycle(row_b, -5.0, 2);
+}
+
 TEST(Ma97PluginRuntime, ScalingComputedThenReused) {
     // IPOPT's "reuse" scaling: factor once with scaling = 1 (MC64), which
     // returns the scale vector, then refactor with scaling = 0 passing that

@@ -101,3 +101,30 @@ if(SMF_BUILD_IPOPT_BENCHMARK)
         message(STATUS "bench_ipopt_compare: disabled (IPOPT not found; set SMF_BUILD_IPOPT_BENCHMARK=OFF to suppress)")
     endif()
 endif()
+
+# -------------------------------------------------------------------------
+# bench_batch_planners: smf_batch on batches of robot planning problems, and
+# IPOPT on the same ones when it was found above. The planners' functions are
+# generated at build time, which needs Python with CasADi.
+# -------------------------------------------------------------------------
+set(_planners ${PROJECT_SOURCE_DIR}/../benchmarks/robotics)
+if(SMF_BUILD_BATCH AND SMF_PYTHON_HAS_CASADI AND EXISTS ${_planners}/batch_planners.py)
+    set(_planner_blocks ${CMAKE_CURRENT_BINARY_DIR}/generated/planner_blocks.hpp)
+    add_custom_command(OUTPUT ${_planner_blocks}
+        COMMAND ${Python3_EXECUTABLE} ${_planners}/batch_planners.py code ${_planner_blocks}
+        DEPENDS ${_planners}/batch_planners.py ${PROJECT_SOURCE_DIR}/../tools/batch/casadi_blocks.py
+        VERBATIM)
+    add_executable(bench_batch_planners bench_batch_planners.cpp ${_planner_blocks})
+    target_include_directories(bench_batch_planners PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}/generated ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(bench_batch_planners PRIVATE smf_batch)
+    if(IPOPT_FOUND)
+        target_link_libraries(bench_batch_planners PRIVATE ${IPOPT_LIBRARIES})
+        target_include_directories(bench_batch_planners PRIVATE ${IPOPT_INCLUDE_DIRS})
+        target_compile_definitions(bench_batch_planners PRIVATE SMF_HAS_IPOPT=1)
+        if(IPOPT_LIBRARY_DIRS)
+            target_link_directories(bench_batch_planners PRIVATE ${IPOPT_LIBRARY_DIRS})
+        endif()
+    endif()
+    smf_stage_runtime_dlls(bench_batch_planners)
+endif()
