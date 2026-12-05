@@ -40,9 +40,12 @@ Available CMake options (all `ON` unless noted):
 | `SMF_BUILD_TESTS`       | ON      | Build unit tests                         |
 | `SMF_BUILD_BENCHMARKS`  | ON      | Build benchmarks                         |
 | `SMF_SANITIZE`          | OFF     | Enable `-fsanitize=address,undefined`    |
+| `SMF_BUILD_BATCH`       | OFF     | Build `smf_batch`, the interior-point solver for batches of similar problems (`include/smf/batch/`) |
 
 ## How to run tests
 
 ```bash
 ctest --test-dir build --output-on-failure
 ```
+
+With `SMF_BUILD_BATCH=ON` these include `BatchMath`, `BatchLdlt` and `BatchSolver`. `BatchCasadi` is added when CMake finds a Python 3 with CasADi and NumPy (`-DPython3_EXECUTABLE=...` selects one).

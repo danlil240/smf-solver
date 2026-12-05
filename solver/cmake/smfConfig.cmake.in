@@ -1,3 +1,22 @@
 @PACKAGE_INIT@
+
+# The static libraries (smf::smf, smf::smf_batch) link to these. smf::smf_c
+# needs none of them, so a missing one only shows when smf::smf is linked.
+if(@SMF_INSTALL_STATIC_LIBS@)
+    set(_smf_module_path "${CMAKE_MODULE_PATH}")
+    list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
+    if("@SMF_LINKS_OPENMP@")
+        find_package(OpenMP QUIET COMPONENTS CXX)
+    endif()
+    if("@SMF_HAS_AMD@")
+        find_package(SuiteSparseAMD QUIET)
+    endif()
+    if("@SMF_LINKS_SYSTEM_METIS@")
+        find_package(METIS QUIET)
+    endif()
+    set(CMAKE_MODULE_PATH "${_smf_module_path}")
+    unset(_smf_module_path)
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/smfTargets.cmake")
 check_required_components(smf)

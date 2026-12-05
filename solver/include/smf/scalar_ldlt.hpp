@@ -26,6 +26,22 @@ namespace smf {
 /// arithmetic.
 class ScalarLdlt {
 public:
+  /// What analyse() fixes. Copies of a ScalarLdlt share it.
+  struct Symbolic {
+    Int n = 0;
+    std::size_t nz = 0; ///< entries of the analysed matrix
+    std::vector<Int> perm;
+    // Row k of the permuted lower triangle of A, off-diagonal part: columns
+    // ac[ap[k] .. ap[k+1]) and where each value sits in the caller's array;
+    // adiag[k] is the diagonal's place, -1 when A has none.
+    std::vector<Int> ap, ac, asrc, adiag;
+    // Row k of L: columns rj[rp[k] .. rp[k+1]) ascending, and rpos[q] the
+    // entry's place in the column storage below.
+    std::vector<Int> rp, rj, rpos;
+    // L by columns: rows li[lp[j] .. lp[j+1]) ascending.
+    std::vector<Int> lp, li;
+  };
+
   /// Order and analyse the pattern of A (lower triangle, rows sorted and
   /// unique in every column). Success, IllegalValue for a malformed
   /// matrix, OrderingFailed without AMD.
@@ -63,27 +79,14 @@ public:
   Int zero_pivot() const noexcept { return zero_pivot_; }
   /// perm[new] = old.
   const std::vector<Int> &perm() const noexcept { return sym_->perm; }
+  /// The analysis; only after a successful analyse().
+  const Symbolic &symbolic() const noexcept { return *sym_; }
   bool analysed() const noexcept { return sym_ != nullptr; }
   bool factored() const noexcept { return factored_; }
   /// D, in the permuted order.
   const std::vector<double> &diagonal() const noexcept { return d_; }
 
 private:
-  // What analyse() fixes. Copies of a ScalarLdlt share it.
-  struct Symbolic {
-    Int n = 0;
-    std::size_t nz = 0; ///< entries of the analysed matrix
-    std::vector<Int> perm;
-    // Row k of the permuted lower triangle of A, off-diagonal part: columns
-    // ac[ap[k] .. ap[k+1]) and where each value sits in the caller's array;
-    // adiag[k] is the diagonal's place, -1 when A has none.
-    std::vector<Int> ap, ac, asrc, adiag;
-    // Row k of L: columns rj[rp[k] .. rp[k+1]) ascending, and rpos[q] the
-    // entry's place in the column storage below.
-    std::vector<Int> rp, rj, rpos;
-    // L by columns: rows li[lp[j] .. lp[j+1]) ascending.
-    std::vector<Int> lp, li;
-  };
   ErrorCode build(const CscLower &A, std::vector<Int> perm);
 
   std::shared_ptr<const Symbolic> sym_;
