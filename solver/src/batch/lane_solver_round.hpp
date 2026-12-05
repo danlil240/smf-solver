@@ -38,12 +38,16 @@ template <int W> void LaneSolver<W>::round() {
     check(e);
     for (const Lane &l : lanes_) any_elastic_ |= l.restoration || l.relaxed;
     any_elastic_ |= any_restoration_;
-    build_system();
-    lap(stats.other);
-    if (any_elastic_)
-        factorize<true>(lap);
-    else
-        factorize<false>(lap);
+    // When every lane has just been given its problem, or none, no lane needs a linear system.
+    if (std::any_of(lanes_, lanes_ + W,
+                    [](const Lane &l) { return l.phase != Phase::Empty && l.phase != Phase::Scale; })) {
+        build_system();
+        lap(stats.other);
+        if (any_elastic_)
+            factorize<true>(lap);
+        else
+            factorize<false>(lap);
+    }
 
     bool on[W], any = false;
     for (int w = 0; w < W; ++w) {
