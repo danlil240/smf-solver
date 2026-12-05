@@ -391,13 +391,15 @@ def _msvc_environment(studio: pathlib.Path) -> tuple[str, dict]:
             str(installer / "Installer")]
     base = {k: v for k, v in os.environ.items() if k.upper() != "PATH"}
     marker = "==smf environment=="
-    out = subprocess.run(f'cmd /d /s /c ""{studio / _VCVARS}" && echo {marker}&& set"', capture_output=True, text=True,
+    # "&", not "&&": VsDevCmd.bat fails as a whole when one of its optional extensions does (as on some CI images),
+    # while the compiler's environment is complete; that is checked below.
+    out = subprocess.run(f'cmd /d /s /c ""{studio / _VCVARS}" & echo {marker}& set"', capture_output=True, text=True,
                          env=dict(base, PATH=";".join(path)), creationflags=_NO_WINDOW)
     before, found, after = out.stdout.partition(marker)
     env = dict(line.split("=", 1) for line in after.splitlines() if "=" in line)
     # A full path: Windows looks for programs in the PATH of this process, not in that of the child.
     cl = shutil.which("cl", path=env.get("PATH") or env.get("Path") or "")
-    if out.returncode != 0 or not found or not cl:
+    if not found or not cl or not env.get("INCLUDE") or not env.get("LIB"):
         raise RuntimeError(f"cannot set up the compiler of {studio}:\n{(before + out.stderr)[-2000:]}")
     return cl, env
 
