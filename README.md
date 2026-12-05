@@ -256,7 +256,7 @@ for (const Result &r : solver.solve(problems))
     if (r.ok()) std::printf("%g %g\n", r.x[0], r.x[1]);
 ```
 
-For larger blocks, such as the dynamics of a vehicle over one time step, `tools/batch/casadi_blocks.py` writes the functions and their derivatives from CasADi expressions. The interface is in `include/smf/batch/batch_solver.hpp`; link to `smf::smf_batch`.
+For larger blocks, such as the dynamics of a vehicle over one time step, `packaging/python/smf_solver/casadi_blocks.py` writes the functions and their derivatives from CasADi expressions. The interface is in `include/smf/batch/batch_solver.hpp`; link to `smf::smf_batch`. A C interface, `include/smf/smf_batch_c.h` in `libsmf_batch_c`, is built with it.
 
 On 512 instances each of four robot planners (N = 50 and 100), `smf_batch` solved this many times the problems per second of IPOPT with smf, as a geometric mean over the eight sets. Both used the same compiled functions, and IPOPT ran one process per core:
 
@@ -288,8 +288,32 @@ What to know before using it:
 - The problems need the same functions, the same sparsity and the same kinds of bounds. Parameters, bound values and starting points can differ.
 - It factors without pivoting and keeps every number once per lane. That suits sparse problems with up to some thousands of unknowns, not large ones with big dense fronts.
 - The cache limits how far it scales with the number of threads. The library therefore chooses the lanes per thread from the thread's share of the last-level cache (`Options::lanes` sets them).
-- It has no C or Python interface, and it is compiled for one instruction set (`SMF_MARCH`, or `SMF_MSVC_ARCH` with MSVC).
+- It is compiled for one instruction set (`SMF_MARCH`, or `SMF_MSVC_ARCH` with MSVC), so the Python wheels on PyPI do not contain it yet.
 - `Options::race` (on by default) lets lanes that run out of work restart slow problems from a slightly shifted point. With `race = false` and a fixed number of `lanes`, every result is the same bit for bit, whatever the batch and the number of threads.
+
+#### From Python
+
+`smf_solver.batch` (in `packaging/python`) takes the blocks as CasADi expressions, compiles them with the system's C++ compiler (cached, so the next run only loads them) and solves batches given as NumPy arrays, with one row per problem:
+
+```python
+import casadi as ca
+import numpy as np
+from smf_solver import batch
+
+z, p = ca.SX.sym("z", 3), ca.SX.sym("p", 1)       # [angle, rate, next angle], [time step]
+step = batch.Block("step", z, p, objective=p[0] * z[1] ** 2, rows=z[0] + p[0] * z[1] - z[2])
+blocks = batch.compile([step])
+
+s = batch.Structure(num_vars=2 * N + 1, num_rows=N, num_params=1)
+s.add(blocks.step, vars=V, rows=R, params=P)      # one row of indices per use of the block
+solver = batch.Solver(s, x_lower, x_upper, row_lower, row_upper, threads=8)
+r = solver.solve(start=X0, params=params)         # r.x, r.status, r.objective, ... one row or entry per problem
+r2 = solver.solve(params=new_params, warm=r)      # replans from r's solutions and multipliers
+```
+
+On the planner batches above it is as fast as the C++ program: Python's own time is 3-26 ms per batch of 512 problems (at most 0.6%), and with the same compiler flags the results are the same. Compiling a planner's blocks takes 1.5-3.3 s the first time. Details: `docs/performance/2026-12-05-batch-python.md`.
+
+Install it with `CMAKE_ARGS="-DSMF_BUILD_BATCH=ON" pip install ./packaging/python`, or set `SMF_LIB_DIR` to a build of smf with `-DSMF_BUILD_BATCH=ON`. `packaging/python/README.md` has a complete example.
 
 ## Where it stands
 

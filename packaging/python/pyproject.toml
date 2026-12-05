@@ -52,4 +52,5 @@ cmake.args = [
     "-DCMAKE_INSTALL_LIBDIR=smf_solver/_libs",
     "-DCMAKE_INSTALL_BINDIR=smf_solver/_libs",
     "-DCMAKE_INSTALL_DATADIR=smf_solver/_licenses",
+    "-DSMF_PYTHON_INCLUDE_DIR=smf_solver/include",
 ]

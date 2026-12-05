@@ -148,6 +148,10 @@ jobs:
       - name: Run Python packaging unit tests
         run: pytest -q packaging/python/tests
 
+      # smf_solver.batch compiles CasADi blocks with the system compiler and solves with libsmf_batch_c.
+      - name: Run the Python interface of smf_batch
+        run: SMF_LIB_DIR="$PWD/build" "$RUNNER_TEMP/casadi/bin/python" -m unittest -v packaging/python/tests/test_batch.py
+
   macos-arm64:
     name: macOS (Apple Silicon arm64, conda-forge OpenBLAS)
     runs-on: macos-latest
@@ -272,7 +276,9 @@ jobs:
           test -f install/bin/smf_c.dll
           test -f install/bin/smf_ma97.dll
           test -f install/include/smf/smf_c.h
-          python -m unittest discover -s packaging/python/tests -v
+          test -f install/bin/smf_batch_c.dll
+          python -m pip install numpy casadi
+          SMF_LIB_DIR="$(cygpath -w "$PWD/install/bin")" python -m unittest discover -s packaging/python/tests -v
 
   # The conda-forge package layout on Windows: clang-cl, so that OpenMP comes
   # from llvm-openmp (cl's /openmp:llvm runtime, libomp140.x86_64.dll, ships
