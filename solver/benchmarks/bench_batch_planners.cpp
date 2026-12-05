@@ -2,15 +2,23 @@
 //
 //   python benchmarks/robotics/batch_planners.py data car_50.bin car 50 64 100
 //   bench_batch_planners car_50.bin [options]
+//   bench_batch_planners quad_50.bin --change state --size 0.015 --out quad_50_state.bin    (replans, see change())
+//   bench_batch_planners quad_50_state.bin --warm [options]
 //
 //   --solver batch|ipopt          smf_batch (default) or IPOPT
 //   --threads n                   worker threads of smf_batch (1)
 //   --lanes n                     problems each of them solves at once: 1, 2, 4 or 8 (0: as many as suit the cache)
+//   --single                      smf_batch solves one problem after the other, each timed without the analysis
 //   --reps n                      how often to solve everything (1)
 //   --count n, --skip n           n problems of the file, without the first n
 //   --no-race                     Options::race = false
+//   --max-iterations n, --attempts n   Options::max_iterations and attempts
+//   --warm                        start from the solutions in a file of replans
+//   --ipopt-mu value              IPOPT's mu_init for warm starts (1e-4); its warm_start_*_push and _frac are 1e-6
 //   --csv file                    append one line per problem
 //   --linear-solver name          IPOPT's (ma97); --hsllib file: the library it is loaded from
+//   --change kind --size s --out file   solve the problems, change them for a replan and write them with their
+//   solutions
 //
 // The time of smf_batch includes the analysis, which IPOPT repeats for every problem.
 #include "planner_blocks.hpp"
@@ -32,6 +40,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <span>
 #include <stdexcept>
@@ -93,9 +102,29 @@ struct DataFile {
         return std::span(doubles.at(key))
             .subspan(static_cast<std::size_t>(problem) * static_cast<std::size_t>(n), static_cast<std::size_t>(n));
     }
-    Problem problem(int i) const {
-        return {row("x0", i, num_vars),  row("lbx", i, num_vars), row("ubx", i, num_vars),
-                row("lbg", i, num_rows), row("ubg", i, num_rows), row("p", i, num_params)};
+    /// Problem i; warm: with the solution of the problem before the change (written by change()) as its start.
+    Problem problem(int i, bool warm = false) const {
+        if (!warm)
+            return {row("x0", i, num_vars),  row("lbx", i, num_vars), row("ubx", i, num_vars),
+                    row("lbg", i, num_rows), row("ubg", i, num_rows), row("p", i, num_params)};
+        return {row("old_x", i, num_vars),    row("lbx", i, num_vars),    row("ubx", i, num_vars),
+                row("lbg", i, num_rows),      row("ubg", i, num_rows),    row("p", i, num_params),
+                row("old_mult", i, num_rows), row("old_zl", i, num_vars), row("old_zu", i, num_vars)};
+    }
+
+    void write(const std::string &file) const {
+        std::ofstream out(file, std::ios::binary);
+        const auto put = [&](auto v) { out.write(reinterpret_cast<const char *>(&v), sizeof v); };
+        const auto put_all = [&](const std::string &key, char type, const auto &v) {
+            put(static_cast<std::int32_t>(key.size()));
+            out << key << type;
+            put(static_cast<std::int64_t>(v.size()));
+            out.write(reinterpret_cast<const char *>(v.data()), static_cast<std::streamsize>(v.size() * sizeof v[0]));
+        };
+        put(static_cast<std::int32_t>(ints.size() + doubles.size()));
+        for (const auto &[key, v] : ints) put_all(key, 'i', v);
+        for (const auto &[key, v] : doubles) put_all(key, 'd', v);
+        if (!out) throw std::runtime_error("cannot write " + file);
     }
 };
 
@@ -122,6 +151,138 @@ Structure structure(const DataFile &d) {
         s.blocks.push_back({t, take(var, b.num_vars), take(row, b.num_rows), take(par, b.num_params)});
     }
     return s;
+}
+
+// ---- Replans ----
+//
+// A robot that has moved plans again, from the plan it has. change() makes such problems from the problems of a file
+// and their solutions, which it keeps for warm starts:
+//   state      every component of the initial state moves by up to `size` times its range over the old plan;
+//   obstacles  every obstacle coordinate moves by up to `size` metres (car: the side offset of its four
+//              obstacles, by up to `size` times the half width of the track, 0.18 m);
+//   advance    the robot has followed the old plan for one interval, which is resampled on the time that is left, and
+//              then both of the above.
+// The car has no initial state (a periodic lap), so it has only `obstacles`.
+
+/// Where the stages of a planner are, in the numbering of batch_planners.py.
+struct Layout {
+    int N = 0, width = 0;             ///< intervals; entries of a stage
+    std::function<int(int, int)> var; ///< variable of entry j of stage k, or -1 (the last stage has only the states)
+    std::vector<int> states;          ///< the entries of a stage that are states
+    bool free_time = false;           ///< variable 0 is the final time; otherwise parameter 0 is the time step
+    struct Rows {
+        int begin, width, stages, first; ///< rows of `stages` stages, from stage `first` on
+    };
+    std::vector<Rows> rows;
+    int first_obstacle = 1, obstacles = 0; ///< parameters
+    double unit = 1.0;                     ///< of an obstacle's move
+};
+
+Layout layout(const DataFile &d) {
+    Layout q;
+    const int N = q.N = d.intervals;
+    if (d.planner == "quad" || d.planner == "truck") {
+        const bool quad = d.planner == "quad";
+        const int width = q.width = quad ? 16 : 8, states = quad ? 12 : 6;
+        q.var = [=](int k, int j) { return k < N || j < states ? 1 + width * k + j : -1; };
+        for (int j = 0; j < states; ++j) q.states.push_back(j);
+        q.free_time = true;
+        if (quad) {
+            q.rows = {{0, 12, N, 0}, {12 * N, 24, N - 1, 1}}; // dynamics, trees
+        } else {
+            const int clear = (d.num_rows - 6 - 6 * N) / N;
+            q.rows = {{0, 6, N, 0}, {6 * N, clear, N, 1}}; // dynamics, clearance (the last rows: the end, as they are)
+        }
+        q.obstacles = d.num_params - 1;
+    } else if (d.planner == "drone") { // three drones; a stage has their states and inputs, the last one only states
+        q.width = 48;
+        q.var = [=](int k, int j) { return k < N ? 48 * k + j : j % 16 < 12 ? 48 * N + j / 16 * 12 + j % 16 : -1; };
+        for (int j = 0; j < 48; ++j)
+            if (j % 16 < 12) q.states.push_back(j);
+        q.rows = {{0, 12, N, 0}, {12 * N, 12, N, 0}, {24 * N, 12, N, 0}, {36 * N, 6, N - 1, 1}}; // dynamics, distances
+    } else {
+        q.obstacles = 4;
+        q.unit = 0.18;
+    }
+    return q;
+}
+
+/// The variables v of a plan after the first interval: stage k gets what the old plan had at stage 1 + k (N - 1) / N.
+void resample(const Layout &q, double *v, int size) {
+    const std::vector<double> old(v, v + size);
+    const double keep = 1.0 - 1.0 / q.N;
+    for (int k = 0; k <= q.N; ++k) {
+        const double at = k == q.N ? q.N : 1.0 + k * keep;
+        const int a = std::min(static_cast<int>(at), q.N - 1);
+        const double b = at - a;
+        for (int j = 0; j < q.width; ++j) {
+            const int to = q.var(k, j), from = q.var(a, j), next = q.var(a + 1, j);
+            if (to >= 0)
+                v[to] = (1.0 - b) * old[static_cast<std::size_t>(from)] +
+                        b * old[static_cast<std::size_t>(next >= 0 ? next : from)];
+        }
+    }
+}
+
+/// The same for the multipliers of rows that belong to stages.
+void resample(const Layout &q, const Layout::Rows &r, double *y) {
+    const std::vector<double> old(y + r.begin, y + r.begin + r.width * r.stages);
+    const double keep = 1.0 - 1.0 / q.N;
+    const int last = r.stages - 1;
+    for (int k = 0; k <= last; ++k) {
+        const double at = std::min(1.0 + (k + r.first) * keep - r.first, static_cast<double>(last));
+        const int a = std::min(static_cast<int>(at), last - 1);
+        const double b = at - a;
+        for (int j = 0; j < r.width; ++j)
+            y[r.begin + r.width * k + j] = (1.0 - b) * old[static_cast<std::size_t>(r.width * a + j)] +
+                                           b * old[static_cast<std::size_t>(r.width * (a + 1) + j)];
+    }
+}
+
+/// Changes the problems of d (see above) and adds the old solutions, as old_x, old_mult, old_zl and old_zu.
+void change(DataFile &d, const std::vector<Result> &old, const std::string &kind, double size) {
+    const Layout q = layout(d);
+    if (kind != "obstacles" && (q.states.empty() || (kind != "state" && kind != "advance")))
+        throw std::runtime_error("no change " + kind + " for " + d.planner);
+    const auto at = [](int problem, int n) { return static_cast<std::size_t>(problem) * static_cast<std::size_t>(n); };
+    std::vector<double> &xs = d.doubles["old_x"], &ys = d.doubles["old_mult"], &zl = d.doubles["old_zl"],
+                        &zu = d.doubles["old_zu"], &lbx = d.doubles.at("lbx"), &ubx = d.doubles.at("ubx"),
+                        &par = d.doubles.at("p");
+    for (const Result &r : old) {
+        xs.insert(xs.end(), r.x.begin(), r.x.end());
+        ys.insert(ys.end(), r.row_mult.begin(), r.row_mult.end());
+        zl.insert(zl.end(), r.x_lower_mult.begin(), r.x_lower_mult.end());
+        zu.insert(zu.end(), r.x_upper_mult.begin(), r.x_upper_mult.end());
+    }
+    for (int i = 0; i < d.count; ++i) {
+        std::uint64_t seed = 77777 + static_cast<std::uint64_t>(i);
+        const auto uniform = [&]() { // splitmix64, from -1 to 1
+            std::uint64_t z = seed += 0x9E3779B97F4A7C15ull;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+            return static_cast<double>((z ^ (z >> 31)) >> 11) * 0x1.0p-52 - 1.0;
+        };
+        double *x = &xs[at(i, d.num_vars)];
+        if (kind == "advance") {
+            for (double *v : {x, &zl[at(i, d.num_vars)], &zu[at(i, d.num_vars)]}) resample(q, v, d.num_vars);
+            for (const Layout::Rows &r : q.rows) resample(q, r, &ys[at(i, d.num_rows)]);
+            (q.free_time ? x[0] : par[at(i, d.num_params)]) *= 1.0 - 1.0 / q.N;
+        }
+        if (kind != "obstacles")
+            for (const int j : q.states) {
+                double low = HUGE_VAL, high = -HUGE_VAL;
+                for (int k = 0; k < q.N; ++k) {
+                    low = std::min(low, x[q.var(k, j)]);
+                    high = std::max(high, x[q.var(k, j)]);
+                }
+                const std::size_t e = at(i, d.num_vars) + static_cast<std::size_t>(q.var(0, j));
+                const double from = kind == "advance" ? x[q.var(0, j)] : lbx[e];
+                lbx[e] = ubx[e] = from + size * (high - low) * uniform();
+            }
+        if (kind != "state")
+            for (int k = 0; k < q.obstacles; ++k)
+                par[at(i, d.num_params) + static_cast<std::size_t>(q.first_obstacle + k)] += size * q.unit * uniform();
+    }
 }
 
 // ---- Results ----
@@ -171,16 +332,16 @@ private:
 /// IPOPT through its C interface, on the variables that are not fixed.
 class Ipopt {
 public:
-    Ipopt(const DataFile &d, std::string linear_solver, std::string library)
+    Ipopt(const DataFile &d, std::string linear_solver, std::string library, bool warm, double warm_mu)
         : d_(d), m_(structure(d), d.problem(0)), functions_(m_), linear_solver_(std::move(linear_solver)),
-          library_(std::move(library)), x_(size(m_.num_vars)), params_(size(m_.num_params)), ones_(size(m_.num_rows)),
-          g_(size(m_.num_rows)), grad_(size(m_.num_vars)), jac_(size(m_.num_jac) + 1), hess_(size(m_.num_hess) + 1),
-          mult_(size(m_.num_rows)) {
+          library_(std::move(library)), warm_(warm), warm_mu_(warm_mu), x_(size(m_.num_vars)),
+          params_(size(m_.num_params)), ones_(size(m_.num_rows)), g_(size(m_.num_rows)), grad_(size(m_.num_vars)),
+          jac_(size(m_.num_jac) + 1), hess_(size(m_.num_hess) + 1), mult_(size(m_.num_rows)) {
         std::fill_n(ones_.data(), ones_.size(), 1.0);
     }
 
     Solved solve(int problem) {
-        const Problem p = d_.problem(problem);
+        const Problem p = d_.problem(problem, warm_);
         const auto vars = [&](std::span<const double> v) {
             std::vector<double> r;
             for (int k = 0; k < m_.num_free; ++k) r.push_back(v[size(m_.old_var[size(k)])]);
@@ -212,8 +373,24 @@ public:
         std::string print = "print_level";
         AddIpoptIntOption(nlp, print.data(), 0);
         SetIntermediateCallback(nlp, &progress);
+        std::vector<double> y, zl, zu;
+        if (warm_) {
+            y = rows(p.row_mult);
+            zl = vars(p.x_lower_mult);
+            zu = vars(p.x_upper_mult);
+            option("warm_start_init_point", "yes");
+            const auto number = [&](std::string name, double value) {
+                if (!AddIpoptNumOption(nlp, name.data(), value))
+                    throw std::runtime_error("IPOPT refuses the option " + name);
+            };
+            number("mu_init", warm_mu_);
+            for (const char *name : {"warm_start_bound_push", "warm_start_bound_frac", "warm_start_slack_bound_push",
+                                     "warm_start_slack_bound_frac", "warm_start_mult_bound_push"})
+                number(name, 1e-6);
+        }
         double f = 0.0;
-        const int status = static_cast<int>(IpoptSolve(nlp, x.data(), nullptr, &f, nullptr, nullptr, nullptr, this));
+        const int status = static_cast<int>(IpoptSolve(nlp, x.data(), nullptr, &f, warm_ ? y.data() : nullptr,
+                                                       warm_ ? zl.data() : nullptr, warm_ ? zu.data() : nullptr, this));
         FreeIpoptProblem(nlp);
         Solved r;
         r.seconds = seconds(begin);
@@ -302,6 +479,8 @@ private:
     Model m_;
     Evaluator<1> functions_;
     std::string linear_solver_, library_;
+    bool warm_;
+    double warm_mu_;
     AlignedArray x_, params_, ones_, g_, grad_, jac_, hess_, mult_, weight_{1};
     double f_ = 0.0;
     bool have_values_ = false;
@@ -312,37 +491,58 @@ private:
 // ---- Runs ----
 
 struct Arguments {
-    std::string file, solver = "batch", csv, linear_solver = "ma97", library;
-    int threads = 1, lanes = 0, reps = 1, count = 1 << 30, skip = 0;
-    bool race = true;
+    std::string file, solver = "batch", csv, linear_solver = "ma97", library, change, out;
+    int threads = 1, lanes = 0, reps = 1, count = 1 << 30, skip = 0, max_iterations = 3000, attempts = 2;
+    bool race = true, warm = false, single = false;
+    double size = 0.015, ipopt_mu = 1e-4;
 };
 
-std::vector<Solved> run_batch(const DataFile &d, const std::vector<int> &which, const Arguments &a, double &time) {
-    std::vector<Problem> problems;
-    for (const int i : which) problems.push_back(d.problem(i));
-    const Structure s = structure(d);
+Options options(const Arguments &a) {
     Options o;
     o.threads = a.threads;
     o.lanes = a.lanes;
     o.race = a.race;
+    o.max_iterations = a.max_iterations;
+    o.attempts = a.attempts;
+    return o;
+}
+
+std::vector<Solved> run_batch(const DataFile &d, const std::vector<int> &which, const Arguments &a, double &time) {
+    std::vector<Problem> problems;
+    for (const int i : which) problems.push_back(d.problem(i, a.warm));
+    const Structure s = structure(d);
     const auto begin = Clock::now();
-    BatchSolver solver(s, problems.at(0), o);
+    BatchSolver solver(s, problems.at(0), options(a));
     const double analysis = seconds(begin);
-    const std::vector<Result> results = solver.solve(problems);
-    time = seconds(begin);
+    std::vector<Result> results;
+    std::vector<double> each(problems.size(), 0.0);
+    if (a.single) {
+        time = 0.0;
+        for (std::size_t k = 0; k < problems.size(); ++k) {
+            const auto from = Clock::now();
+            results.push_back(std::move(solver.solve(std::span(problems).subspan(k, 1)).at(0)));
+            time += each[k] = seconds(from);
+        }
+    } else {
+        results = solver.solve(problems);
+        time = seconds(begin);
+    }
     std::vector<Solved> out;
-    for (const Result &r : results)
+    for (std::size_t k = 0; k < results.size(); ++k) {
+        const Result &r = results[k];
         out.push_back({r.status == Status::Solved       ? 0
                        : r.status == Status::Acceptable ? 1
                                                         : 2,
-                       r.iterations, r.restoration_iterations, r.starts, 0.0, r.x});
+                       r.iterations, r.restoration_iterations, r.starts, each[k], r.x});
+    }
     const Stats &t = solver.stats();
     const double total = t.evaluate + t.assemble + t.factor + t.solve + t.line_search + t.other;
     std::printf(
-        "  %d lanes, system %d, factor %ld, analysis %.1f ms, lanes busy %.0f%%, restarts %ld, races %ld; evaluation "
-        "%.0f%%, assembly %.0f%%, factorization %.0f%%, solves %.0f%%, line search %.0f%%, other %.0f%%\n",
+        "  %d lanes, system %d, factor %ld, analysis %.1f ms, lanes busy %.0f%%, restarts %ld, races %ld, warm retries "
+        "%ld; evaluation %.0f%%, assembly %.0f%%, factorization %.0f%%, solves %.0f%%, line search %.0f%%, other "
+        "%.0f%%\n",
         solver.lanes(), solver.system_size(), solver.factor_entries(), 1e3 * analysis, 100.0 * t.lanes_busy, t.restarts,
-        t.races, 100.0 * t.evaluate / total, 100.0 * t.assemble / total, 100.0 * t.factor / total,
+        t.races, t.warm_retries, 100.0 * t.evaluate / total, 100.0 * t.assemble / total, 100.0 * t.factor / total,
         100.0 * t.solve / total, 100.0 * t.line_search / total, 100.0 * t.other / total);
     return out;
 }
@@ -351,7 +551,7 @@ std::vector<Solved> run(const DataFile &d, const std::vector<int> &which, const 
     if (a.solver == "batch") return run_batch(d, which, a, time);
 #if defined(SMF_HAS_IPOPT)
     if (a.solver == "ipopt") {
-        Ipopt ipopt(d, a.linear_solver, a.library);
+        Ipopt ipopt(d, a.linear_solver, a.library, a.warm, a.ipopt_mu);
         std::vector<Solved> out;
         time = 0.0;
         for (const int i : which) {
@@ -372,7 +572,7 @@ void write_csv(const std::string &file, const DataFile &d, const std::vector<int
     if (empty)
         out << "solver,planner,intervals,seed,status,iterations,restoration_iterations,starts,objective,violation,"
                "seconds\n";
-    Checker check(d);
+    Checker check(d); // the problems as changed; their starts do not matter
     for (std::size_t k = 0; k < which.size(); ++k) {
         const Solved &r = solved[k];
         double objective = 0.0, violation = 0.0;
@@ -406,6 +606,22 @@ Arguments parse(int argc, char **argv) {
             a.skip = std::stoi(value());
         else if (name == "--no-race")
             a.race = false;
+        else if (name == "--max-iterations")
+            a.max_iterations = std::stoi(value());
+        else if (name == "--attempts")
+            a.attempts = std::stoi(value());
+        else if (name == "--single")
+            a.single = true;
+        else if (name == "--warm")
+            a.warm = true;
+        else if (name == "--ipopt-mu")
+            a.ipopt_mu = std::stod(value());
+        else if (name == "--change")
+            a.change = value();
+        else if (name == "--size")
+            a.size = std::stod(value());
+        else if (name == "--out")
+            a.out = value();
         else if (name == "--csv")
             a.csv = value();
         else if (name == "--linear-solver")
@@ -427,7 +643,31 @@ Arguments parse(int argc, char **argv) {
 
 int main(int argc, char **argv) try {
     const Arguments a = parse(argc, argv);
-    const DataFile d(a.file);
+    DataFile d(a.file);
+    if (!a.change.empty()) {
+        if (a.out.empty()) throw std::runtime_error("--change needs --out");
+        d.count = std::min(d.count, a.count);
+        d.ints.at("dims")[3] = d.count;
+        for (const auto &[key, n] : {std::pair{"lbx", d.num_vars},
+                                     {"ubx", d.num_vars},
+                                     {"x0", d.num_vars},
+                                     {"lbg", d.num_rows},
+                                     {"ubg", d.num_rows},
+                                     {"p", d.num_params}})
+            d.doubles.at(key).resize(static_cast<std::size_t>(n) * static_cast<std::size_t>(d.count));
+        std::vector<Problem> problems;
+        for (int i = 0; i < d.count; ++i) problems.push_back(d.problem(i));
+        Options o = options(a);
+        o.race = false; // the same files on every run
+        const std::vector<Result> old = BatchSolver(structure(d), problems.at(0), o).solve(problems);
+        for (const Result &r : old)
+            if (!r.ok()) throw std::runtime_error("a problem of the file was not solved");
+        change(d, old, a.change, a.size);
+        d.write(a.out);
+        std::printf("%s: %d problems\n", a.out.c_str(), d.count);
+        return 0;
+    }
+    if (a.warm && !d.doubles.count("old_x")) throw std::runtime_error("--warm needs a file made by --change");
     std::vector<int> which;
     for (int i = a.skip; i < d.count && i - a.skip < a.count; ++i) which.push_back(i);
     if (which.empty()) throw std::runtime_error("no problems");

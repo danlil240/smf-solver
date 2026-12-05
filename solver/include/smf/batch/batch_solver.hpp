@@ -9,6 +9,9 @@
 // one SIMD lane at its own iteration, all lanes share one evaluation and one factorization pass, and a lane that is
 // done takes the next problem.
 //
+// A problem can start from the solution of a similar one, as when a robot plans again after it has moved: see
+// Problem::row_mult.
+//
 // f and g are given as sums of small blocks (one interval's dynamics, one point's obstacle distances, ...), because the
 // same few functions then serve the whole problem. block_function.hpp builds a block from a C++ template and
 // differentiates it; tools/batch/casadi_blocks.py generates blocks from CasADi expressions.
@@ -70,6 +73,13 @@ struct Problem {
     std::span<const double> x_lower, x_upper;     ///< num_vars
     std::span<const double> row_lower, row_upper; ///< num_rows
     std::span<const double> params;               ///< num_params
+    /// A warm start: the multipliers of a similar problem that was solved (Result::row_mult, x_lower_mult and
+    /// x_upper_mult), with its solution as `start`. All three or none. The solver then takes them instead of computing
+    /// first multipliers, moves the start only by little to get inside the bounds, and begins with the barrier
+    /// parameter 1e-7. If that has not converged after 20 iterations, it begins again from the same point with 1e-4,
+    /// and after 40 more with 1e-3; the iterations of every try count. If that fails too, the second attempt
+    /// (Options::attempts) is a cold start from near `start`.
+    std::span<const double> row_mult = {}, x_lower_mult = {}, x_upper_mult = {};
 };
 
 struct Options {
@@ -125,6 +135,7 @@ struct Stats {
     long rounds = 0;         ///< passes over all lanes of a thread
     double lanes_busy = 0.0; ///< mean share of the lanes that held a problem
     long restarts = 0, races = 0;
+    long warm_retries = 0; ///< warm starts begun again with a larger barrier parameter
 };
 
 /// Solves batches of problems of one structure. The analysis is done once, in the constructor. Not safe for use from

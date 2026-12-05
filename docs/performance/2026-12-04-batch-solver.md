@@ -128,7 +128,7 @@ Of the 4,096 problems, 4,095 reached the tolerance of 1e-8 and one IPOPT's accep
 ## Limits
 
 - These are four planners from one suite. Other problem classes were not measured.
-- There is no warm start, so this says nothing about replanning from the last solution.
+- These are cold starts. Replanning from the last solution is measured in `2026-12-05-batch-warm-start.md`.
 - The lanes need sparse problems: a factor with large dense fronts fills the cache with one problem already.
 - The 12900K gains less than the Ryzen on one core as well. Its registers hold 4 numbers instead of 8.
 

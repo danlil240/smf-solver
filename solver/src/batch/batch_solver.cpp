@@ -147,6 +147,7 @@ std::vector<Result> BatchSolver::solve(std::span<const Problem> problems) {
         q.stats.rounds += s.rounds;
         q.stats.restarts += s.restarts;
         q.stats.races += s.races;
+        q.stats.warm_retries += s.warm_retries;
         busy += s.lanes_busy;
     }
     if (q.stats.rounds) q.stats.lanes_busy = busy / (static_cast<double>(q.stats.rounds) * q.options.lanes);

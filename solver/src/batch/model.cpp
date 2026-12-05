@@ -40,6 +40,15 @@ std::string Model::sizes(const Problem &p, int num_vars, int num_rows, int num_p
     if (p.start.size() != v || p.x_lower.size() != v || p.x_upper.size() != v) return "wrong number of variables";
     if (p.row_lower.size() != r || p.row_upper.size() != r) return "wrong number of rows";
     if (p.params.size() != q) return "wrong number of parameters";
+    if (!p.row_mult.empty() || !p.x_lower_mult.empty() || !p.x_upper_mult.empty()) {
+        if (p.row_mult.size() != r || p.x_lower_mult.size() != v || p.x_upper_mult.size() != v)
+            return "wrong number of multipliers";
+        for (std::size_t i = 0; i < r; ++i)
+            if (!std::isfinite(p.row_mult[i])) return number("the multiplier is not a number for row", i);
+        for (std::size_t i = 0; i < v; ++i)
+            if (!std::isfinite(p.x_lower_mult[i]) || !std::isfinite(p.x_upper_mult[i]))
+                return number("a multiplier is not a number for variable", i);
+    }
     for (std::size_t i = 0; i < v; ++i) {
         if (!std::isfinite(p.start[i])) return number("the start is not a number for variable", i);
         if (!(p.x_lower[i] <= p.x_upper[i])) return number("the lower bound is above the upper one for variable", i);

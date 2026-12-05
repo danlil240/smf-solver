@@ -22,7 +22,23 @@ struct Data {
     std::vector<double> start, x_lower, x_upper, row_lower, row_upper, params;
     operator Problem() const { return {start, x_lower, x_upper, row_lower, row_upper, params}; }
 };
-std::vector<Problem> problems(const std::vector<Data> &d) { return {d.begin(), d.end()}; }
+template <class D = Data> std::vector<Problem> problems(const std::vector<D> &d) { return {d.begin(), d.end()}; }
+
+/// A problem that starts from the solution of a similar one.
+struct Warm : Data {
+    std::vector<double> row_mult, x_lower_mult, x_upper_mult;
+    Warm(const Data &d, const Result &r)
+        : Data(d), row_mult(r.row_mult), x_lower_mult(r.x_lower_mult), x_upper_mult(r.x_upper_mult) {
+        start = r.x;
+    }
+    operator Problem() const {
+        Problem p = static_cast<const Data &>(*this);
+        p.row_mult = row_mult;
+        p.x_lower_mult = x_lower_mult;
+        p.x_upper_mult = x_upper_mult;
+        return p;
+    }
+};
 
 std::vector<int> count(int from, int n) {
     std::vector<int> v;
@@ -534,6 +550,122 @@ TEST(BatchSolver, IterationLimit) {
         EXPECT_EQ(static_cast<int>(r.status), static_cast<int>(Status::MaxIterations));
         EXPECT_EQ(r.iterations, 2);
         EXPECT_EQ(r.x.size(), static_cast<std::size_t>(kVars));
+    }
+}
+
+// ---- Warm starts ----
+
+/// The vehicles' problems after they have moved a little: the circles and the end, by up to `size`.
+std::vector<Data> moved(std::vector<Data> d, double size) {
+    std::mt19937 gen(7);
+    const auto uniform = [&]() { return size * (2.0 * static_cast<double>(gen()) / 4294967296.0 - 1.0); };
+    for (Data &q : d) {
+        for (std::size_t k = 1; k < q.params.size(); ++k) q.params[k] += uniform();
+        q.x_lower[5 * kSteps + 1] = q.x_upper[5 * kSteps + 1] += uniform();
+    }
+    return d;
+}
+
+std::vector<Warm> warm(const std::vector<Data> &d, const std::vector<Result> &from) {
+    std::vector<Warm> w;
+    for (std::size_t i = 0; i < d.size(); ++i) w.emplace_back(d[i], from[i]);
+    return w;
+}
+
+TEST(BatchSolver, WarmStartAtTheSolution) {
+    const std::vector<Data> d = vehicles(16);
+    const Structure s = vehicle();
+    BatchSolver solver(s, d[0]);
+    const std::vector<Result> cold = solver.solve(problems(d)), r = solver.solve(problems(warm(d, cold)));
+    for (std::size_t i = 0; i < d.size(); ++i) {
+        SCOPED_TRACE(std::to_string(i));
+        EXPECT_EQ(static_cast<int>(r[i].status), static_cast<int>(Status::Solved));
+        EXPECT_LE(r[i].iterations, 4);
+        EXPECT_EQ(r[i].starts, 1);
+        EXPECT_NEAR(r[i].objective, cold[i].objective, 1e-7 * (1.0 + std::fabs(cold[i].objective)));
+        for (std::size_t k = 0; k < r[i].x.size(); ++k) EXPECT_NEAR(r[i].x[k], cold[i].x[k], 1e-5);
+        EXPECT_LT(kkt_error(s, d[i], r[i]), 1e-5);
+    }
+    EXPECT_EQ(solver.stats().warm_retries, 0);
+}
+
+TEST(BatchSolver, WarmStartAfterAChange) {
+    const std::vector<Data> before = vehicles(40), after = moved(before, 0.03);
+    const Structure s = vehicle();
+    Options o;
+    o.race = false;
+    BatchSolver solver(s, before[0], o);
+    const std::vector<Result> old = solver.solve(problems(before)), cold = solver.solve(problems(after)),
+                              r = solver.solve(problems(warm(after, old)));
+    long warm_iterations = 0, cold_iterations = 0;
+    std::size_t same = 0;
+    for (std::size_t i = 0; i < after.size(); ++i) {
+        SCOPED_TRACE(std::to_string(i));
+        EXPECT_EQ(static_cast<int>(r[i].status), static_cast<int>(Status::Solved));
+        EXPECT_LT(r[i].violation, 1e-7);
+        EXPECT_LT(kkt_error(s, after[i], r[i]), 1e-5);
+        // A warm start stays near the old path, which can pass a circle on the other side than the cold one.
+        same += std::fabs(r[i].objective - cold[i].objective) <= 1e-6 * (1.0 + std::fabs(cold[i].objective));
+        warm_iterations += r[i].iterations;
+        cold_iterations += cold[i].iterations;
+    }
+    EXPECT_GE(10 * same, 8 * after.size());
+    EXPECT_LT(2 * warm_iterations, cold_iterations);
+}
+
+TEST(BatchSolver, WarmStartFromAPoorPoint) {
+    // Multipliers of another problem, and the cold start as the point: the first tries take long, and the solver
+    // begins again with larger barrier parameters.
+    const std::vector<Data> d = vehicles(12);
+    const Structure s = vehicle();
+    Options o;
+    o.race = false;
+    BatchSolver solver(s, d[0], o);
+    const std::vector<Result> cold = solver.solve(problems(d));
+    std::vector<Warm> w = warm(d, std::vector<Result>(cold.rbegin(), cold.rend()));
+    for (std::size_t i = 0; i < d.size(); ++i) w[i].start = d[i].start;
+    const std::vector<Result> r = solver.solve(problems(w));
+    for (std::size_t i = 0; i < d.size(); ++i) {
+        SCOPED_TRACE(std::to_string(i));
+        EXPECT_TRUE(r[i].ok());
+        EXPECT_LT(kkt_error(s, d[i], r[i]), 1e-5);
+    }
+    EXPECT_GT(solver.stats().warm_retries, 0);
+}
+
+TEST(BatchSolver, WarmStartsDoNotDependOnTheBatch) {
+    const std::vector<Data> before = vehicles(20), after = moved(before, 0.03);
+    Options o;
+    o.race = false;
+    BatchSolver solver(vehicle(), before[0], o);
+    const std::vector<Warm> w = warm(after, solver.solve(problems(before)));
+    const std::vector<Result> all = solver.solve(problems(w));
+    for (const std::size_t i : {0, 13}) {
+        const Problem p = w[i];
+        expect_same(solver.solve({&p, 1})[0], all[i]);
+    }
+    for (const int lanes : {1, 8}) {
+        Options q = o;
+        q.lanes = lanes;
+        q.threads = 2;
+        const std::vector<Result> r = BatchSolver(vehicle(), before[0], q).solve(problems(w));
+        for (std::size_t i = 0; i < w.size(); ++i) expect_same(r[i], all[i]);
+    }
+}
+
+TEST(BatchSolver, InvalidWarmStarts) {
+    const std::vector<Data> d = vehicles(2);
+    BatchSolver solver(vehicle(), d[0]);
+    const std::vector<Result> cold = solver.solve(problems(d));
+    std::vector<Warm> w = warm(d, cold);
+    w[0].x_upper_mult.clear(); // not all three
+    w[1].row_mult.pop_back();
+    Warm nan = warm(d, cold)[0];
+    nan.x_lower_mult[3] = std::numeric_limits<double>::quiet_NaN();
+    w.push_back(nan);
+    for (const Result &r : solver.solve(problems(w))) {
+        EXPECT_EQ(static_cast<int>(r.status), static_cast<int>(Status::InvalidProblem));
+        EXPECT_FALSE(r.message.empty());
     }
 }
 

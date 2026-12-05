@@ -259,12 +259,28 @@ On 512 instances each of four robot planners (N = 50 and 100), `smf_batch` solve
 
 It solved all 4,096 problems, with objectives as good as IPOPT's on balance. The numbers per set and how they were measured are in `docs/performance/2026-12-04-batch-solver.md`.
 
+A problem can also start from the solution of a similar one, as when a robot plans again after it has moved. Give the old solution as `start`, and its multipliers:
+
+```cpp
+const std::vector<Result> old = solver.solve(problems);
+// ... the robot has moved: new bounds or parameters in problems ...
+for (std::size_t i = 0; i < problems.size(); ++i) {
+    problems[i].start = old[i].x;
+    problems[i].row_mult = old[i].row_mult;
+    problems[i].x_lower_mult = old[i].x_lower_mult;
+    problems[i].x_upper_mult = old[i].x_upper_mult;
+}
+const std::vector<Result> replans = solver.solve(problems);
+```
+
+On 14 sets of such replans of the same planners, on one core, it solved 5.7 times the replans per second of IPOPT with smf on the Ryzen and 4.1 times on the i9-12900K (geometric means). IPOPT was warm-started too, with the best of four barrier values for each set. One replan at a time took 2.7 and 2.4 times less time than with IPOPT. Details are in `docs/performance/2026-12-05-batch-warm-start.md`.
+
 What to know before using it:
 
 - The problems need the same functions, the same sparsity and the same kinds of bounds. Parameters, bound values and starting points can differ.
 - It factors without pivoting and keeps every number once per lane. That suits sparse problems with up to some thousands of unknowns, not large ones with big dense fronts.
 - The cache limits how far it scales with the number of threads. The library therefore chooses the lanes per thread from the thread's share of the last-level cache (`Options::lanes` sets them).
-- It has no warm start and no C or Python interface, and it is compiled for one instruction set (`SMF_MARCH`, or `SMF_MSVC_ARCH` with MSVC).
+- It has no C or Python interface, and it is compiled for one instruction set (`SMF_MARCH`, or `SMF_MSVC_ARCH` with MSVC).
 - `Options::race` (on by default) lets lanes that run out of work restart slow problems from a slightly shifted point. With `race = false` and a fixed number of `lanes`, every result is the same bit for bit, whatever the batch and the number of threads.
 
 ## Where it stands
