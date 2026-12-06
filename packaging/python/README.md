@@ -99,9 +99,9 @@ On x86-64 the library holds the solver for SSE2, AVX2 and AVX-512 and uses the w
 `batch.instruction_set()` and `batch.native_lanes()` say which, and the environment variable `SMF_BATCH_ISA` (`sse2`,
 `avx2` or `avx512`, set before the first use) lowers the choice.
 
-The wheels on PyPI contain `smf_batch` since 0.3.0. It needs NumPy, and CasADi for `batch.compile`:
-`pip install "smf-solver>=0.3" numpy casadi`. To use a build of your own, install the package from this tree (the extra
-`batch` brings NumPy and CasADi):
+The wheels on PyPI contain `smf_batch` since 0.3.0. It needs NumPy, and CasADi for `batch.compile`; the extra `batch`
+brings both: `pip install "smf-solver[batch]>=0.3.1"` (with 0.3.0, `pip install "smf-solver==0.3.0" numpy casadi`).
+To use a build of your own, install the package from this tree:
 
 ```bash
 pip install "./packaging/python[batch]"
