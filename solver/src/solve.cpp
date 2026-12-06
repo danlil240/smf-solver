@@ -868,6 +868,7 @@ FactorStatus Solver::factor(const AnalysisKeep &ak_in, const Control &ctrl,
   info.skip_trial_rescues = 0;
   info.delay_early_stops = 0;
   info.delay_stops = 0;
+  info.cascade_stop = 0;
   info.delay_try_seconds = 0.0;
   info.delay_matching_seconds = 0.0;
   info.static_fallback = 0;
@@ -908,6 +909,7 @@ FactorStatus Solver::factor(const AnalysisKeep &ak_in, const CscLower &updated,
   info.skip_trial_rescues = 0;
   info.delay_early_stops = 0;
   info.delay_stops = 0;
+  info.cascade_stop = 0;
   info.delay_try_seconds = 0.0;
   info.delay_matching_seconds = 0.0;
   info.static_fallback = 0;
@@ -960,6 +962,7 @@ FactorStatus Solver::factor(const AnalysisKeep &ak_in, std::span<const double> v
   info.skip_trial_rescues = 0;
   info.delay_early_stops = 0;
   info.delay_stops = 0;
+  info.cascade_stop = 0;
   info.delay_try_seconds = 0.0;
   info.delay_matching_seconds = 0.0;
   info.static_fallback = 0;

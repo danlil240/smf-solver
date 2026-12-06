@@ -578,6 +578,40 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
     }
   }
 
+  // Without `pop`, children's blocks live in node buffers: back to the pool
+  // once this front no longer reads them (after its kernel, or on failure).
+  const auto release_child_blocks = [&] {
+    if (pop) return;
+    for (const Int c : kids) {
+      const std::size_t ci = static_cast<std::size_t>(c);
+      if (ws.cb_size[ci] > 0 && ws.cb_owner[ci] < 0) {
+        NodeBlock &nb = (*cx.node_blocks)[ci];
+        cx.pool->release(std::move(nb.values), nb.cap);
+      }
+    }
+  };
+  // A front's work (eligible columns x rows^2, as counted below) is known
+  // before its kernel runs. Work is only ever added, so a front that would
+  // take the count past the limit means the finished run exceeds it too:
+  // stop before this front instead of after it (the same decision; a
+  // delay cascade's last front can be most of the work). Its work is
+  // counted, so a stopped run reports front work past the limit either way.
+  // The early gate (EarlyGate) stops it the same way. The test comes before
+  // the front's buffers grow, so the front that would pass the limit is
+  // never allocated (Control::cascade_stop_ratio: a cascade's last front can
+  // be most of the memory too).
+  if (cx.work_cap >= 0) {
+    const long long w = static_cast<long long>(num_elig) * f * f;
+    const long long done = cx.work_shared != nullptr
+                               ? cx.work_shared->load(std::memory_order_relaxed)
+                               : P.st.front_work;
+    if (done + w > cx.work_cap || (cx.early != nullptr && cx.early->reach(s, w))) {
+      P.st.front_work += w;
+      for (int t = 0; t < f; ++t) pos[rows[t]] = -1;
+      release_child_blocks();
+      return ErrorCode::WorkLimitExceeded;
+    }
+  }
   const std::size_t sf = static_cast<std::size_t>(f);
   // The front is assembled in place at its factor offset: after the
   // kernel, columns [0, p) are already L in the solve layout, and the
@@ -672,37 +706,6 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   std::size_t new_cv_top = P.cv_top;
   std::size_t new_cr_top = P.cr_top;
   Int *cm = P.cmap->data();
-  // Without `pop`, children's blocks live in node buffers: back to the pool
-  // once this front no longer reads them (after its kernel, or on failure).
-  const auto release_child_blocks = [&] {
-    if (pop) return;
-    for (const Int c : kids) {
-      const std::size_t ci = static_cast<std::size_t>(c);
-      if (ws.cb_size[ci] > 0 && ws.cb_owner[ci] < 0) {
-        NodeBlock &nb = (*cx.node_blocks)[ci];
-        cx.pool->release(std::move(nb.values), nb.cap);
-      }
-    }
-  };
-  // A front's work (eligible columns x rows^2, as counted below) is known
-  // before its kernel runs. Work is only ever added, so a front that would
-  // take the count past the limit means the finished run exceeds it too:
-  // stop before this front instead of after it (the same decision; a
-  // delay cascade's last front can be most of the work). Its work is
-  // counted, so a stopped run reports front work past the limit either way.
-  // The early gate (EarlyGate) stops it the same way.
-  if (cx.work_cap >= 0) {
-    const long long w = static_cast<long long>(num_elig) * f * f;
-    const long long done = cx.work_shared != nullptr
-                               ? cx.work_shared->load(std::memory_order_relaxed)
-                               : P.st.front_work;
-    if (done + w > cx.work_cap || (cx.early != nullptr && cx.early->reach(s, w))) {
-      P.st.front_work += w;
-      for (int t = 0; t < f; ++t) pos[rows[t]] = -1;
-      release_child_blocks();
-      return ErrorCode::WorkLimitExceeded;
-    }
-  }
   LdltKernelResult kr;
   int aptp_failed = 0;
   const int64_t tile_growths0 = P.tiles != nullptr ? P.tiles->growths : 0;

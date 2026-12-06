@@ -101,6 +101,9 @@ struct Info {
     /// work limit, or threw away a factor whose kept scale failed the
     /// accuracy probe (that work was spent), else 0.
     int          delay_stops         = 0;
+    /// 1 when the factorization stopped at Control::cascade_stop_ratio (no
+    /// factor: FactorStatus::MaxPivotDelays), else 0.
+    int          cascade_stop        = 0;
     /// 1 when the try delay_stops counts stopped at the early crossing
     /// (Control::scale_on_delay_early_ratio), not at the work limit, else 0.
     int          delay_early_stops   = 0;
