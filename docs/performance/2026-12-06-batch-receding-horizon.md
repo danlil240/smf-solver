@@ -12,7 +12,7 @@ shape of either loop.
 `smf_batch` keeps its lead on the drones (3.1x IPOPT's mean latency) and on replans taken one at a time from the first
 plans (4.7x, 4.2x and 4.1x IPOPT's replans per second on 1, 8 and 16 cores), but in the receding loops of the quadrotor
 and the truck at N = 100 IPOPT is faster: there `smf_batch` needs 2.4-8 times IPOPT's iterations per replan,
-because its warm starts often begin again twice with a larger barrier parameter.
+nearly all of them in warm starts that begin again twice with a larger barrier parameter.
 
 i9-12900K (AVX2, 4 lanes), Linux, GCC 15, OpenBLAS; IPOPT 3.14 with smf's MA97 plugin from the same build
 (`SMF_SLACK_ELIM=auto`, `SMF_IPM_SCALAR` on for the car and the drones). One core per run, one thread for OpenMP and the
@@ -57,8 +57,10 @@ Failed replans, and the robots they belong to:
 | truck 100 | shrinking | 5 | 5 of 8 | 5 | 5 of 8 | 3 |
 | truck 100 | receding | 9 | 5 of 8 | 9 | 5 of 8 | 9 |
 
-- **They do.** With a fixed horizon the quadrotor fails 4-7 times as many replans as in the shrinking loop, and on
-  most of its robots; the truck fails about as many. Car and drones fail none, in either loop.
+- **They do.** With a fixed horizon a failed replan hits most of the quadrotor's robots: 13 of 16 with `smf_batch`
+  and 12 with IPOPT at N = 50 (shrinking: 4 and 5), 5 of 8 with both at N = 100 (shrinking: 3). Counted in replans
+  that is 4-7 times as many, because a robot that fails tends to fail again (below). The truck fails about as often
+  as before. Car and drones fail none, in either loop.
 - **The failures belong to the problems, not to a solver.** In the receding loops both solvers fail on the same robot
   and step: all 9 of the truck's at N = 50 and at N = 100, 40 of IPOPT's 41 on the quadrotor at N = 50, 35 of 39 at
   N = 100 (in the shrinking loops, where a failure sends the solvers' paths apart earlier, 3-6 per set). A failed replan
@@ -66,8 +68,8 @@ Failed replans, and the robots they belong to:
 - **They come late and in runs.** No receding replan of the truck failed before step 12 of 25 (N = 50) or step 27 of 50
   (N = 100). The quadrotor's first failures spread over the loop (step 3 to 25 at N = 50). On the quadrotor at N = 50,
   28 of `smf_batch`'s 54 failures and 18 of IPOPT's 41 follow a failure of the same robot, and one robot at N = 100
-  failed 30 (IPOPT: 31) of its 50 replans: a robot that keeps its old plan is moved off it again at the next step
-  and starts further away.
+  failed 30 (IPOPT: 31) of its 50 replans. A robot that keeps its old plan starts its next replan from the same
+  point of that plan, with new random moves, so a hard replan is in effect tried again.
 - **They need the disturbances.** The same loops with `--size 0` (the robot follows its plan exactly, the obstacles
   stay) fail no replan, in either loop, with either solver, on all four sets: 1,600 replans per loop and solver.
 
@@ -132,15 +134,17 @@ IPOPT's time divided by `smf_batch`'s, over the six sets that have both loops:
 - **The quadrotor and the truck at N = 100: IPOPT is faster** (0.57x and 0.56x). `smf_batch` needs 100 and 113
   iterations per replan against IPOPT's 42 and 14, and the gap grows along the loop: on the truck `smf_batch` needs 45
   iterations per replan in the first fifth of the loop and 86-174 later, IPOPT 10-18 throughout. On the truck 215 of 391
-  solved replans took `smf_batch` more than 100 iterations and IPOPT none. **The cause is `smf_batch`'s warm-start
-  rule.** It begins a warm start with the barrier parameter at 1e-7, begins again at 1e-4 if that has not converged
-  after 20 iterations, and at 1e-3 after 40 more. On the receding truck at N = 100, 215 of the 391 solved replans went
-  through both retries and then took 184 iterations on average; the 138 that converged in the first try took 18 (IPOPT,
-  with `mu_init` 1e-6: 14 per replan). On the quadrotor at N = 100: 86 replans with both retries, 163 iterations each;
-  200 without, 11 each. The retries grow along the loop, and they do not need the disturbances: without random moves the
-  truck's receding loop still takes `smf_batch` 77 iterations per replan (127 replans with both retries) against IPOPT's
-  11, 71 against 43 ms. In the shrinking loop only 18 of the truck's replans needed both retries. The same replans one
-  at a time from the first plans (below) do not show it: it builds up when every replan starts from a replan.
+  solved replans took `smf_batch` more than 100 iterations and IPOPT none. **Nearly all of the extra iterations are in
+  `smf_batch`'s warm-start retries.** It begins a warm start with the barrier parameter at 1e-7, begins again at 1e-4 if
+  that has not converged after 20 iterations, and at 1e-3 after 40 more. On the receding truck at N = 100, 215 of the
+  391 solved replans went through both retries and then took 184 iterations on average; the 138 that converged in the
+  first try took 18 (IPOPT, with `mu_init` 1e-6: 14 per replan). On the quadrotor at N = 100: 86 replans with both
+  retries, 163 iterations each; 200 without, 11 each. The retries grow along the loop, and they do not need the
+  disturbances: without random moves the truck's receding loop still takes `smf_batch` 77 iterations per replan (127
+  replans with both retries) against IPOPT's 11. Why the first try fails is not known yet: starting at 1e-7 is not wrong
+  in itself, since IPOPT with `mu_init` 1e-7 solves the same loop with 9 failures and 65 ms per replan on average. In
+  the shrinking loop only 18 of the truck's replans needed both retries. The same replans one at a time from the first
+  plans (below) do not show it: it builds up when every replan starts from a replan.
 - Plan quality: every replan kept met the bounds and rows within 2.4e-7, for both solvers in both loops. The mean
   objectives of the two solvers agree within 0.004% on the drones and the truck; on the quadrotor the solvers' paths
   part after a few steps, and they differ by 0.1% (N = 50) and 3% (N = 100).
@@ -179,7 +183,9 @@ The car, shrinking only: 10 of 400 missed at 10 ms (N = 50) and 1 of 400 at 20 m
 
 - **The drones** stay within their limits with `smf_batch` (0 and 4 misses), and IPOPT misses every replan, as in the
   shrinking loop. In the receding loop many of `smf_batch`'s answers at the limit are at its acceptable level (97 of
-  400 at 20 ms, 42 at 50 ms): feasible to 2.2e-7, but less converged. IPOPT's answers at the limit were feasible to
+  400 at 20 ms, 42 at 50 ms; none in the loops without a limit): feasible to 2.2e-7, but less converged. The mean
+  objective of the plans kept is within 0.004% of the loop without a limit at N = 50 (0.3% lower at N = 100, where
+  the paths part). IPOPT's answers at the limit were feasible to
   1e-6 in 0 of 400 (N = 50) and 130 of 400 (N = 100) replans, which IPOPT does not report as plans.
 - **The quadrotor** misses more replans with a fixed horizon, with both solvers (`smf_batch` 44-117, IPOPT 43-103),
   and `smf_batch` misses a few more than IPOPT at three of four limits, where in the shrinking loop it missed fewer at
@@ -195,7 +201,8 @@ The car, shrinking only: 10 of 400 missed at 10 ms (N = 50) and 1 of 400 at 20 m
 Throughput, as in section 1 of `2026-12-05-batch-mpc.md`: 512 replans of each kind, each one step of the receding loop
 from a first plan (`bench_batch_planners --change shift`), so the iteration build-up of the loop is not in them.
 `smf_batch` with 1, 8 and 16 threads, IPOPT warm as one process per core with its best `mu_init` for each set on one
-core (64 replans). Replans per second; no replan failed.
+core. Replans per second; on one core `smf_batch` solved 128 replans (best of 2 runs) and IPOPT 64, on 8 and 16 cores
+both all 512 (`smf_batch` best of 2). No replan failed.
 
 | set | IPOPT mu_init | 1 core: smf_batch | IPOPT | ratio | 8 cores: smf_batch | IPOPT x8 | ratio | 16 cores: smf_batch | IPOPT x16 | ratio |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -209,8 +216,11 @@ core (64 replans). Replans per second; no replan failed.
 
 ## Limits
 
-- One size of change (1.5%), one machine, one core per loop. A robot that misses or fails a replan is moved off its
-  old plan again at the next step, as in the earlier loops; the loop does not simulate what it does in between.
+- One size of change (1.5%), one machine, one core per loop. A robot that misses or fails a replan starts its next
+  one from the same point of its old plan with new random moves, as in the earlier loops; the loop does not simulate
+  what it does in between.
+- The loops without random moves and the reruns that count the warm-start retries ran as a job for counts, not for
+  timing; only their counts are quoted.
 - The quadrotor's and the truck's receding problems minimise effort over a fixed time, not time. A receding horizon
   that keeps a time objective needs a cost on the distance to the goal at the end of the horizon, a new block type,
   which this run does not have.

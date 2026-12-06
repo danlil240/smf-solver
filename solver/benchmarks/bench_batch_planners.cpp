@@ -733,8 +733,8 @@ void run_mpc(DataFile &d, const Arguments &a) {
         csv = std::fopen(a.csv.c_str(), "a");
         if (!csv) throw std::runtime_error("cannot write " + a.csv);
         if (empty)
-            std::fputs("solver,planner,intervals,seed,step,status,iterations,objective,violation,seconds,warm_retries\n",
-                       csv);
+            std::fputs(
+                "solver,planner,intervals,seed,step,status,iterations,objective,violation,seconds,warm_retries\n", csv);
     }
     Checker check(d); // reads the problems of d as they are when it is called
     std::vector<Solved> plans;
