@@ -341,7 +341,7 @@ inline std::optional<Control> ipopt_plugin_control(const Ma97Options &opt = Ma97
 /// SMF_IPM_ABORT=1 (inertia learning + early abort), SMF_IPM_REANALYSE=1,
 /// SMF_IPM_STATIC=off|fallback|regularized, SMF_IPM_STATIC_ZERO=1,
 /// SMF_IPM_SCALAR=1 (IpmControl::scalar_shift 1e-8; a value below 1 is the
-/// shift itself).
+/// shift itself) or auto (1e-8 with IpmControl::scalar_auto).
 inline IpmControl ipopt_plugin_ipm_control()
 {
     const auto flag = [](const char *name) {
@@ -362,7 +362,12 @@ inline IpmControl ipopt_plugin_ipm_control()
         else
             ipm.static_mode = StaticMode::Off;
         ipm.static_as_zero = flag("SMF_IPM_STATIC_ZERO");
-        if (const char *sc = std::getenv("SMF_IPM_SCALAR"); sc != nullptr)
+        if (const char *sc = std::getenv("SMF_IPM_SCALAR"); sc != nullptr && std::strcmp(sc, "auto") == 0)
+        {
+            ipm.scalar_shift = 1e-8;
+            ipm.scalar_auto = true;
+        }
+        else if (sc != nullptr)
             if (const double shift = std::atof(sc); shift > 0.0)
                 ipm.scalar_shift = shift < 1.0 ? shift : 1e-8;
         return ipm;

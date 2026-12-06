@@ -57,6 +57,10 @@ extern "C"
 #define SMF_SLACK_ON             1
 #define SMF_SLACK_AUTO           2
 
+#define SMF_SCALAR_OFF           0
+#define SMF_SCALAR_ON            1
+#define SMF_SCALAR_AUTO          2
+
 typedef struct smf_ipm_session_s* smf_ipm_session_t;
 
 typedef struct
@@ -76,7 +80,8 @@ typedef struct
    double u;
    double small;
    double multiplier;
-   int    reserved_i[8];
+   int    scalar;
+   int    reserved_i[7];
    double reserved_d[8];
 } smf_ipm_control_t;
 
@@ -103,7 +108,8 @@ typedef struct
    double  analyse_seconds;
    double  factor_seconds;
    double  solve_seconds;
-   int     reserved_i[8];
+   int     scalar_path;
+   int     reserved_i[7];
    double  reserved_d[8];
 } smf_ipm_info_t;
 

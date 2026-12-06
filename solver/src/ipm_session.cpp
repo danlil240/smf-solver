@@ -385,7 +385,8 @@ bool IpmSession::try_scalar() {
   if (!(ipm_.scalar_shift > 0.0) || scalar_off_ || ipm_.static_mode != StaticMode::Off || ipm_.reanalyse ||
       !ak_ || ak_->slack || factor_ctrl_.matrix_type == MatrixType::RealSymmetricPositiveDefinite ||
       (factor_ctrl_.reg_diag_sign != nullptr && factor_ctrl_.reg_diag_tol > 0.0) ||
-      (factor_ctrl_.scaling != ScalingMethod::None && factor_ctrl_.scaling != ScalingMethod::UserSupplied))
+      (factor_ctrl_.scaling != ScalingMethod::None && factor_ctrl_.scaling != ScalingMethod::UserSupplied &&
+       !(factor_ctrl_.scaling == ScalingMethod::Auto && ak_->matching_scale.empty())))
     return false;
   const auto t0 = std::chrono::steady_clock::now();
   const CscLower& A = ak_->cleaned;
@@ -398,6 +399,12 @@ bool IpmSession::try_scalar() {
     for (std::size_t k = 0; k < mat_.values.size(); ++k)
       if (const Int c = ak_->orig_to_clean_idx[k]; c >= 0)
         scalar_values_[static_cast<std::size_t>(c)] += mat_.values[k];
+  }
+  // The automatic rule: off where inequality slack pairs are a large share
+  // of the rows. The pattern decides it, so it holds for every history.
+  if (scalar_diag_.empty() && ipm_.scalar_auto && slack_pairs_reach(A, factor_ctrl_.slack_min_share)) {
+    scalar_unusable_ = scalar_off_ = true;
+    return false;
   }
   if (!scalar_analysed_) {
     // A matching order pairs a constraint with a variable, which the

@@ -2,6 +2,7 @@
 
 #include "smf/ipm_session.hpp"
 #include "smf/scalar_ldlt.hpp"
+#include "smf/slack_elimination.hpp"
 
 #include <gtest/gtest.h>
 
@@ -18,13 +19,13 @@ namespace {
 
 // [H J^T; J 0], H diagonal plus a few couplings, J with an entry of size
 // `jac` in its own column per row and two random ones.
-CscLower saddle(Int nx, Int m, unsigned seed, double jac = 1.0, double first_h = 0.0) {
+CscLower saddle(Int nx, Int m, unsigned seed, double jac = 1.0, double first_h = 0.0, Int stride = 3) {
     std::mt19937 gen(seed);
     std::uniform_real_distribution<double> val(-1.0, 1.0);
     std::uniform_int_distribution<Int> col(0, nx - 1);
     std::map<std::pair<Int, Int>, double> e; // (col, row)
     for (Int j = 0; j < nx; ++j) e[{j, j}] = 4.0 + val(gen);
-    for (Int j = 0; j + 1 < nx; j += 3) e[{j, j + 1}] = val(gen);
+    for (Int j = 0; j + 1 < nx; j += stride) e[{j, j + 1}] = val(gen);
     if (first_h != 0.0) e[{0, 0}] = first_h;
     for (Int i = 0; i < m; ++i) {
         for (int k = 0; k < 2; ++k) e[{col(gen), nx + i}] = 0.3 * jac * val(gen);
@@ -250,6 +251,53 @@ TEST(IpmScalar, NotWithDiagonalRegularization) {
     ASSERT_EQ(s.solve(b.data(), 2, 1), 0);
     EXPECT_NEAR(b[0], 0.5, 1e-12);
     EXPECT_NEAR(b[1], -0.5, 1e-12);
+}
+
+// saddle() with a slack/multiplier pair for the first `pairs` variables:
+// rows n + 2k (slack) and n + 2k + 1 (multiplier of x_k - s_k).
+CscLower with_slacks(Int nx, Int m, Int pairs, unsigned seed) {
+    // Every variable coupled: one in a single constraint is a pair too.
+    const CscLower K = saddle(nx, m, seed, 1.0, 0.0, 1);
+    CscLower A;
+    A.n = K.n + 2 * pairs;
+    A.col_ptr.push_back(0);
+    const auto add = [&](Int r, double v) {
+        A.row_idx.push_back(r);
+        A.values.push_back(v);
+    };
+    for (Int c = 0; c < A.n; ++c) {
+        if (c < K.n) {
+            for (Int p = K.col_ptr[static_cast<std::size_t>(c)]; p < K.col_ptr[static_cast<std::size_t>(c) + 1]; ++p)
+                add(K.row_idx[static_cast<std::size_t>(p)], K.values[static_cast<std::size_t>(p)]);
+            if (c < pairs) add(K.n + 2 * c + 1, 1.0);
+        } else if ((c - K.n) % 2 == 0) {
+            add(c, 2.0);
+            add(c + 1, -1.0);
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
+TEST(IpmScalar, AutoStaysOffWhereSlackPairsAreMany) {
+    const CscLower few = with_slacks(kNx, kM, 5, 11), many = with_slacks(kNx, kM, 30, 12);
+    EXPECT_FALSE(slack_pairs_reach(few, 0.2));
+    EXPECT_TRUE(slack_pairs_reach(few, 0.1));
+    EXPECT_TRUE(slack_pairs_reach(many, 0.2));
+    EXPECT_FALSE(slack_pairs_reach(with_slacks(kNx, kM, 0, 11), 0.1));
+    IpmControl on = scalar_on(), automatic = scalar_on();
+    automatic.scalar_auto = true;
+    const auto path = [](const CscLower &A, const IpmControl &ipm) {
+        IpmSession s;
+        EXPECT_EQ(s.analyse(A, {}, ipopt_like(), ipm), ErrorCode::Success);
+        EXPECT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+        EXPECT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+        return s.info().scalar_path;
+    };
+    EXPECT_EQ(path(few, on), 1);
+    EXPECT_EQ(path(few, automatic), 1);
+    EXPECT_EQ(path(many, on), 1);
+    EXPECT_EQ(path(many, automatic), 0);
 }
 
 TEST(IpmScalar, PartialSolvesUseTheMultifrontalFactor) {
