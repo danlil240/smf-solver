@@ -44,7 +44,14 @@ import sys
 import tempfile
 from typing import Any, Iterable, Optional, Sequence
 
-import numpy as np
+try:
+    import numpy as np
+except ModuleNotFoundError as e:
+    if e.name != "numpy":
+        raise
+    raise ModuleNotFoundError(
+        "smf_solver.batch needs NumPy (and CasADi for batch.compile); install them with "
+        "pip install \"smf-solver[batch]\" or pip install numpy casadi", name=e.name) from e
 
 from . import _find_library, _load_dll_with_dir
 

@@ -15,7 +15,14 @@ compiles the blocks and solves with them.
 import pathlib
 import re
 
-import casadi as ca
+try:
+    import casadi as ca
+except ModuleNotFoundError as e:
+    if e.name != "casadi":
+        raise
+    raise ModuleNotFoundError(
+        "smf_solver.batch needs CasADi to compile blocks; install it with "
+        "pip install \"smf-solver[batch]\" or pip install casadi", name=e.name) from e
 
 # What a CasADi instruction becomes: a, b are its inputs.
 _OPS = {
