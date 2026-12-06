@@ -93,6 +93,41 @@ jobs:
           cat smf_stats.log
           grep -q '\[smf_ma97\]' smf_stats.log
 
+      - name: The batch extra in a fresh environment
+        run: |
+          whl=$(ls dist/*.whl)
+          cd "$RUNNER_TEMP"
+          # Without the extra: the package imports, smf_solver.batch says what to install.
+          python -m venv plain
+          plain/bin/python -m pip install "$GITHUB_WORKSPACE/$whl"
+          plain/bin/python - <<'EOF'
+          import smf_solver
+          try:
+              import numpy
+          except ImportError:
+              pass
+          else:
+              raise SystemExit("numpy is installed without the batch extra")
+          try:
+              from smf_solver import batch
+          except ImportError as e:
+              print(e)
+              assert e.name == "numpy" and "smf-solver[batch]" in str(e), e
+          else:
+              raise SystemExit("smf_solver.batch imported without NumPy")
+          EOF
+          # With the extra: NumPy and CasADi come along and the blocks compile.
+          python -m venv extra
+          extra/bin/python -m pip install "$GITHUB_WORKSPACE/$whl[batch]"
+          extra/bin/python - <<'EOF'
+          import casadi as ca
+          from smf_solver import batch
+          z = ca.SX.sym("z", 2)
+          blocks = batch.compile([batch.Block("b", z, objective=ca.sumsqr(z))])
+          assert blocks["b"].num_vars == 2
+          print("smf_batch with the extra:", batch.instruction_set(), batch.library_path())
+          EOF
+
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-linux-x86_64
