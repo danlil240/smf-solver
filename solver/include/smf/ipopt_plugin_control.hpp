@@ -246,6 +246,40 @@ inline SlackElimination plugin_slack_elimination()
 /// (2.90 GF, 8T refactorization 34.7 -> 26.0 ms).
 inline constexpr int kIpoptExpectedRefactors = 25;
 
+/// Control::cascade_stop_ratio in the plugin: a factorization stops once its
+/// front work would pass this many times the delay-free work, and at least
+/// Control::cascade_stop_min_work (1e11), and IPOPT gets MA97's singular
+/// warning (flag 7), on which it raises its regularization and refactors.
+/// Mittelmann dirichlet_120 (linear objective, no variable bounds) with
+/// neg_curv_test_tol: IPOPT resets the constraint multipliers to zero when it
+/// leaves the restoration phase, so the next KKT has a Hessian of zeros, and
+/// nothing on the diagonal of its 53,881 x rows that only 241 constraints
+/// couple (rank at most 723 of 54,363). Every x column is delayed towards
+/// the root, which heads for a dense 54k x 54k front (23 GB); smf, MA57 and
+/// MA97 all passed 10 GB on that matrix. The cascades IPOPT runs into on the
+/// Mittelmann and PGLib sets stay below both limits: at most 138 times the
+/// delay-free work (qcqp1000-2c), and at most 5e10 front work.
+inline constexpr double kPluginCascadeStopRatio = 32.0;
+
+/// The cascade stop in force: kPluginCascadeStopRatio, or
+/// SMF_PLUGIN_CASCADE_STOP (a positive ratio; "off": no stop), and the floor
+/// SMF_PLUGIN_CASCADE_STOP_MIN_WORK (a positive front work) for experiments
+/// and tests. Read with the rest of the control block (apply_ma97_options).
+inline void plugin_cascade_stop(Control &out_ctrl)
+{
+    out_ctrl.cascade_stop_ratio = kPluginCascadeStopRatio;
+    if (const char *v = std::getenv("SMF_PLUGIN_CASCADE_STOP"); v != nullptr && *v != '\0')
+    {
+        const double r = std::atof(v);
+        if (std::strcmp(v, "off") == 0)
+            out_ctrl.cascade_stop_ratio = -1.0;
+        else if (r > 0.0)
+            out_ctrl.cascade_stop_ratio = r;
+    }
+    if (const char *v = std::getenv("SMF_PLUGIN_CASCADE_STOP_MIN_WORK"); v != nullptr && std::atof(v) > 0.0)
+        out_ctrl.cascade_stop_min_work = std::atof(v);
+}
+
 /// Apply one MA97 control block to `ctrl`, as the plugin does at every
 /// analyse, factor and solve call: the mapped fields above plus the plugin's
 /// fixed settings (expected_refactors = kIpoptExpectedRefactors, Control::delay_budget =
@@ -280,6 +314,7 @@ inline bool apply_ma97_options(Control &out_ctrl, const Ma97Options &opt, int de
     // No delay budget: delays are never traded for static pivots (inexact
     // inertia), except through the plugin's test seam.
     out_ctrl.delay_budget = delay_budget;
+    plugin_cascade_stop(out_ctrl);
 
     switch (opt.ordering)
     {

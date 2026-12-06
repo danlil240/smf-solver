@@ -141,6 +141,7 @@ Plugin settings come from environment variables, each read once per process:
 | `SMF_SLACK_ELIM=on` | Slack-pair elimination, see below |
 | `SMF_IPM_SCALAR=1` | Shifted scalar factorization for small, very sparse problems, see below |
 | `SMF_PLUGIN_STATS=1` | Call statistics on stderr (`2`: one line per factorization) |
+| `SMF_PLUGIN_CASCADE_STOP` | A factorization whose delayed pivots would take its work past this many times the work without them (and past 1e11) stops and is reported to IPOPT as singular, so IPOPT shifts the matrix. Default 32; `off`: never stop |
 | `SMF_ANALYSIS_CACHE=0` | No analysis cache, see below (`k`: keep at most `k` analyses; default 4) |
 | `SMF_ANALYSIS_CACHE_MB` | Memory the analysis cache may keep, in MiB (default 256) |
 

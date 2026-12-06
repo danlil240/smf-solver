@@ -1011,6 +1011,142 @@ TEST(Ma97PluginRuntime, Mc64RequestAfterDelayCascadeIsHonoured) {
     sym.finalise(&akeep, &fkeep);
 }
 
+namespace {
+
+// IPOPT's augmented KKT of an inequality-constrained problem whose variables
+// have no bounds, 0-based lower CSC: unknowns x (a g x g grid), slacks s (m),
+// multipliers y (m):
+//   [ H        .      J^T ]
+//   [ .      Sigma    -I  ]
+//   [ J       -I       0  ]
+// H has the 5-point grid pattern, each x is in three of the m constraints.
+// set_hessian(d, o): every H diagonal entry d, every off-diagonal one o.
+struct GridKkt {
+    int g = 0, nx = 0, m = 0, n = 0;
+    std::vector<int> ptr, row;
+    std::vector<double> val;
+    std::vector<int> h_diag, h_off;  // entries of H in val
+    GridKkt(int g_, int m_) : g(g_), nx(g_ * g_), m(m_), n(g_ * g_ + 2 * m_) {
+        ptr.push_back(0);
+        for (int j = 0; j < nx; ++j) {
+            h_diag.push_back(static_cast<int>(row.size()));
+            row.push_back(j);
+            val.push_back(0.0);
+            if ((j + 1) % g != 0) {
+                h_off.push_back(static_cast<int>(row.size()));
+                row.push_back(j + 1);
+                val.push_back(0.0);
+            }
+            if (j + g < nx) {
+                h_off.push_back(static_cast<int>(row.size()));
+                row.push_back(j + g);
+                val.push_back(0.0);
+            }
+            for (int k = 0; k < m; ++k)
+                if ((j + 3 * k) % m < 3) {
+                    row.push_back(nx + m + k);
+                    val.push_back(1.0 + 0.25 * ((j + k) % 4));
+                }
+            ptr.push_back(static_cast<int>(row.size()));
+        }
+        for (int k = 0; k < m; ++k) {  // s_k: Sigma_k, and -1 to y_k
+            row.push_back(nx + k);
+            val.push_back(0.5 + 0.1 * k);
+            row.push_back(nx + m + k);
+            val.push_back(-1.0);
+            ptr.push_back(static_cast<int>(row.size()));
+        }
+        for (int k = 0; k < m; ++k) {  // y_k: -delta_c = 0
+            row.push_back(nx + m + k);
+            val.push_back(0.0);
+            ptr.push_back(static_cast<int>(row.size()));
+        }
+    }
+    void set_hessian(double d, double o) {
+        for (int p : h_diag) val[static_cast<std::size_t>(p)] = d;
+        for (int p : h_off) val[static_cast<std::size_t>(p)] = o;
+    }
+};
+
+} // namespace
+
+// A KKT matrix with a zero Hessian on variables without bounds has a null
+// space of dimension about nx - m: no x pivot passes the threshold test, every
+// x column is delayed up the tree, and the fronts grow towards one dense
+// nx x nx root (Mittelmann dirichlet_120 after IPOPT's restoration phase:
+// past 30 GB). The plugin stops such a factorization at its cascade limit
+// (Control::cascade_stop_ratio) and reports MA97's singular warning, flag 7,
+// without a factor: a solve with it is refused. IPOPT then adds delta_w, and
+// that matrix factors as usual. The stop's floor is lowered from 1e11 to 1e9
+// front work so that a small matrix reaches it.
+TEST(Ma97PluginRuntime, ZeroHessianCascadeStopsAsSingular) {
+    PluginSymbols sym;
+    ASSERT_TRUE(sym.load());
+    struct MinWork {
+        static void set(const char *value) {
+#ifdef _WIN32
+            _putenv_s("SMF_PLUGIN_CASCADE_STOP_MIN_WORK", value != nullptr ? value : "");
+#else
+            if (value != nullptr) setenv("SMF_PLUGIN_CASCADE_STOP_MIN_WORK", value, 1);
+            else unsetenv("SMF_PLUGIN_CASCADE_STOP_MIN_WORK");
+#endif
+        }
+        MinWork() { set("1e9"); }
+        ~MinWork() { set(nullptr); }
+    } min_work;
+
+    GridKkt kkt(64, 8);
+    const int n = kkt.n;
+    ma97_control_d ctrl{};
+    sym.default_control(&ctrl);
+    ctrl.f_arrays = 0;
+    ctrl.u = 1e-8;  // IPOPT's ma97_u
+    void *akeep = nullptr;
+    void *fkeep = nullptr;
+    ma97_info_d info{};
+    sym.analyse(1, n, kkt.ptr.data(), kkt.row.data(), nullptr, &akeep, &ctrl, &info, nullptr);
+    ASSERT_EQ(info.flag, 0);
+    const auto factor = [&](const char *what) {
+        sym.factor(4, kkt.ptr.data(), kkt.row.data(), kkt.val.data(), &akeep, &fkeep, &ctrl, &info, nullptr);
+        std::printf("[zero-H] %-22s flag %d neg %d delays %d maxfront %d\n", what, info.flag, info.num_neg,
+                    info.num_delay, info.maxfront);
+    };
+    std::vector<double> x(static_cast<std::size_t>(n), 1.0);
+    ma97_info_d sinfo{};
+
+    // H = grid Laplacian + I: positive definite, no delays, inertia (nx + m, m).
+    kkt.set_hessian(5.0, -1.0);
+    factor("Laplacian + I");
+    ASSERT_EQ(info.flag, 0);
+    EXPECT_EQ(info.num_neg, kkt.m);
+    EXPECT_EQ(info.num_delay, 0);
+    sym.solve(0, 1, x.data(), n, &akeep, &fkeep, &ctrl, &sinfo);
+    EXPECT_EQ(sinfo.flag, 0);
+
+    // H = 0: the cascade stop, flag 7, no factor to solve with. The stop
+    // comes before the root front (nx rows) is built. (Without it: the
+    // root front of 4107 rows, rank 622 of 4112, and a factor that solves.)
+    kkt.set_hessian(0.0, 0.0);
+    factor("zero Hessian");
+    EXPECT_EQ(info.flag, 7);
+    EXPECT_GT(info.num_delay, kkt.nx / 4);
+    EXPECT_LT(info.maxfront, kkt.nx);
+    std::fill(x.begin(), x.end(), 1.0);
+    sym.solve(0, 1, x.data(), n, &akeep, &fkeep, &ctrl, &sinfo);
+    EXPECT_LT(sinfo.flag, 0);
+
+    // IPOPT's answer, delta_w = 1e-4 on the diagonal: factors as usual.
+    kkt.set_hessian(1e-4, 0.0);
+    factor("delta_w = 1e-4");
+    ASSERT_EQ(info.flag, 0);
+    EXPECT_EQ(info.num_neg, kkt.m);
+    std::fill(x.begin(), x.end(), 1.0);
+    sym.solve(0, 1, x.data(), n, &akeep, &fkeep, &ctrl, &sinfo);
+    EXPECT_EQ(sinfo.flag, 0);
+
+    sym.finalise(&akeep, &fkeep);
+}
+
 // ---------------------------------------------------------------------------
 // PGLib AC-OPF IPOPT captures replayed through the plugin.
 // ---------------------------------------------------------------------------
