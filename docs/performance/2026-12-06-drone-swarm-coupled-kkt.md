@@ -7,7 +7,8 @@ and MUMPS?
 
 **Verdict: smf holds up, with one small loss.**
 - **Large swarms (12 and 24 drones):** smf is the fastest solver. Per factorization it beats MA57 1.2-1.7x on one
-  core, and 3.4-8.8x with 8 cores against MA57's best. MUMPS does not solve any swarm of six or more drones.
+  core, and 3.4-8.8x with 8 cores against MA57's best. CasADi's bundled MUMPS (IPOPT's default MUMPS
+  settings) does not solve any swarm of six or more drones, at 8 threads or at 1.
 - **New loss, small swarms on one core:** at 6 drones IPOPT+smf spends more time in the linear solver than
   IPOPT+MA57 (1.53 s against 1.06 s at N = 100). The cause is the back-solve, not the factorization, and all of it
   is the plugin's slack-pair elimination (`SMF_SLACK_ELIM=auto`), which arms on these problems. With elimination
@@ -42,7 +43,7 @@ Every solve that converged ended at the same objective for all solvers (to 6 dig
   (`tol=1e-8`, `max_iter=3000`, `max_cpu_time=600`). The smf runs use the suite's default, `SMF_SLACK_ELIM=auto`,
   unless a row says `off`.
 - At 8 threads, smf and MA57 ran 3 times per cell (median shown; repeats agree within 1-3%), MUMPS once. At 1
-  thread, one run.
+  thread, one run (MUMPS only at D = 6 and 12, N = 50).
 - The linear solver's time is IPOPT's `PDSystemSolverTotal` (factorization, back-solves and IPOPT's own work
   around them). Factorization time is IPOPT's `LinearSystemFactorization`, which IPOPT's MUMPS interface does not
   fill in. "Trials" is IPOPT's count of factorizations, inertia corrections included.
@@ -77,9 +78,11 @@ Factorization time per factorization (ms), and the linear solver's total (s):
   pairs (the others: D = 3, N = 100 at 8 threads, 34 against 27; D = 24, N = 100, 131 against 116 at 1 thread and
   the capped MA57 run at 8). The D = 24 cells ask for about two factorizations per iteration (inertia corrections) with
   either solver, so this is the problem, not a solver.
-- **MUMPS** solves the 3-drone swarm (slowest of the three), and fails everything from 6 drones up: IPOPT wanders
-  for 350-2900 iterations until the CPU limit (D = 6, 12), and at D = 24 it manages 63 iterations (N = 50) and 5
-  (N = 100) before the limit.
+- **MUMPS** (CasADi's bundled build, IPOPT's default MUMPS options) solves the 3-drone swarm (slowest of the
+  three), and fails everything from 6 drones up: IPOPT wanders for 350-2900 iterations until the CPU limit (D = 6,
+  12). At 1 thread, so without the CPU limit counting 8 threads, it does the same: D = 6, N = 50 stops at 3000
+  iterations and D = 12, N = 50 at the CPU limit after 1401. At 8 threads on D = 24 it manages 63 iterations (N = 50)
+  and 5 (N = 100) before the limit.
 
 ## The back-solve loss on small swarms
 

@@ -11,10 +11,11 @@ Kill rule set before the run: stop if the geomean is not below 0.97x, or if any 
 **Verdict: no-go.** Of the 32 problems run, the test loses six that the default solves (elec_400, clnlbeam,
 NARX_CFy, henon_120, lane_emden_120, dirichlet_120). It makes steering_12800 60 times slower and svanberg 8 times
 slower. The geomean over the 23 problems both settings solve is **2.14x** (slower). It does not help robot_a/b/c
-either.
+either. The verdict holds for `neg_curv_test_reg=no` too, checked on four of the decisive problems (below).
 
 It also found an smf bug that is not about the test: on two of the lost problems, IPOPT+smf was killed by the
-kernel's out-of-memory killer at about 30 GB during IPOPT's restoration phase, where IPOPT+MA57 runs on (below).
+kernel's out-of-memory killer at about 30 GB during IPOPT's restoration phase. IPOPT+MA57 with the same options
+went through its own restoration phase on both and ran to the time limit (below).
 
 ## Setup
 
@@ -34,14 +35,15 @@ kernel's out-of-memory killer at about 30 GB during IPOPT's restoration phase, w
   time in the linear solver.
 - The problems whose path changed were run a second time with the arm order reversed.
 
-Records: `benchmarks/results/nct/records.jsonl` (runner `nct_nlp.py`, table `nct_score.py` in the same folder).
+Records: `benchmarks/results/nct/records.jsonl` and `records_noreg.jsonl` (runner `nct_nlp.py`, table
+`nct_score.py` in the same folder).
 
 ## Result
 
 | | `off` | `nct` |
 |---|---|---|
 | Solved (of 32) | 29 | 23 |
-| Lost against `off` | | elec_400, clnlbeam, NARX_CFy (3000-iteration cap); henon_120 (no progress in 700 s, killed by the runner); lane_emden_120, dirichlet_120 (smf out of memory) |
+| Lost against `off` | | elec_400, clnlbeam, NARX_CFy (3000-iteration cap); henon_120 (no output for 9 minutes in restoration, killed by the runner at 700 s; cause not established); lane_emden_120, dirichlet_120 (smf out of memory) |
 | Shifted geomean (10 s) of wall, 23 solved by both | 1.46 s | 3.13 s (**2.14x**) |
 | Plugin factorizations, 23 solved by both | 2318 | 4534 |
 | Same iteration count | 13 of 23 | |
@@ -55,7 +57,7 @@ Where the path changes, it mostly gets worse:
 | elec_400 | 126 -> 3000 (cap) | 305 -> 3308 | 17.7 -> 568 |
 | clnlbeam | 2586 -> 3000 (cap) | 2648 -> 4908 | 57.7 -> 119 |
 | NARX_CFy | 369 -> 3000 (cap, 163 restoration iterations) | 914 -> 3822 | 23.2 -> 169 |
-| henon_120 | 266 -> stuck in restoration at iteration 38 | 645 -> | 43.1 -> killed at 700 |
+| henon_120 | 266 -> no output after restoration iteration 38 | 645 -> | 43.1 -> killed at 700 |
 | lane_emden_120 | 84 -> restoration, out of memory | 183 -> | 25.3 -> killed at 125 |
 | dirichlet_120 | 56 -> restoration, out of memory | 119 -> | 21.7 -> killed at 266 |
 | robot_1600 | 35 -> 60 | 41 -> 73 | 0.64 -> 1.57 |
@@ -75,7 +77,10 @@ where this is the size of run-to-run noise.
 **Reproduced.** The second run of the changed problems (arm order reversed) gave the same picture: elec_400 and
 clnlbeam lost again, steering_12800 again 23 -> 1195 iterations, and qcqp1000-1nc again at the other optimum.
 robot_1600 took 85 iterations with the test (35 without), case2000 63 (53), arki0003 661 (289). The exact counts
-move between runs, but the direction does not.
+move between runs, but the direction does not. The `off` arm moves too (arki0003: 328, then 289 iterations). This
+IPOPT is stock 3.14.20, whose MA97 interface reads an uninitialised inertia count before the first accepted
+factorization (`docs/ipopt-ma97-interface-numneg.md`). That count is only read on the inertia-check path, so it
+can move the `off` arm but not the `nct` arm.
 
 **Why it loses:** the test accepts steps that IPOPT would have regularized. With `nct`, regularized iterations drop
 on several problems, for example 94 -> 24 on arki0003 and 11 -> 1 on case2000. But the steps it accepts are worse,
@@ -84,13 +89,28 @@ regularizations later (2 -> 414, 119 -> 198, 41 -> 1251 regularized iterations).
 lane_emden_120 and dirichlet_120, the problems with the most inertia corrections, it ends in IPOPT's restoration
 phase and never comes out. The factorizations the test saves are the cheap part. The iterations it costs are not.
 
+**Without the primal regularization in the test** (`neg_curv_test_reg=no`, IPOPT's original form), on four of the
+problems that decided the verdict:
+
+| Problem | `off` | `nct`, `reg=yes` | `nct`, `reg=no` |
+|---|---|---|---|
+| elec_400 | 126 iterations, 17.6 s | 3000 (cap) | **lost**: "Error in step computation" after 2229 iterations |
+| clnlbeam | 2586, 57.6 s | 3000 (cap) | **lost**: 3000 (cap) |
+| steering_12800 | 23, 0.93 s | 1195, 56.5 s | 23, 0.94 s |
+| svanberg | 34, 3.29 s | 314, 26.4 s | 55, 4.81 s |
+
+`reg=no` avoids the steering_12800 blow-up but still loses elec_400 and clnlbeam, so it fails the same kill rule.
+
 ## smf runs out of memory where MA57 does not
 
-lane_emden_120 and dirichlet_120 with the test were killed by the kernel's out-of-memory killer. The kernel log has
+lane_emden_120 and dirichlet_120 with the test were killed by the kernel's out-of-memory killer. henon_120 may be
+the same problem short of the limit: its last iteration did not return for 9 minutes. That was not checked. The kernel log has
 three kills of `ipopt` (lane_emden_120 once, dirichlet_120 twice), each at about 29.5 GB resident on a 32 GB machine,
 all during IPOPT's restoration phase. A rerun with line-buffered output and the exit code: dirichlet_120 with smf
 was killed again (signal 9, at restoration iteration 37). With CoinHSL MA57 and the same options, both problems
-ran to the 600 s wall limit without trouble (lane_emden_120 136 iterations, dirichlet_120 264). lane_emden_120 with
+ran to the 600 s wall limit (lane_emden_120 136 iterations, 4 of them in restoration; dirichlet_120 264, 106 in
+restoration). MA57's path differs from smf's, so it did not factor the same matrices; it shows only that the
+restoration phase of these problems does not have to blow up. lane_emden_120 with
 smf took another path in that rerun and also ran to 600 s (2311 iterations), so the blow-up depends on the matrix
 reached.
 
