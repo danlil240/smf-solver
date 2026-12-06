@@ -306,6 +306,7 @@ void change(DataFile &d, const std::vector<Result> &old, const std::string &kind
 struct Solved {
     int status = 0; ///< 0 solved, 1 acceptable level, 2 failed, 3 out of time (failed too)
     int iterations = 0, restoration = 0, starts = 1;
+    int warm_retries = 0; ///< smf_batch: warm starts begun again with a larger barrier parameter (--mpc)
     double seconds = 0.0; ///< of this problem alone (IPOPT, --single, --mpc)
     std::vector<double> x;
     std::vector<double> row_mult, x_lower_mult, x_upper_mult; ///< as in Result
@@ -716,7 +717,9 @@ void run_mpc(DataFile &d, const Arguments &a) {
             const auto begin = Clock::now();
             const Result r = std::move(solver.solve(std::span(&p, 1)).at(0));
             const double t = seconds(begin);
-            return to_solved(r, t);
+            Solved s = to_solved(r, t);
+            s.warm_retries = static_cast<int>(solver.stats().warm_retries);
+            return s;
         }
 #if defined(SMF_HAS_IPOPT)
         return (is_warm ? *warm : *cold).solve(i);
@@ -730,7 +733,8 @@ void run_mpc(DataFile &d, const Arguments &a) {
         csv = std::fopen(a.csv.c_str(), "a");
         if (!csv) throw std::runtime_error("cannot write " + a.csv);
         if (empty)
-            std::fputs("solver,planner,intervals,seed,step,status,iterations,objective,violation,seconds\n", csv);
+            std::fputs("solver,planner,intervals,seed,step,status,iterations,objective,violation,seconds,warm_retries\n",
+                       csv);
     }
     Checker check(d); // reads the problems of d as they are when it is called
     std::vector<Solved> plans;
@@ -741,7 +745,7 @@ void run_mpc(DataFile &d, const Arguments &a) {
         if (plans.back().status >= 2) throw std::runtime_error("the first plan of a robot failed");
     }
     std::vector<double> latency;
-    long iterations = 0, retries = 0;
+    long iterations = 0, retries = 0, warm_retries = 0;
     int failed = 0, late = 0;
     for (int step = 1; step <= a.mpc; ++step) {
         for (const char *key : {"old_x", "old_mult", "old_zl", "old_zu"}) d.doubles.erase(key);
@@ -754,12 +758,13 @@ void run_mpc(DataFile &d, const Arguments &a) {
             latency.push_back(s.seconds);
             iterations += s.iterations;
             retries += s.starts > 1;
+            warm_retries += s.warm_retries;
             double objective = 0.0, violation = 0.0;
             check(i, s.x, objective, violation);
             if (csv)
-                std::fprintf(csv, "%s,%s,%d,%d,%d,%d,%d,%.12g,%.2e,%.6f\n", a.solver.c_str(), d.planner.c_str(),
+                std::fprintf(csv, "%s,%s,%d,%d,%d,%d,%d,%.12g,%.2e,%.6f,%d\n", a.solver.c_str(), d.planner.c_str(),
                              d.intervals, d.first_seed + i, step, s.status, s.iterations, objective, violation,
-                             s.seconds);
+                             s.seconds, s.warm_retries);
             if (s.status >= 2) {
                 ++failed;
                 late += s.status == 3;
@@ -778,11 +783,11 @@ void run_mpc(DataFile &d, const Arguments &a) {
     const double n = static_cast<double>(std::max<std::size_t>(sorted.size(), 1));
     std::printf("%s, mpc: %d robots x %d steps (%s, size %g); analysis %.1f ms, first plans %.2f ms each; replans: "
                 "mean %.3f ms, median %.3f ms, 95th %.3f ms, 99th %.3f ms, max %.3f ms; %.2f iterations; %ld second "
-                "starts; %d failed (%d out of time)\n",
+                "starts; %ld warm retries; %d failed (%d out of time)\n",
                 a.solver.c_str(), d.count, a.mpc, kind.c_str(), a.size, 1e3 * analysis, 1e3 * first / d.count,
                 1e3 * sum / n, 1e3 * quantile(0.5), 1e3 * quantile(0.95), 1e3 * quantile(0.99),
-                1e3 * (sorted.empty() ? 0.0 : sorted.back()), static_cast<double>(iterations) / n, retries, failed,
-                late);
+                1e3 * (sorted.empty() ? 0.0 : sorted.back()), static_cast<double>(iterations) / n, retries,
+                warm_retries, failed, late);
 }
 
 Arguments parse(int argc, char **argv) {
