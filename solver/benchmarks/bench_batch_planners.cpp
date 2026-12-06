@@ -22,6 +22,7 @@
 //   solutions
 //   --mpc steps [--size s]        each problem is a robot that plans, follows its plan for one interval and plans
 //                                 again from where it is, `steps` times (see run_mpc())
+//   --receding                    with --mpc: a horizon of fixed length that moves on (change() with `shift`)
 //
 // The time of smf_batch includes the analysis, which IPOPT repeats for every problem.
 #include "planner_blocks.hpp"
@@ -165,7 +166,11 @@ Structure structure(const DataFile &d) {
 //   obstacles  every obstacle coordinate moves by up to `size` metres (car: the side offset of its four
 //              obstacles, by up to `size` times the half width of the track, 0.18 m);
 //   advance    the robot has followed the old plan for one interval, which is resampled on the time that is left, and
-//              then both of the above.
+//              then both of the above;
+//   shift      the same with a horizon of fixed length that moves on by one interval: the time step stays, the plan
+//              and its multipliers move by one stage, and the last stage repeats the old one. Where the final time is
+//              a variable (quadrotor, truck), it is fixed at the old plan's, so the goal stays at the end of the
+//              horizon and the objective keeps only its effort terms.
 // The car has no initial state (a periodic lap), so it has only `obstacles`.
 
 /// Where the stages of a planner are, in the numbering of batch_planners.py.
@@ -211,10 +216,11 @@ Layout layout(const DataFile &d) {
     return q;
 }
 
-/// The variables v of a plan after the first interval: stage k gets what the old plan had at stage 1 + k (N - 1) / N.
-void resample(const Layout &q, double *v, int size) {
+/// The variables v of a plan after the first interval: stage k gets what the old plan had at stage 1 + k keep. With
+/// keep = (N - 1) / N the plan is stretched over the time that is left; with keep = 1 it moves by one stage, and the
+/// last stage repeats the old plan's last state and input.
+void resample(const Layout &q, double *v, int size, double keep) {
     const std::vector<double> old(v, v + size);
-    const double keep = 1.0 - 1.0 / q.N;
     for (int k = 0; k <= q.N; ++k) {
         const double at = k == q.N ? q.N : 1.0 + k * keep;
         const int a = std::min(static_cast<int>(at), q.N - 1);
@@ -229,9 +235,8 @@ void resample(const Layout &q, double *v, int size) {
 }
 
 /// The same for the multipliers of rows that belong to stages.
-void resample(const Layout &q, const Layout::Rows &r, double *y) {
+void resample(const Layout::Rows &r, double *y, double keep) {
     const std::vector<double> old(y + r.begin, y + r.begin + r.width * r.stages);
-    const double keep = 1.0 - 1.0 / q.N;
     const int last = r.stages - 1;
     for (int k = 0; k <= last; ++k) {
         const double at = std::min(1.0 + (k + r.first) * keep - r.first, static_cast<double>(last));
@@ -248,8 +253,9 @@ void resample(const Layout &q, const Layout::Rows &r, double *y) {
 void change(DataFile &d, const std::vector<Result> &old, const std::string &kind, double size,
             std::uint64_t seed = 77777) {
     const Layout q = layout(d);
-    if (kind != "obstacles" && (q.states.empty() || (kind != "state" && kind != "advance")))
+    if (kind != "obstacles" && (q.states.empty() || (kind != "state" && kind != "advance" && kind != "shift")))
         throw std::runtime_error("no change " + kind + " for " + d.planner);
+    const bool moves = kind == "advance" || kind == "shift";
     const auto at = [](int problem, int n) { return static_cast<std::size_t>(problem) * static_cast<std::size_t>(n); };
     std::vector<double> &xs = d.doubles["old_x"], &ys = d.doubles["old_mult"], &zl = d.doubles["old_zl"],
                         &zu = d.doubles["old_zu"], &lbx = d.doubles.at("lbx"), &ubx = d.doubles.at("ubx"),
@@ -269,10 +275,14 @@ void change(DataFile &d, const std::vector<Result> &old, const std::string &kind
             return static_cast<double>((z ^ (z >> 31)) >> 11) * 0x1.0p-52 - 1.0;
         };
         double *x = &xs[at(i, d.num_vars)];
-        if (kind == "advance") {
-            for (double *v : {x, &zl[at(i, d.num_vars)], &zu[at(i, d.num_vars)]}) resample(q, v, d.num_vars);
-            for (const Layout::Rows &r : q.rows) resample(q, r, &ys[at(i, d.num_rows)]);
-            (q.free_time ? x[0] : par[at(i, d.num_params)]) *= 1.0 - 1.0 / q.N;
+        if (moves) {
+            const double keep = kind == "shift" ? 1.0 : 1.0 - 1.0 / q.N;
+            for (double *v : {x, &zl[at(i, d.num_vars)], &zu[at(i, d.num_vars)]}) resample(q, v, d.num_vars, keep);
+            for (const Layout::Rows &r : q.rows) resample(r, &ys[at(i, d.num_rows)], keep);
+            if (kind == "advance")
+                (q.free_time ? x[0] : par[at(i, d.num_params)]) *= 1.0 - 1.0 / q.N;
+            else if (q.free_time)
+                lbx[at(i, d.num_vars)] = ubx[at(i, d.num_vars)] = x[0];
         }
         if (kind != "obstacles")
             for (const int j : q.states) {
@@ -282,7 +292,7 @@ void change(DataFile &d, const std::vector<Result> &old, const std::string &kind
                     high = std::max(high, x[q.var(k, j)]);
                 }
                 const std::size_t e = at(i, d.num_vars) + static_cast<std::size_t>(q.var(0, j));
-                const double from = kind == "advance" ? x[q.var(0, j)] : lbx[e];
+                const double from = moves ? x[q.var(0, j)] : lbx[e];
                 lbx[e] = ubx[e] = from + size * (high - low) * uniform();
             }
         if (kind != "state")
@@ -516,7 +526,7 @@ private:
 struct Arguments {
     std::string file, solver = "batch", csv, linear_solver = "ma97", library, change, out;
     int threads = 1, lanes = 0, reps = 1, count = 1 << 30, skip = 0, max_iterations = 3000, attempts = 2, mpc = 0;
-    bool race = true, warm = false, single = false;
+    bool race = true, warm = false, single = false, receding = false;
     double size = 0.015, ipopt_mu = 1e-4, max_seconds = HUGE_VAL;
 };
 
@@ -642,7 +652,8 @@ void keep_first(DataFile &d, int count) {
 // that the robot is not quite where the plan said and the obstacles move. Each replan starts warm from the robot's
 // last plan and is solved alone and timed alone: with smf_batch in one lane after one analysis, with IPOPT a call of
 // its own. A robot whose replan fails keeps its last plan, as a robot would. Every solver follows its own plans, so
-// after a few steps the solvers no longer solve the same problems.
+// after a few steps the solvers no longer solve the same problems. With --receding the change is `shift`: the horizon
+// keeps its length and moves on by one interval, instead of ending at the same time (the goal) at every step.
 
 Result as_result(const Solved &s) {
     Result r;
@@ -656,33 +667,50 @@ Result as_result(const Solved &s) {
 }
 
 void run_mpc(DataFile &d, const Arguments &a) {
-    const std::string kind = d.planner == "car" ? "obstacles" : "advance";
+    const std::string kind = d.planner == "car" ? "obstacles" : a.receding ? "shift" : "advance";
     keep_first(d, a.count);
     std::unique_ptr<BatchSolver> batch, first_batch; // the replans', and the first plans' without a time limit
 #if defined(SMF_HAS_IPOPT)
     std::unique_ptr<Ipopt> cold, warm;
 #endif
-    double analysis = 0.0;
-    if (a.solver == "batch") {
-        Options o = options(a);
-        o.threads = 1;
-        o.lanes = 1; // one robot, one problem
-        const auto begin = Clock::now();
-        batch = std::make_unique<BatchSolver>(structure(d), d.problem(0), o);
-        analysis = seconds(begin);
-        o.max_seconds = HUGE_VAL;
-        if (std::isfinite(a.max_seconds)) first_batch = std::make_unique<BatchSolver>(structure(d), d.problem(0), o);
-    } else {
+    if (a.solver != "batch") {
 #if defined(SMF_HAS_IPOPT)
         if (a.solver != "ipopt") throw std::runtime_error("no solver " + a.solver);
-        cold = std::make_unique<Ipopt>(d, a.linear_solver, a.library, false, a.ipopt_mu);
-        warm = std::make_unique<Ipopt>(d, a.linear_solver, a.library, true, a.ipopt_mu, a.max_seconds);
 #else
         throw std::runtime_error("no solver " + a.solver + " in this build");
 #endif
     }
+    // The solvers of the replans take the fixed variables from the problems they are made with, and `shift` fixes the
+    // final time: with it they are made after the first change.
+    const bool later = kind == "shift";
+    Options o = options(a);
+    o.threads = 1;
+    o.lanes = 1; // one robot, one problem
+    double analysis = 0.0;
+    const auto make_replan_solver = [&]() {
+        if (a.solver == "batch") {
+            const auto begin = Clock::now();
+            batch = std::make_unique<BatchSolver>(structure(d), d.problem(0), o);
+            analysis = seconds(begin);
+        }
+#if defined(SMF_HAS_IPOPT)
+        else
+            warm = std::make_unique<Ipopt>(d, a.linear_solver, a.library, true, a.ipopt_mu, a.max_seconds);
+#endif
+    };
+    if (!later) make_replan_solver();
+    if (a.solver == "batch") {
+        Options first = o;
+        first.max_seconds = HUGE_VAL;
+        if (std::isfinite(a.max_seconds) || later)
+            first_batch = std::make_unique<BatchSolver>(structure(d), d.problem(0), first);
+    }
+#if defined(SMF_HAS_IPOPT)
+    else
+        cold = std::make_unique<Ipopt>(d, a.linear_solver, a.library, false, a.ipopt_mu);
+#endif
     const auto solve = [&](int i, bool is_warm) -> Solved {
-        if (batch) {
+        if (a.solver == "batch") {
             const Problem p = d.problem(i, is_warm);
             BatchSolver &solver = is_warm || !first_batch ? *batch : *first_batch;
             const auto begin = Clock::now();
@@ -720,6 +748,7 @@ void run_mpc(DataFile &d, const Arguments &a) {
         std::vector<Result> last;
         for (const Solved &s : plans) last.push_back(as_result(s));
         change(d, last, kind, a.size, 77777 + 1000003ull * static_cast<std::uint64_t>(step));
+        if (step == 1 && later) make_replan_solver();
         for (int i = 0; i < d.count; ++i) {
             Solved s = solve(i, true);
             latency.push_back(s.seconds);
@@ -794,6 +823,8 @@ Arguments parse(int argc, char **argv) {
             a.change = value();
         else if (name == "--mpc")
             a.mpc = std::stoi(value());
+        else if (name == "--receding")
+            a.receding = true;
         else if (name == "--size")
             a.size = std::stod(value());
         else if (name == "--out")
