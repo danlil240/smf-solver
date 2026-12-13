@@ -531,8 +531,13 @@ IpmFactorStatus IpmSession::run_factor(int max_negative_pivots) {
   IpmFactorStatus result = IpmFactorStatus::Error;
   switch (fs) {
   case FactorStatus::Success:
-  case FactorStatus::MaxPivotDelays:
     result = IpmFactorStatus::Ok;
+    break;
+  case FactorStatus::MaxPivotDelays:
+    // Stopped at Control::cascade_stop_ratio (the scale-on-delay rescue
+    // settles its own stops inside factor()): there is no factor. Reported
+    // as singular, and never solvable (no factor values, `ran` below).
+    result = IpmFactorStatus::Singular;
     break;
   case FactorStatus::Singular:
     // Input, scaling or allocation failures also come back as Singular.

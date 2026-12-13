@@ -1006,6 +1006,29 @@ extern "C"
             return;
         }
 
+        // A delay cascade stopped at Control::cascade_stop_ratio
+        // (kPluginCascadeStopRatio): no factor, and the session refuses a
+        // solve with it. Reported as MA97's singular warning (flag 7): IPOPT
+        // then raises its regularization and refactors without solving.
+        // A KKT matrix with a large null space (a zero Hessian on variables
+        // without bounds) gets here; the cascade would otherwise grow
+        // towards a dense n x n root front.
+        if (si.cascade_stop != 0 && fs == smf::FactorStatus::MaxPivotDelays)
+        {
+            if (g_stats.trace)
+                std::fprintf(stderr,
+                             "[smf_ma97] cascade stop: factor %ld at front work %.3e (delays %d), flag 7\n",
+                             state.last_factor_id, si.front_work, si.delayed_pivots);
+            fw->num_neg = 0;
+            fw->num_two = 0;
+            info->flag = 7;
+            info->matrix_rank = 0;
+            info->num_delay = si.delayed_pivots;
+            info->maxfront = si.max_front_size;
+            *fkeep = fw;
+            return;
+        }
+
         // Every other status but Ok / Singular is a failure; smf reports
         // input/scaling/allocation failures as FactorStatus::Singular too,
         // which IpmSession maps to Error (only SingularMatrix is the MA97

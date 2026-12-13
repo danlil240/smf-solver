@@ -174,6 +174,27 @@ struct Control {
     // count would give: identical at every num_threads in deterministic
     // mode.
     double         scale_on_delay_ratio = 16.0;
+    // Cascade stop (negative: off, the default). An indefinite factorization
+    // stops, without a factor, once its front work (Info::front_work) would
+    // pass the larger of cascade_stop_ratio times the delay-free work
+    // (delay_free_front_work) and cascade_stop_min_work: factor() returns
+    // FactorStatus::MaxPivotDelays, Info::cascade_stop is 1 and a solve with
+    // that FactorKeep is refused. The test runs before each front is
+    // assembled, so the front that would pass the limit is never allocated.
+    // A matrix with a large null space reaches it: no pivot of the singular
+    // part passes the threshold test, every such column is delayed up the
+    // tree, and the fronts grow towards one dense n x n root (IPOPT's KKT
+    // with a zero Hessian and no variable bounds: Mittelmann dirichlet_120,
+    // n = 54,363, rank at most 723, past 30 GB). It applies to every
+    // factorization, the scale-on-delay rescue's tries included (the tighter
+    // of the two limits stands), and on the legacy tree_parallel engine only
+    // after the fact (no early stop there). The IPOPT plugin turns it on
+    // (kPluginCascadeStopRatio) and reports a stop as MA97's singular warning.
+    double         cascade_stop_ratio = -1.0;
+    // The stop's floor: never below this much front work, whatever the
+    // ratio (1e11: about a dense front of 4600 rows, 170 MB, and a few
+    // seconds of factorization).
+    double         cascade_stop_min_work = 1e11;
     // A factorization that the work limit lets through as Auto resolves it,
     // but whose front work still exceeds scale_on_delay_next_ratio times the
     // delay-free one, leaves the next factor() of that analysis into that

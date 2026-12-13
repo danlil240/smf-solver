@@ -58,4 +58,8 @@ double delay_free_kernel_flops(const AnalysisKeep &keep);
 /// delays: sum over fronts of pivots x rows^2 (Info::predicted_flops).
 double delay_free_front_work(const AnalysisKeep &keep);
 
+/// The front-work limit Control::cascade_stop_ratio and
+/// Control::cascade_stop_min_work set for `keep`, or -1 when it is off.
+double cascade_stop_limit(const AnalysisKeep &keep, const Control &ctrl);
+
 } // namespace smf

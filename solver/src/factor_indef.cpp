@@ -370,6 +370,7 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
   const Int ns = static_cast<Int>(keep.supernodes.size());
 
   info.delayed_pivots = 0;
+  info.cascade_stop = 0;
   info.static_pivots = 0;
   info.pivot_growth = 0.0;
   info.inertia_exact = true;
@@ -465,6 +466,9 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
   if (work_limit >= 0.0 && ctrl.scaling == ScalingMethod::Auto && !keep.matching_scale.empty() &&
       !keep.matching_scale_partial && ws.clean_values == keep.cleaned.values)
     work_limit = -1.0;
+  // Control::cascade_stop_ratio: the tighter of the two limits stands.
+  const double cascade_limit = cascade_stop_limit(keep, ctrl);
+  if (cascade_limit >= 0.0 && (work_limit < 0.0 || cascade_limit < work_limit)) work_limit = cascade_limit;
 
   fkeep.scale.clear();
   if (scaling != ScalingMethod::None && keep.n > 0) {
@@ -653,9 +657,11 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
         eff_small, static_pivot, fallback_static_pivot, budget_static_pivot, /*posdef=*/false,
         fkeep, ws, st, work_limit, early);
     if (err == ErrorCode::WorkLimitExceeded) {
-      // Stopped at the scale-on-delay threshold: the factor is unusable.
+      // Stopped at the scale-on-delay threshold or the cascade stop: the
+      // factor is unusable.
       std::fill(ws.row_pos.begin(), ws.row_pos.end(), Int{-1});
       fkeep.factor_values.clear();
+      info.cascade_stop = cascade_limit >= 0.0 && static_cast<double>(st.front_work) > cascade_limit ? 1 : 0;
       info.status = ErrorCode::Success;
       info.factor_status = FactorStatus::MaxPivotDelays;
       fkeep.status = FactorStatus::MaxPivotDelays;
@@ -842,6 +848,7 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
   info.front_work = front_work;
   if (work_limit >= 0.0 && front_work > work_limit) {
     fkeep.factor_values.clear();
+    info.cascade_stop = cascade_limit >= 0.0 && front_work > cascade_limit ? 1 : 0;
     info.status = ErrorCode::Success;
     info.factor_status = FactorStatus::MaxPivotDelays;
     fkeep.status = FactorStatus::MaxPivotDelays;
@@ -900,6 +907,11 @@ double delay_free_front_work(const AnalysisKeep &keep) {
     total += static_cast<double>(keep.supernodes[s].width()) * f * f;
   }
   return total;
+}
+
+double cascade_stop_limit(const AnalysisKeep &keep, const Control &ctrl) {
+  if (!(ctrl.cascade_stop_ratio >= 0.0)) return -1.0;
+  return std::floor(std::max(ctrl.cascade_stop_ratio * delay_free_front_work(keep), ctrl.cascade_stop_min_work));
 }
 
 FactorStatus factor_indef(const AnalysisKeep &keep, const Control &ctrl,
