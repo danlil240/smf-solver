@@ -171,6 +171,41 @@ struct PluginSymbols {
 
 } // namespace
 
+// The analysis cache keeps the SMF_IPM_* settings of an analysis apart: a
+// solve with other settings does not get a session made under the old ones.
+TEST(Ma97PluginRuntime, CachedAnalysisFollowsTheIpmSettings) {
+    PluginSymbols sym;
+    ASSERT_TRUE(sym.load());
+    const auto set_static_mode = [](const char *value) {
+#ifdef _WIN32
+        _putenv_s("SMF_IPM_STATIC", value);
+#else
+        setenv("SMF_IPM_STATIC", value, 1);
+#endif
+    };
+    const int ptr[] = {0, 1, 2}, row[] = {0, 1};
+    const double singular[] = {1.0, 0.0};
+    const auto flag_with = [&](const char *static_mode) {
+        set_static_mode(static_mode);
+        ma97_control_d ctrl{};
+        ma97_info_d info{};
+        sym.default_control(&ctrl);
+        ctrl.f_arrays = 0;
+        ctrl.scaling = 0;
+        void *akeep = nullptr;
+        void *fkeep = nullptr;
+        sym.analyse(1, 2, ptr, row, nullptr, &akeep, &ctrl, &info, nullptr);
+        set_static_mode("");
+        EXPECT_EQ(info.flag, 0);
+        sym.factor(4, ptr, row, singular, &akeep, &fkeep, &ctrl, &info, nullptr);
+        sym.finalise(&akeep, &fkeep);
+        return info.flag;
+    };
+    EXPECT_EQ(flag_with("regularized"), 0); // the zero pivot is shifted
+    EXPECT_EQ(flag_with("off"), 7);
+    EXPECT_EQ(flag_with("regularized"), 0);
+}
+
 TEST(Ma97PluginRuntime, ChangedValuesAndInertia) {
     PluginSymbols sym;
     ASSERT_TRUE(sym.load()) << "Failed to load shared plugin library or symbols (including ma97_free_fkeep_d)";

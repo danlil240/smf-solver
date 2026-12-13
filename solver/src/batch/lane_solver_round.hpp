@@ -380,13 +380,13 @@ template <int W> void LaneSolver<W>::check(const Errors &e) {
             finish(w, Status::Acceptable);
             continue;
         }
+        if (l.result.iterations >= options_.max_iterations) { // first: a warm start begun again loses its point
+            finish(w, Status::MaxIterations);
+            continue;
+        }
         if (l.warm && l.warm_try < static_cast<int>(std::size(kWarmIterations)) &&
             l.result.iterations - l.try_begin >= kWarmIterations[l.warm_try]) {
             start_again(w);
-            continue;
-        }
-        if (l.result.iterations >= options_.max_iterations) {
-            finish(w, Status::MaxIterations);
             continue;
         }
 

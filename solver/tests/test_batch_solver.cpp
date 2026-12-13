@@ -637,6 +637,22 @@ TEST(BatchSolver, TimeLimit) {
     EXPECT_EQ(none.x_upper_mult, cold.x_upper_mult);
 }
 
+TEST(BatchSolver, TimeLimitBeforeTheFirstValues) {
+    // The limit passes in the round that computes the scaling factors, before f and g have been evaluated.
+    const std::vector<Data> d = vehicles(1);
+    Structure slow = vehicle();
+    slow.types[0].functions[0].derivatives = &slow_derivatives<Step, 1>; // 20 steps: 2 ms or more per round
+    Options o;
+    o.lanes = 1;
+    o.max_seconds = 0.001;
+    const Result r = BatchSolver(slow, d[0], o).solve(problems(d))[0];
+    EXPECT_EQ(static_cast<int>(r.status), static_cast<int>(Status::TimeLimit));
+    EXPECT_EQ(r.iterations, 0);
+    EXPECT_EQ(r.x, d[0].start);
+    EXPECT_TRUE(std::isnan(r.objective));
+    EXPECT_TRUE(std::isinf(r.violation));
+}
+
 TEST(BatchSolver, TimeLimitThatIsNotReached) {
     const std::vector<Data> d = vehicles(12);
     Options o;
@@ -735,6 +751,34 @@ TEST(BatchSolver, WarmStartFromAPoorPoint) {
         EXPECT_LT(kkt_error(s, d[i], r[i]), 1e-5);
     }
     EXPECT_GT(solver.stats().warm_retries, 0);
+}
+
+TEST(BatchSolver, WarmStartAtTheIterationLimit) {
+    // The limit falls where a warm start would begin again: the point reached is reported, not the start.
+    const std::vector<Data> d = vehicles(12);
+    Options o;
+    o.race = false;
+    o.attempts = 1;
+    BatchSolver free(vehicle(), d[0], o);
+    const std::vector<Result> cold = free.solve(problems(d));
+    std::vector<Warm> w = warm(d, std::vector<Result>(cold.rbegin(), cold.rend()));
+    for (std::size_t i = 0; i < d.size(); ++i) w[i].start = d[i].start;
+    o.max_iterations = 20;
+    BatchSolver solver(vehicle(), d[0], o);
+    const std::vector<Result> r = solver.solve(problems(w));
+    int stopped = 0;
+    for (std::size_t i = 0; i < d.size(); ++i) {
+        if (r[i].status != Status::MaxIterations) continue;
+        SCOPED_TRACE(std::to_string(i));
+        ++stopped;
+        EXPECT_EQ(r[i].iterations, 20);
+        double moved_by = 0.0;
+        for (std::size_t k = 0; k < r[i].x.size(); ++k)
+            if (d[i].x_lower[k] < d[i].x_upper[k]) moved_by = std::max(moved_by, std::fabs(r[i].x[k] - d[i].start[k]));
+        EXPECT_GT(moved_by, 1e-3);
+    }
+    EXPECT_GT(stopped, 0);
+    EXPECT_EQ(solver.stats().warm_retries, 0);
 }
 
 TEST(BatchSolver, WarmStartsDoNotDependOnTheBatch) {

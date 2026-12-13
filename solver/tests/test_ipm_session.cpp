@@ -1335,3 +1335,31 @@ TEST(IpmSession, ReleaseWorkspacesKeepsTheAnalysis) {
     ASSERT_EQ(s.solve(z.data(), n, 1), 0);
     EXPECT_EQ(z, x);
 }
+
+// The right-hand sides kept by the scalar and the regularized solve go with
+// the workspaces: after a solve with many of them a session holds no more
+// than after a solve with one.
+TEST(IpmSession, ReleaseWorkspacesFreesTheRightHandSides) {
+    const CscLower A = small_kkt();
+    const Control ctrl = ipopt_control();
+    const int n = static_cast<int>(A.n);
+    IpmControl scalar = features_off(), regularized = features_off();
+    scalar.scalar_shift = 1e-8;
+    regularized.static_mode = StaticMode::Regularized;
+    for (const IpmControl &ipm : {scalar, regularized}) {
+        const auto released_bytes = [&](int nrhs) {
+            IpmSession s;
+            EXPECT_EQ(s.analyse(A, {}, ctrl, ipm), ErrorCode::Success);
+            EXPECT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+            std::vector<double> x;
+            for (int k = 0; k < nrhs; ++k) {
+                const std::vector<double> b = rhs(A.n);
+                x.insert(x.end(), b.begin(), b.end());
+            }
+            EXPECT_EQ(s.solve(x.data(), n, nrhs), 0);
+            s.release_workspaces();
+            return s.memory_bytes();
+        };
+        EXPECT_EQ(released_bytes(64), released_bytes(1));
+    }
+}

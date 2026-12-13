@@ -169,6 +169,9 @@ template <class T, int N> struct Dual2 {
         return chain(a, t, d, T(-2.0) * t * d);
     }
     friend Dual2 pow(const Dual2 &a, double e) {
+        // At zero the general rule multiplies zero by an infinite power.
+        if (e == 0.0) return Dual2(T(1.0));
+        if (e == 1.0) return a;
         return chain(a, pow(a.v, e), T(e) * pow(a.v, e - 1.0), T(e * (e - 1.0)) * pow(a.v, e - 2.0));
     }
 

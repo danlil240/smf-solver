@@ -600,7 +600,7 @@ std::vector<Solved> run(const DataFile &d, const std::vector<int> &which, const 
     if (a.solver == "batch") return run_batch(d, which, a, time);
 #if defined(SMF_HAS_IPOPT)
     if (a.solver == "ipopt") {
-        Ipopt ipopt(d, a.linear_solver, a.library, a.warm, a.ipopt_mu);
+        Ipopt ipopt(d, a.linear_solver, a.library, a.warm, a.ipopt_mu, a.max_seconds);
         std::vector<Solved> out;
         time = 0.0;
         for (const int i : which) {
@@ -652,7 +652,8 @@ void keep_first(DataFile &d, int count) {
 // from where it is: change() with `advance` (the car: `obstacles`) and `size`, with new random moves at every step, so
 // that the robot is not quite where the plan said and the obstacles move. Each replan starts warm from the robot's
 // last plan and is solved alone and timed alone: with smf_batch in one lane after one analysis, with IPOPT a call of
-// its own. A robot whose replan fails keeps its last plan, as a robot would. Every solver follows its own plans, so
+// its own. A robot whose replan fails keeps its last plan, and its next replan starts again from the same point of that
+// plan with new random moves: it does not move along the old plan in between. Every solver follows its own plans, so
 // after a few steps the solvers no longer solve the same problems. With --receding the change is `shift`: the horizon
 // keeps its length and moves on by one interval, instead of ending at the same time (the goal) at every step.
 

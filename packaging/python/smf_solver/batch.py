@@ -345,6 +345,12 @@ def _library_source(names: Sequence[str], namespace: str) -> str:
         ""])
 
 
+def _write(path: pathlib.Path, text: str) -> None:
+    """Path.write_text() with newline="\\n", which it only takes from Python 3.10 on."""
+    with path.open("w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
 def write_sources(directory: os.PathLike | str, blocks: Iterable[Any], namespace: str = "blocks") -> pathlib.Path:
     """Write blocks.hpp and blocks.cpp for a build of your own; returns the path of blocks.cpp.
 
@@ -356,9 +362,9 @@ def write_sources(directory: os.PathLike | str, blocks: Iterable[Any], namespace
     blocks = list(blocks)
     directory = pathlib.Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "blocks.hpp").write_text(header_text(blocks, namespace), encoding="utf-8", newline="\n")
+    _write(directory / "blocks.hpp", header_text(blocks, namespace))
     source = directory / "blocks.cpp"
-    source.write_text(_library_source([b.name for b in blocks], namespace), encoding="utf-8", newline="\n")
+    _write(source, _library_source([b.name for b in blocks], namespace))
     return source
 
 
@@ -440,6 +446,25 @@ def _default_flags(kind: str) -> list[str]:
     return ["-O3", native, "-ffp-contract=off"]
 
 
+@functools.lru_cache(maxsize=None)
+def _processor() -> str:
+    """What tells this processor's instructions from those of others of the same architecture."""
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
+            first = f.read().split("\n\n", 1)[0]
+    except OSError:
+        return platform.processor() or platform.machine()
+    keys = ("flags", "Features", "CPU implementer", "CPU part")  # x86 and Arm
+    return "\n".join(line for line in first.splitlines() if line.split(":")[0].strip() in keys) or platform.machine()
+
+
+def _target_machine(flags: Sequence[str]) -> list[str]:
+    """The part of the cache key that keeps the libraries of different machines apart in a shared cache. Code for the
+    "native" processor may use any of its instructions, more than instruction_set() names."""
+    native = any(f.endswith("=native") for f in flags)
+    return [platform.machine(), sys.platform, instruction_set(), *([_processor()] if native else [])]
+
+
 def _build(compiler: str, kind: str, flags: list[str], include: pathlib.Path, directory: pathlib.Path,
            output: pathlib.Path) -> None:
     source, env = directory / "blocks.cpp", None
@@ -476,8 +501,7 @@ def compile(blocks: Iterable[Any], *, compiler: Optional[str] = None, flags: Opt
     flags = list(flags) if flags is not None else _default_flags(kind)
     header, source = header_text(blocks), _library_source([b.name for b in blocks], "blocks")
     key = hashlib.sha256()
-    # instruction_set(): a cache shared by machines of different processors keeps one library for each.
-    for part in [header, source, identity, kind, *flags, platform.machine(), sys.platform, instruction_set()]:
+    for part in [header, source, identity, kind, *flags, *_target_machine(flags)]:
         key.update(part.encode() + b"\0")
     for name in ("smf_batch_c.h", "batch/batch_solver.hpp", "batch/registers.hpp", "batch/vec.hpp"):
         key.update((include / "smf" / name).read_bytes())
@@ -489,8 +513,8 @@ def compile(blocks: Iterable[Any], *, compiler: Optional[str] = None, flags: Opt
     cache.mkdir(parents=True, exist_ok=True)
     work = pathlib.Path(tempfile.mkdtemp(prefix="build-", dir=cache))
     try:
-        (work / "blocks.hpp").write_text(header, encoding="utf-8", newline="\n")
-        (work / "blocks.cpp").write_text(source, encoding="utf-8", newline="\n")
+        _write(work / "blocks.hpp", header)
+        _write(work / "blocks.cpp", source)
         if verbose:
             print(f"smf_solver.batch: compiling {len(blocks)} block types in {work}", file=sys.stderr)
         _build(command, kind, flags, include, work, work / library.name)

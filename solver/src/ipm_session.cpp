@@ -180,10 +180,8 @@ void IpmSession::release_workspaces() {
   ++factor_generation_;
   nws_ = NumericWorkspace{};
   sws_ = SolveWorkspace{};
-  refine_rhs_ = {};
-  scalar_x_ = {};
-  scalar_r_ = {};
-  scalar_work_ = {};
+  // Not `v = {}`, which keeps the allocation.
+  for (std::vector<double>* v : {&refine_rhs_, &scalar_x_, &scalar_r_, &scalar_work_}) std::vector<double>().swap(*v);
 }
 
 namespace {
@@ -222,7 +220,8 @@ std::size_t analysis_bytes(const AnalysisKeep& a) {
 
 std::size_t IpmSession::memory_bytes() const {
   std::size_t b = sizeof(*this) + csc_bytes(mat_) + vector_bytes(entry_map_) + vector_bytes(scalar_values_) +
-                  vector_bytes(scalar_diag_);
+                  vector_bytes(scalar_diag_) + vector_bytes(scalar_x_) + vector_bytes(scalar_r_) +
+                  vector_bytes(scalar_work_) + vector_bytes(refine_rhs_);
   if (ak_) b += analysis_bytes(*ak_);
   if (prev_ak_) b += analysis_bytes(*prev_ak_);
   // The scalar path: three indices per entry of L, its values, and per row

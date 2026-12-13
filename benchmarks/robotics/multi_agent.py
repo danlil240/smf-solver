@@ -103,14 +103,18 @@ def suite(a: argparse.Namespace) -> None:
                     str(a.threads)]
             if a.taskset:
                 argv = ["taskset", "-c", a.taskset, *argv]
-            p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=a.timeout)
-            line = next((l for l in p.stdout.splitlines() if l.startswith("MA ")), None)
-            if line is None:
-                rec = {"drones": D, "N": N, "seed": seed, "solver": solver, "threads": a.threads,
-                       "status": f"crashed rc={p.returncode}", "stderr_tail": p.stderr[-2000:]}
+            cell = {"drones": D, "N": N, "seed": seed, "solver": solver, "threads": a.threads}
+            try:
+                p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=a.timeout)
+            except subprocess.TimeoutExpired:
+                rec = {**cell, "status": "timeout"}
             else:
-                rec = json.loads(line[3:])
-                rec.update(parse_plugin(p.stderr))
+                line = next((l for l in p.stdout.splitlines() if l.startswith("MA ")), None)
+                if line is None:
+                    rec = {**cell, "status": f"crashed rc={p.returncode}", "stderr_tail": p.stderr[-2000:]}
+                else:
+                    rec = json.loads(line[3:])
+                    rec.update(parse_plugin(p.stderr))
             rec["rep"] = rep
             with out.open("a") as f:
                 f.write(json.dumps(rec, default=float) + "\n")
