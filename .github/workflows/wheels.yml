@@ -128,18 +128,15 @@ jobs:
           print("smf_batch with the extra:", batch.instruction_set(), batch.library_path())
           EOF
 
-      - uses: actions/setup-python@v5
-        id: oldest
-        with:
-          python-version: '3.9'
-          update-environment: false
-
+      # In a container: setup-python no longer has 3.9 for the runner's Ubuntu.
       - name: The tests on the oldest supported Python
         run: |
-          whl="$PWD/$(ls dist/*.whl)"
-          "${{ steps.oldest.outputs.python-path }}" -m venv "$RUNNER_TEMP/oldest"
-          "$RUNNER_TEMP/oldest/bin/python" -m pip install "$whl[batch]" pytest
-          SMF_REQUIRE_BATCH=1 "$RUNNER_TEMP/oldest/bin/python" -m pytest -q -rs wheel_tests
+          docker run --rm -v "$PWD:/io:ro" python:3.9 bash -euxo pipefail -c '
+            cp -r /io/wheel_tests /tmp/tests
+            python -m pip install "$(ls /io/dist/*.whl)[batch]" pytest
+            cd /tmp
+            SMF_REQUIRE_BATCH=1 python -m pytest -q -rs tests
+          '
 
       - uses: actions/upload-artifact@v4
         with:
