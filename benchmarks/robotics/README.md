@@ -5,7 +5,7 @@ CasADi + IPOPT problems for benchmarking IPOPT's linear solvers (MUMPS, MA27, MA
 | module | problem | model | transcription |
 |---|---|---|---|
 | `p_quad_forest` | quadrotor, minimum time + energy through a seeded forest of 24 cylinders | 12-state rigid body, 4 rotor thrusts (`quadrotor.py`) | multiple shooting, RK4, free final time |
-| `p_drone_swap` | 3 quadrotors swap places around a pillar, pairwise collision avoidance | 3 x the 12-state model | multiple shooting, RK4, fixed horizon |
+| `p_drone_swap` | 3 quadrotors (or `n_drones`) swap places around a pillar, pairwise collision avoidance | 3 (D) x the 12-state model | multiple shooting, RK4, fixed horizon |
 | `p_car_track` | minimum lap time on a winding track with parked obstacles | dynamic bicycle, Pacejka lateral tires (Liniger et al. 2015 1:43 car), Frenet frame, spatial domain | Legendre collocation, degree 3 |
 | `p_truck_trailer` | tractor-trailer reversing into a loading bay | kinematic tractor + on-axle trailer, circle-covered bodies, hitch-angle limit | multiple shooting, RK4, free final time |
 | `p_arm7` | 7-DoF arm (Panda kinematics) point-to-point around a sphere | point-mass links, gravity from the potential, configuration-dependent diagonal inertia, torque limits | multiple shooting, RK4, free final time |
@@ -16,7 +16,12 @@ CasADi + IPOPT problems for benchmarking IPOPT's linear solvers (MUMPS, MA27, MA
 python benchmarks/robotics/run_one.py p_quad_forest 100 0 smf
 python benchmarks/robotics/run_suite.py --out benchmarks/results/robotics/suite_t1.jsonl --sizes 50,100,200,400
 python benchmarks/robotics/diag_suite.py --out diag.jsonl --cells p_truck_trailer:100 --solvers ma27,smf
+python benchmarks/robotics/multi_agent.py suite --out swarm.jsonl --drones 3,6,12,24 --sizes 50,100 --solvers smf,ma57 --threads 8
 ```
+
+`multi_agent.py` grows the drone swap into a swarm (`p_drone_swap.build(N, seed, n_drones)`): every pair of drones is
+constrained at every node, so the KKT couples all the drones' blocks node by node. Results:
+`docs/performance/2026-12-06-drone-swarm-coupled-kkt.md`.
 
 - **HSL library:** `SMF_HSL_LIBRARY` (full CoinHSL `libhsl.dll`). The default is `build-deps/coinhsl-*/bin/libhsl.dll`.
 - **smf plugin:** `SMF_PLUGIN_DLL`. The default is `build-board/Release/smf_ma97.dll`, then `build/Release`. The harness runs it with its opt-in slack-pair elimination on (`SMF_SLACK_ELIM=auto`: where slack pairs are at least a fifth of the rows); set `SMF_SLACK_ELIM=off` in the environment to measure the plugin without it.
@@ -73,6 +78,7 @@ The file name must start with the planner's name (`car`, `quad`, `drone`, `truck
 | `stage_jit_ab.jsonl` | `ROBO_STAGE_JIT` A/B at N = 100 and 200 (the arm's rows compile its interval function only; with the collision points compiled too, 5.7 s and 16.6 s) |
 | `stagewise_fatrop.jsonl` | `stagewise.py` records: FATROP against IPOPT (MUMPS, MA27, smf) on stage-ordered copies of quad_forest, drone_swap, car_track and truck_trailer at N = 100 and 200 |
 | `slack_elim_live_guard.jsonl` | the same against the merged build (#57, `SMF_SLACK_ELIM=auto`, with its solve accuracy check and inertia guard), truck, quad and arm |
+| `swarm_8t.jsonl`, `swarm_1t.jsonl`, `swarm_slack_off.jsonl` | `multi_agent.py` records (2026-12-06, Linux, v0.3.0 plugin): drone swarms of 3-24 drones at N = 50 and 100, smf against MA57 and MUMPS at 8 and 1 threads, and smf with `SMF_SLACK_ELIM=off` |
 
 `kkt_nnz` (the lower-triangle nonzeros of IPOPT's KKT matrix) was corrected on 2026-11-06 in every record and in `summary_t1.md`: it had counted the Hessian's diagonal entries twice (once in IPOPT's Hessian count, once in the diagonal). It now matches the captured matrices exactly (the five `robotics_kkt.json` cases).
 
