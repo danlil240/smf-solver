@@ -287,6 +287,22 @@ TEST(BatchMath, TemplatedBlock) {
     EXPECT_EQ(linear, 3);
 }
 
+struct Powers { // exponents whose derivatives are zero times infinity at x = 0 by the general rule
+    static constexpr int num_vars = 2, num_params = 0, num_rows = 3;
+    template <class T, class P> static void eval(const T *x, const P *, T &f, T *g) {
+        f = pow(x[0], 2.0) * x[1];
+        g[0] = pow(x[0], 0.0) * x[1];
+        g[1] = pow(x[0], 1.0) * x[1];
+        g[2] = pow(x[0] * x[1], 1.0) + pow(x[0] * x[1], 0.0);
+    }
+};
+
+TEST(BatchMath, PowersAtZero) {
+    const BlockType t = block_type<Powers, 8>();
+    EXPECT_LT(derivative_error(t, std::vector<double>{0.0, 0.7}, {}), 1e-8);
+    EXPECT_LT(derivative_error(t, std::vector<double>{-1.3, 0.7}, {}), 1e-8);
+}
+
 struct OneRow { // linear: no Hessian
     static constexpr int num_vars = 2, num_params = 0, num_rows = 1;
     template <class T, class P> static void eval(const T *x, const P *, T &, T *g) { g[0] = 3.0 * x[0] - x[1]; }

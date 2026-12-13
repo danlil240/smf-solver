@@ -407,8 +407,9 @@ static std::shared_ptr<smf::IpmSession> make_session(std::unique_ptr<smf::IpmSes
 }
 
 // The analysis call's settings, as the cache compares them: the control
-// block's fields and the array base.
-static std::string analyse_options(const ma97_control_d* ctrl, int base);
+// block's fields, the array base and the SMF_IPM_* settings, which are read
+// again at every analysis and stay with a session.
+static std::string analyse_options(const ma97_control_d* ctrl, int base, const smf::IpmControl& ipm);
 
 // KKT capture for benchmarking (SMF_KKT_DUMP_DIR): the first factorization of
 // each analysis writes <dir>/kkt_s<id>.mtx (cleaned lower triangle, entries in
@@ -545,11 +546,19 @@ static void append_options(std::string& s, const ma97_control_d* ctrl)
     smf::append_option(s, o.solve_mf);
 }
 
-static std::string analyse_options(const ma97_control_d* ctrl, int base)
+static std::string analyse_options(const ma97_control_d* ctrl, int base, const smf::IpmControl& ipm)
 {
     std::string s;
     smf::append_option(s, base);
     append_options(s, ctrl);
+    // What smf::ipopt_plugin_ipm_control() sets, field by field (the struct
+    // has padding).
+    smf::append_option(s, ipm.learn_inertia);
+    smf::append_option(s, ipm.abort_on_wrong_inertia);
+    smf::append_option(s, ipm.reanalyse);
+    smf::append_option(s, ipm.static_mode);
+    smf::append_option(s, ipm.static_as_zero);
+    smf::append_option(s, ipm.scalar_shift);
     return s;
 }
 
@@ -656,7 +665,7 @@ extern "C"
         smf::IpmSessionCache::Taken hit;
         if (ak->cacheable)
         {
-            options = analyse_options(ctrl, base);
+            options = analyse_options(ctrl, base, ak->ipm_ctrl);
             hit = g_cache.take(n, ptr, row, options);
         }
         if (hit.session)

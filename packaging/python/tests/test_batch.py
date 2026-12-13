@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -235,6 +236,18 @@ class BatchTest(unittest.TestCase):
             source = batch.write_sources(d, self.blocks_py, namespace="mine")
             self.assertIn("mine::step<>()", source.read_text())
             self.assertTrue((pathlib.Path(d) / "blocks.hpp").is_file())
+            for name in ("blocks.hpp", "blocks.cpp"):
+                self.assertNotIn(b"\r", (pathlib.Path(d) / name).read_bytes())
+
+    def test_native_flags_belong_to_one_processor(self) -> None:
+        native, fixed = ["-O3", "-march=native"], ["-O3", "-march=x86-64-v3"]
+        with mock.patch.object(batch, "_processor", return_value="one"):
+            one = batch._target_machine(native), batch._target_machine(fixed)
+        with mock.patch.object(batch, "_processor", return_value="another"):
+            another = batch._target_machine(native), batch._target_machine(fixed)
+        self.assertNotEqual(one[0], another[0])
+        self.assertEqual(one[1], another[1])
+        self.assertTrue(batch._processor())
 
 
 if __name__ == "__main__":

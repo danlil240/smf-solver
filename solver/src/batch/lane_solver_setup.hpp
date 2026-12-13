@@ -153,7 +153,8 @@ template <int W> void LaneSolver<W>::stop() {
             continue;
         }
         const auto problem = static_cast<std::size_t>(l.problem);
-        if (l.phase == Phase::Scale) { // nothing evaluated at its start yet (a warm start begun again, or a new start)
+        // Still at its start, where f and g may not have been evaluated (a new start, or a warm start begun again).
+        if (l.phase == Phase::Scale || l.phase == Phase::Multipliers) {
             Result r = not_begun(work_->problems[problem]);
             r.iterations = l.result.iterations;
             r.restoration_iterations = l.result.restoration_iterations;
