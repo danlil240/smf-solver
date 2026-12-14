@@ -593,9 +593,9 @@ TEST(BatchSolver, IterationLimit) {
     }
 }
 
-/// Derivatives of F that take at least 100 microseconds, by the clock: rounds of known least length on any machine.
+/// Derivatives of F that take at least 2 milliseconds, by the clock: rounds of known least length on any machine.
 template <class F, int W> void slow_derivatives(const double *const *arg, double *const *res) {
-    const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(100);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
     while (std::chrono::steady_clock::now() < until) {}
     detail::block_derivatives<F, W>(arg, res);
 }
@@ -604,10 +604,11 @@ TEST(BatchSolver, TimeLimit) {
     const std::vector<Data> d = vehicles(3);
     Structure slow = vehicle();
     BlockType &step = slow.types[0];
-    step.functions[0].derivatives = &slow_derivatives<Step, 1>; // 20 steps: 2 ms or more per round
+    step.functions[0].derivatives = &slow_derivatives<Step, 1>; // 20 steps: 40 ms or more per round
     Options o;
     o.lanes = 1;
-    o.max_seconds = 0.01;
+    // The first round only computes the scaling factors: a pause of the machine in it must not use up the limit.
+    o.max_seconds = 0.2;
     BatchSolver solver(slow, d[0], o);
     const std::vector<Result> r = solver.solve(problems(d));
     ASSERT_EQ(r.size(), 3u);
@@ -623,7 +624,7 @@ TEST(BatchSolver, TimeLimit) {
         EXPECT_EQ(r[i].row_mult, std::vector<double>(kRows, 0.0));
         EXPECT_TRUE(std::isinf(r[i].violation));
     }
-    EXPECT_LT(solver.stats().seconds, 0.5); // 10 ms and one round; much more where the machine is busy
+    EXPECT_LT(solver.stats().seconds, 1.0); // 200 ms and one round; much more where the machine is busy
 
     // A warm start that has no time to begin comes back with its multipliers.
     const Result cold = BatchSolver(vehicle(), d[0]).solve(problems(std::vector<Data>{d[0]}))[0];
@@ -641,7 +642,7 @@ TEST(BatchSolver, TimeLimitBeforeTheFirstValues) {
     // The limit passes in the round that computes the scaling factors, before f and g have been evaluated.
     const std::vector<Data> d = vehicles(1);
     Structure slow = vehicle();
-    slow.types[0].functions[0].derivatives = &slow_derivatives<Step, 1>; // 20 steps: 2 ms or more per round
+    slow.types[0].functions[0].derivatives = &slow_derivatives<Step, 1>; // 20 steps: 40 ms or more per round
     Options o;
     o.lanes = 1;
     o.max_seconds = 0.001;
