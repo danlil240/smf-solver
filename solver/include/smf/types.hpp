@@ -1,9 +1,10 @@
 #pragma once
-#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <string_view>
+#include <type_traits>
 
 namespace smf {
 
@@ -12,10 +13,20 @@ using LongInt = int64_t;
 
 inline constexpr LongInt kMaxFactorStorageEntries = (LongInt{1} << 29); // ~4 GiB of doubles
 
+/// std::bit_cast, which libstdc++ has only since GCC 11.
+template <class To, class From>
+inline To bit_cast(const From &from) noexcept {
+    static_assert(sizeof(To) == sizeof(From));
+    static_assert(std::is_trivially_copyable_v<To> && std::is_trivially_copyable_v<From>);
+    To to;
+    std::memcpy(&to, &from, sizeof(To));
+    return to;
+}
+
 /// std::isfinite without the out-of-line classification call MSVC emits:
 /// finite iff the exponent bits are not all ones.
 inline bool is_finite_fast(double v) noexcept {
-    const auto bits = std::bit_cast<std::uint64_t>(v);
+    const auto bits = smf::bit_cast<std::uint64_t>(v);
     return (bits & 0x7ff0000000000000ULL) != 0x7ff0000000000000ULL;
 }
 

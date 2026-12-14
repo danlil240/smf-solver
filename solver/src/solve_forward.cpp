@@ -10,7 +10,6 @@
 #include "smf/workspace.hpp"
 #include <algorithm>
 #include <atomic>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -101,7 +100,7 @@ struct AtomicUpdate {
     std::uint64_t expected = __atomic_load_n(p, __ATOMIC_RELAXED);
     for (;;) {
       const std::uint64_t desired =
-          std::bit_cast<std::uint64_t>(std::bit_cast<double>(expected) - v);
+          smf::bit_cast<std::uint64_t>(smf::bit_cast<double>(expected) - v);
       if (__atomic_compare_exchange_n(p, &expected, desired, true,
                                       __ATOMIC_RELAXED, __ATOMIC_RELAXED))
         break;

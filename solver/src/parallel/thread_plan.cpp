@@ -1,5 +1,11 @@
 // Tree partition and thread-count model (see thread_plan.hpp).
 
+// The processor-group functions are Windows 7's; older MinGW headers leave
+// them out by default. Before the first include, which sets the default.
+#if defined(__MINGW32__) && !defined(_WIN32_WINNT)
+#  define _WIN32_WINNT 0x0601
+#endif
+
 #include "thread_plan.hpp"
 
 #include "smf/blas_thread_guard.hpp"

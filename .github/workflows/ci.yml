@@ -220,6 +220,36 @@ jobs:
             -Wl,-rpath,"$PWD/install/lib" -Wl,-rpath,"$CONDA_PREFIX/lib" -o /tmp/smf_c99_check
           /tmp/smf_c99_check
 
+  # The oldest supported GCC, and a build without OpenMP (std::thread only).
+  linux-gcc10:
+    name: Linux (GCC 10, no OpenMP)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++-10 ninja-build libopenblas-dev libsuitesparse-dev
+
+      - name: Configure & build
+        run: |
+          cmake -S solver -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc-10 -DCMAKE_CXX_COMPILER=g++-10 \
+            -DSMF_USE_MKL=OFF \
+            -DSMF_MARCH=x86-64-v3 \
+            -DSMF_ENABLE_OPENMP=OFF \
+            -DSMF_BUILD_C_API=ON \
+            -DSMF_BUILD_MA97_PLUGIN=ON \
+            -DSMF_BUILD_TESTS=ON \
+            -DSMF_BUILD_BENCHMARKS=OFF
+          cmake --build build -j
+
+      - name: Run C++ test suite
+        run: ctest --test-dir build --output-on-failure --timeout 180 -j 4
+
   windows-msvc:
     name: Windows (MSVC, conda-forge OpenBLAS)
     runs-on: windows-latest

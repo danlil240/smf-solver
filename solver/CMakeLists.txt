@@ -627,6 +627,9 @@ endif()
 set_property(TARGET smf PROPERTY POSITION_INDEPENDENT_CODE ON)
 
 target_link_libraries(smf PUBLIC ${CMAKE_DL_LIBS})  # dlopen(RTLD_NOLOAD) in blas_thread_guard
+# std::thread, with or without OpenMP: a library of its own before glibc 2.34
+find_package(Threads REQUIRED)
+target_link_libraries(smf PUBLIC ${CMAKE_THREAD_LIBS_INIT})
 target_link_libraries(smf PUBLIC
     ${BLAS_LIBRARIES}
     ${LAPACK_LIBRARIES}
@@ -695,7 +698,6 @@ target_compile_definitions(smf PRIVATE
 # smf_batch solves many nonlinear programs of one structure at a time, one per
 # SIMD lane. Its lane width follows the instruction set.
 if(SMF_BUILD_BATCH)
-    find_package(Threads REQUIRED)
     # SMF_BATCH_DISPATCH compiles the lane solver for SSE2, AVX2 and AVX-512,
     # and the library picks the widest the machine runs, so that a package
     # built for a baseline (SMF_MARCH=none or x86-64-v3, SMF_MSVC_ARCH empty)
@@ -727,7 +729,7 @@ if(SMF_BUILD_BATCH)
         src/batch/lane_symbolic.cpp
         src/batch/model.cpp)
     target_include_directories(smf_batch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(smf_batch PUBLIC smf ${CMAKE_THREAD_LIBS_INIT})
+    target_link_libraries(smf_batch PUBLIC smf)
     set_property(TARGET smf_batch PROPERTY POSITION_INDEPENDENT_CODE ON)
     target_compile_options(smf_batch PRIVATE ${SMF_BATCH_NO_CONTRACTION})
     if(SMF_BATCH_DISPATCH)

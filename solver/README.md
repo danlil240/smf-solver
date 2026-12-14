@@ -5,7 +5,7 @@
 ## Dependencies
 
 - CMake ≥ 3.20
-- GCC ≥ 11 or Clang ≥ 14 with C++20 support
+- GCC ≥ 10 or Clang ≥ 14 with C++20 support (GCC ≥ 11 for `SMF_BUILD_BATCH=ON`)
 - BLAS and LAPACK (e.g. `libopenblas-dev`)
 - OpenMP (included with GCC/Clang)
 - SuiteSparse AMD (e.g. `libsuitesparse-dev`) — optional but recommended
