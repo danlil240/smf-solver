@@ -23,15 +23,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # OpenBLAS is built here because the one in EPEL 8 (0.3.15) does not know
+      # newer AMD CPUs such as Zen 5. It falls back to an SSE kernel there whose
+      # results depend on memory alignment, which breaks smf's deterministic mode.
+      # Single-threaded, with locks: smf calls it from its own threads.
       - name: Build & auditwheel-repair manylinux_2_28_x86_64 wheel
+        env:
+          OPENBLAS_VERSION: 0.3.33
+          OPENBLAS_SHA256: 6761af1d9f5d353ab4f0b7497be2643313b36c8f31caec0144bfef198e71e6ab
         run: |
           mkdir -p dist
-          docker run --rm -v "$PWD:/io" -w /io quay.io/pypa/manylinux_2_28_x86_64 bash -euxo pipefail -c '
+          docker run --rm -e OPENBLAS_VERSION -e OPENBLAS_SHA256 -v "$PWD:/io" -w /io quay.io/pypa/manylinux_2_28_x86_64 bash -euxo pipefail -c '
             dnf install -y epel-release
             dnf config-manager --set-enabled powertools
-            dnf install -y openblas-devel suitesparse-devel ninja-build
+            dnf install -y suitesparse-devel ninja-build
+            curl -fsSL --retry 3 -o /tmp/openblas.tar.gz \
+              "https://github.com/OpenMathLib/OpenBLAS/releases/download/v$OPENBLAS_VERSION/OpenBLAS-$OPENBLAS_VERSION.tar.gz"
+            echo "$OPENBLAS_SHA256  /tmp/openblas.tar.gz" | sha256sum -c -
+            mkdir /tmp/openblas
+            tar -xzf /tmp/openblas.tar.gz -C /tmp/openblas --strip-components=1
+            OPENBLAS_OPTS="TARGET=PRESCOTT DYNAMIC_ARCH=1 USE_THREAD=0 USE_LOCKING=1"
+            make -s -C /tmp/openblas -j"$(nproc)" $OPENBLAS_OPTS libs netlib shared
+            make -s -C /tmp/openblas $OPENBLAS_OPTS PREFIX=/opt/openblas install
+            export LD_LIBRARY_PATH="/opt/openblas/lib:${LD_LIBRARY_PATH:-}"
             /opt/python/cp312-cp312/bin/python -m pip install --upgrade pip scikit-build-core
-            CMAKE_ARGS="-DSMF_MARCH=x86-64-v3" \
+            CMAKE_ARGS="-DSMF_MARCH=x86-64-v3 -DBLA_VENDOR=OpenBLAS -DCMAKE_PREFIX_PATH=/opt/openblas" \
               /opt/python/cp312-cp312/bin/python -m pip wheel ./packaging/python \
                 --no-build-isolation --no-deps -w /tmp/wheelhouse_raw
             auditwheel repair /tmp/wheelhouse_raw/*.whl -w dist/
@@ -61,6 +77,8 @@ jobs:
                   if info.filename.endswith((".a", ".lib")) or info.filename.startswith(("include/", "share/")):
                       bad.append(info.filename)
               assert not bad, f"Unexpected non-runtime files in wheel: {bad}"
+              blas = [n for n in zf.namelist() if "openblas" in n.lower()]
+              assert len(blas) == 1 and b"OpenBLAS 0.3.33 " in zf.read(blas[0]), f"Unexpected OpenBLAS in wheel: {blas}"
           EOF
           python -m pip install --force-reinstall --no-deps dist/*.whl
           # A copy outside packaging/python, so that the tests import the installed wheel, not the source tree.
