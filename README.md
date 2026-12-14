@@ -48,7 +48,7 @@ Prebuilt binaries are available for Python and Julia (MIT / Apache-2.0, no HSL l
 
 ## Building
 
-You need CMake 3.20 or later, a C++20 compiler (MSVC 2022 or clang-cl, GCC 11+ or Clang 14+), BLAS and LAPACK (MKL or OpenBLAS), and GoogleTest for the tests. SuiteSparse AMD and METIS 5 are optional but recommended, since the ordering policy relies on both.
+You need CMake 3.20 or later, a C++20 compiler (MSVC 2022 or clang-cl, GCC 10+ or Clang 14+; `SMF_BUILD_BATCH=ON` needs GCC 11+), BLAS and LAPACK (MKL or OpenBLAS), and GoogleTest for the tests. SuiteSparse AMD and METIS 5 are optional but recommended, since the ordering policy relies on both.
 
 ```bash
 cmake -S solver -B build -DCMAKE_BUILD_TYPE=Release

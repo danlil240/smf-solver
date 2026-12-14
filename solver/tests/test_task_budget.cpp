@@ -66,6 +66,9 @@ TEST(TaskBudget, CoarsensTinySubtrees) {
 }
 
 TEST(TaskBudget, RespectsLiveMemory) {
+#ifndef SMF_PARALLEL
+    GTEST_SKIP() << "the memory budget throttles OpenMP tasks";
+#endif
     // 8 independent child subtrees, each producing a 50x50 contribution block (20,000 bytes each).
     // If all 8 ran simultaneously before parent consumed them, live contribution memory would be 160,000 bytes.
     // Set memory_budget_bytes = 50,000 bytes -> scheduler must throttle so peak_live_contrib_bytes <= 50,000!
