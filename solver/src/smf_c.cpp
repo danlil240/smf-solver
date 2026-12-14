@@ -48,7 +48,7 @@
 #endif
 
 #ifndef SMF_VERSION_STR
-#  define SMF_VERSION_STR "0.3.2"
+#  define SMF_VERSION_STR "0.3.3"
 #endif
 #ifndef SMF_BLAS_BACKEND_STR
 #  define SMF_BLAS_BACKEND_STR "unknown"
