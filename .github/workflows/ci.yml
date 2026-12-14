@@ -247,7 +247,12 @@ jobs:
             -DSMF_BUILD_BENCHMARKS=OFF
           cmake --build build -j
 
+      # OpenBLAS 0.3.20 falls back to its Barcelona kernel on processors it does
+      # not know (Zen 5). That kernel's dot products round differently with the
+      # alignment of the data, which fails the bitwise determinism tests.
       - name: Run C++ test suite
+        env:
+          OPENBLAS_CORETYPE: Haswell
         run: ctest --test-dir build --output-on-failure --timeout 180 -j 4
 
   windows-msvc:
