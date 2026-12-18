@@ -355,6 +355,7 @@ template <int W> void LaneSolver<W>::check(const Errors &e) {
             finish(w, Status::InvalidNumber);
             continue;
         }
+        if (l.result.iterations == l.try_begin) l.try_error = error;
         const bool solved = error <= l.tolerance && dual[w] * unscale <= 1.0 && cmax[w] * unscale <= 1e-4 &&
                             violation_at_most(w, 1e-4, primal[w]);
         if (solved && !l.restoration) {
@@ -384,8 +385,10 @@ template <int W> void LaneSolver<W>::check(const Errors &e) {
             finish(w, Status::MaxIterations);
             continue;
         }
+        const int used = l.result.iterations - l.try_begin;
         if (l.warm && l.warm_try < static_cast<int>(std::size(kWarmIterations)) &&
-            l.result.iterations - l.try_begin >= kWarmIterations[l.warm_try]) {
+            used >= kWarmIterations[l.warm_try] &&
+            (error > kWarmNear * l.try_error || used >= kWarmIterations[l.warm_try] + kWarmExtra)) {
             start_again(w);
             continue;
         }

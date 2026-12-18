@@ -78,8 +78,9 @@ struct Problem {
     /// x_upper_mult), with its solution as `start`. All three or none. The solver then takes them instead of computing
     /// first multipliers, moves the start only by little to get inside the bounds, and begins with the barrier
     /// parameter 1e-7. If that has not converged after 20 iterations, it begins again from the same point with 1e-4,
-    /// and after 40 more with 1e-3; the iterations of every try count. If that fails too, the second attempt
-    /// (Options::attempts) is a cold start from near `start`.
+    /// and after 40 more with 1e-3; a try that has brought its error below 1e-2 of where it began gets up to 10
+    /// more first. The iterations of every try count. If that fails too, the second attempt (Options::attempts) is a
+    /// cold start from near `start`.
     std::span<const double> row_mult = {}, x_lower_mult = {}, x_upper_mult = {};
 };
 
