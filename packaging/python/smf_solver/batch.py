@@ -644,8 +644,8 @@ class Solver:
     max_iterations (3000), max_seconds (wall time of one solve(); problems still running then stop at their last point
     with the status time_limit, or acceptable at the last point of the acceptable level, and those not begun come back
     as they came; infinite), threads (1), lanes (problems a thread solves at once: 1, 2, 4 or 8; 0 chooses), attempts
-    (starts of a failing problem, 2) and race (restart slow problems in idle lanes; False makes every result
-    independent of the rest of the batch).
+    (starts of a failing problem, 2; 1 suits a loop that replans, where a failed warm start seldom succeeds cold) and
+    race (restart slow problems in idle lanes; False makes every result independent of the rest of the batch).
     """
 
     def __init__(self, structure: Structure, x_lower: Any = None, x_upper: Any = None, row_lower: Any = None,
