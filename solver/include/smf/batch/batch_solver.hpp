@@ -99,7 +99,10 @@ struct Options {
     /// Problems a thread solves at once: 1, 2, 4 or 8. 0 chooses by the size of the problems and the thread's share of
     /// the last-level cache, because more lanes than fit there make it slower, not faster.
     int lanes = 0;
-    /// A problem that fails is started again from a slightly shifted point until it has had this many starts.
+    /// A problem that fails is started again from a slightly shifted point until it has had this many starts. The second
+    /// start of a warm start is a cold start. In a loop that replans, 1 is usually the better choice: a replan that fails
+    /// from the last plan seldom succeeds from a cold start, which takes about as long again, and the robot can keep its
+    /// last plan (docs/performance/2026-12-18-batch-loop-attempts.md).
     int attempts = 2;
     /// Lanes that run out of problems restart the one that has taken more than twice the mean number of iterations, and
     /// the first copy to finish counts. The result can then depend on which problems ran together. Without it, every

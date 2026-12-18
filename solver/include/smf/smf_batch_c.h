@@ -99,7 +99,7 @@ typedef struct {
     int max_iterations; /**< 3000 */
     int threads;        /**< worker threads (1) */
     int lanes;          /**< problems a thread solves at once: 1, 2, 4 or 8; 0 chooses (0) */
-    int attempts;       /**< starts of a problem that fails, shifted a little each time (2) */
+    int attempts;       /**< starts of a problem that fails, shifted a little each time (2; 1 suits replanning loops) */
     int race;           /**< restart slow problems in idle lanes; 0 makes results independent of the batch (1) */
     /** Wall time of one smf_batch_solve in seconds; problems still running then stop at their last point with
         SMF_BATCH_TIME_LIMIT (SMF_BATCH_ACCEPTABLE at the last point of the acceptable level). Infinite: none. */

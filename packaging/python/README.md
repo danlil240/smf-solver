@@ -91,6 +91,9 @@ x_lower[:, N] = x_upper[:, N] = goals + 0.01      # the goals moved a little: st
 r2 = solver.solve(params=[1.0 / N], x_lower=x_lower, x_upper=x_upper, warm=r)
 ```
 
+In a loop that replans, pass `attempts=1` to `Solver`: a replan that fails from the last solution seldom succeeds
+from the cold second start, which takes about as long again, and the robot can keep its last plan.
+
 Arrays have one row for all problems or one per problem. `Solver` analyses the structure once; its bounds tell which
 variables are fixed, which rows are equalities and which bounds are finite, and every problem must have bounds of the
 same kinds. `batch.write_sources` writes the C++ for a build of your own, and `batch.load` loads that library.
