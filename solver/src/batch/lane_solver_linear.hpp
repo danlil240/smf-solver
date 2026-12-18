@@ -60,9 +60,12 @@ void LaneSolver<W>::solve_with(const bool *on, bool ready, const Array &px, cons
         bool any = false;
         for (int w = 0; w < W; ++w) {
             if (!go[w]) continue;
-            // At least one refinement, then until the target is reached or the residual stops falling.
+            // At least one refinement, then until the target is reached or the residual stops falling: by half, or
+            // by kSlowFall in a warm start after a full step.
+            const Lane &l = lanes_[w];
+            const double fall = l.warm && l.alpha >= 1.0 ? kSlowFall : 0.5;
             go[w] = pass < kMaxRefinements && std::isfinite(ratio[w]) &&
-                    (pass == 0 || (ratio[w] > kRefineTarget && ratio[w] < 0.5 * before[w]));
+                    (pass == 0 || (ratio[w] > kRefineTarget && ratio[w] < fall * before[w]));
             before[w] = ratio[w];
             any |= go[w];
         }

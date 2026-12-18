@@ -69,6 +69,10 @@ private:
     static constexpr double kShift = 1e-8;                              ///< added to the factorized diagonal; own value
     static constexpr double kRefineTarget = 1e-10, kRefineLimit = 1e-5; ///< residual ratios to reach and to accept
     static constexpr int kMaxRefinements = 10;
+    /// In a warm start after a full step, refinement goes on while the residual falls by 5%, not only by half: on
+    /// active inequality rows the shifted factorization converges slowly there, and steps left that inexact make the
+    /// end of a replan linear instead of fast (docs/performance/2026-12-18-batch-warm-chain.md). Own value.
+    static constexpr double kSlowFall = 0.95;
     static constexpr double kRho = 1000.0;   ///< weight of n and p
     static constexpr double kDamping = 1e-5; ///< kappa_d, for variables with one bound
     static constexpr double kSigma = 1e10;   ///< kappa_sigma, range of z * distance / mu
@@ -79,6 +83,10 @@ private:
     static constexpr double kWarmPush = 1e-6;
     static constexpr double kWarmBarrier[] = {1e-7, 1e-4, 1e-3};
     static constexpr int kWarmIterations[] = {20, 40};
+    /// A try past its iterations that has brought its error below kWarmNear times the error it began with gets up to
+    /// kWarmExtra more before it begins again (docs/performance/2026-12-18-batch-warm-chain.md). Own values.
+    static constexpr double kWarmNear = 1e-2;
+    static constexpr int kWarmExtra = 10;
     static constexpr double kGammaTheta = 1e-5, kGammaPhi = 1e-8, kEta = 1e-8, kThetaPower = 1.1, kPhiPower = 2.3;
     static constexpr double kEpsilon = std::numeric_limits<double>::epsilon(), kTiny = 1e-300;
     static constexpr double kAcceptable = 1e-6;
@@ -132,6 +140,7 @@ private:
         bool warm = false;      ///< starts from the solution of a similar problem
         int warm_try = 0;       ///< place in kWarmBarrier
         int try_begin = 0;      ///< iterations before this try
+        double try_error = 0.0; ///< optimality error at the start of this try
         Result result;
 
         double tolerance = 0, mu = 0.1, tau = 0.99;
