@@ -47,7 +47,16 @@ An IPOPT that was built with the complete HSL library cannot load smf this way. 
 
 ## How it compares
 
-Time on 78 matrices from optimization problems and other hard cases, each run with two pivoting settings, against the fastest other solver that got an accurate answer on the same matrix (MA57, MA97, MKL PARDISO or MUMPS), on an i9-12900K:
+**Inside IPOPT:** mean solve time over the problems of Mittelmann's AMPL-NLP benchmark that IPOPT solves with both (our own runs, on 45 of the 47 problems):
+
+| | MA57 | smf, 1 thread | smf, 8 threads |
+|---|---:|---:|---:|
+| Ryzen 9 9950X3D | 29.5 s | 18.1 s | 16.8 s |
+| Core i9-12900K | 36.3 s | 20.7 s | 18.4 s |
+
+The [write-up](docs/performance/2026-12-03-ipopt-ampl-nlp.md) has the setup, the time of every problem and what limits these numbers.
+
+**The linear solver alone:** time on 78 matrices from optimization problems and other hard cases, each run with two pivoting settings, against the fastest other solver that got an accurate answer on the same matrix (MA57, MA97, MKL PARDISO or MUMPS), on an i9-12900K:
 
 | | smf's time (fastest other solver = 1), geometric mean |
 |---|---:|

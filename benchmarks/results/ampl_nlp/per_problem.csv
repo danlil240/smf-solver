@@ -1,0 +1,271 @@
+machine,problem,linear_solver,wall_s,iterations,solved,ipopt_exit,linear_system_s,function_eval_s
+Core i9-12900K,arki0003,MA57 (BLAS 1 thread),1.732,323,yes,Optimal Solution Found.,1.411,0.219
+Core i9-12900K,arki0003,smf 8 threads,0.653,326,yes,Optimal Solution Found.,0.283,0.235
+Core i9-12900K,arki0003,smf 1 thread,0.579,289,yes,Optimal Solution Found.,0.295,0.19
+Core i9-12900K,arki0009,MA57 (BLAS 1 thread),5.979,319,yes,Optimal Solution Found.,5.691,0.058
+Core i9-12900K,arki0009,smf 8 threads,1.465,319,yes,Optimal Solution Found.,1.101,0.08
+Core i9-12900K,arki0009,smf 1 thread,2.034,319,yes,Optimal Solution Found.,1.783,0.051
+Core i9-12900K,bearing_400,MA57 (BLAS 1 thread),5.752,16,yes,Optimal Solution Found.,2.406,1.58
+Core i9-12900K,bearing_400,smf 8 threads,4.059,16,yes,Optimal Solution Found.,0.658,1.618
+Core i9-12900K,bearing_400,smf 1 thread,4.64,16,yes,Optimal Solution Found.,1.425,1.556
+Core i9-12900K,camshape_6400,MA57 (BLAS 1 thread),2.994,87,yes,Optimal Solution Found.,2.627,0.197
+Core i9-12900K,camshape_6400,smf 8 threads,1.015,87,yes,Optimal Solution Found.,0.514,0.233
+Core i9-12900K,camshape_6400,smf 1 thread,0.771,87,yes,Optimal Solution Found.,0.379,0.209
+Core i9-12900K,clnlbeam,MA57 (BLAS 1 thread),385.723,3000,no,Maximum Number of Iterations Exceeded.,345.002,32.967
+Core i9-12900K,clnlbeam,smf 8 threads,71.986,2556,yes,Optimal Solution Found.,34.454,29.88
+Core i9-12900K,clnlbeam,smf 1 thread,12.505,483,yes,Optimal Solution Found.,5.765,5.428
+Core i9-12900K,cont5_1_l,MA57 (BLAS 1 thread),15.663,16,yes,Optimal Solution Found.,13.251,0.063
+Core i9-12900K,cont5_1_l,smf 8 threads,1.627,16,yes,Optimal Solution Found.,0.732,0.072
+Core i9-12900K,cont5_1_l,smf 1 thread,3.405,16,yes,Optimal Solution Found.,2.298,0.061
+Core i9-12900K,cont5_2_1_l,MA57 (BLAS 1 thread),37.475,42,yes,Optimal Solution Found.,34.908,0.183
+Core i9-12900K,cont5_2_1_l,smf 8 threads,7.853,40,yes,Optimal Solution Found.,6.662,0.163
+Core i9-12900K,cont5_2_1_l,smf 1 thread,7.175,41,yes,Optimal Solution Found.,5.869,0.15
+Core i9-12900K,cont5_2_2_l,MA57 (BLAS 1 thread),56.888,56,yes,Optimal Solution Found.,54.11,0.211
+Core i9-12900K,cont5_2_2_l,smf 8 threads,3.331,48,yes,Optimal Solution Found.,2.179,0.183
+Core i9-12900K,cont5_2_2_l,smf 1 thread,8.194,48,yes,Optimal Solution Found.,6.822,0.182
+Core i9-12900K,cont5_2_3_l,MA57 (BLAS 1 thread),73.463,56,yes,Optimal Solution Found.,69.462,0.473
+Core i9-12900K,cont5_2_3_l,smf 8 threads,3.772,55,yes,Optimal Solution Found.,2.543,0.215
+Core i9-12900K,cont5_2_3_l,smf 1 thread,9.321,55,yes,Optimal Solution Found.,7.868,0.209
+Core i9-12900K,cont5_2_4_l,MA57 (BLAS 1 thread),32.736,14,yes,Optimal Solution Found.,28.724,0.805
+Core i9-12900K,cont5_2_4_l,smf 8 threads,11.882,17,yes,Optimal Solution Found.,9.989,0.747
+Core i9-12900K,cont5_2_4_l,smf 1 thread,28.834,19,yes,Optimal Solution Found.,26.399,0.763
+Core i9-12900K,corkscrw,MA57 (BLAS 1 thread),27.318,379,yes,Optimal Solution Found.,23.462,1.433
+Core i9-12900K,corkscrw,smf 8 threads,8.365,386,yes,Optimal Solution Found.,5.369,1.274
+Core i9-12900K,corkscrw,smf 1 thread,6.657,379,yes,Optimal Solution Found.,4.3,1.184
+Core i9-12900K,dirichlet_120,MA57 (BLAS 1 thread),86.561,56,yes,Optimal Solution Found.,63.55,17.96
+Core i9-12900K,dirichlet_120,smf 8 threads,28.003,56,yes,Optimal Solution Found.,7.734,16.532
+Core i9-12900K,dirichlet_120,smf 1 thread,48.587,56,yes,Optimal Solution Found.,28.846,15.561
+Core i9-12900K,dtoc1nd,MA57 (BLAS 1 thread),3.208,8,yes,Optimal Solution Found.,0.175,1.479
+Core i9-12900K,dtoc1nd,smf 8 threads,2.99,8,yes,Optimal Solution Found.,0.127,1.48
+Core i9-12900K,dtoc1nd,smf 1 thread,2.84,8,yes,Optimal Solution Found.,0.093,1.428
+Core i9-12900K,dtoc2,MA57 (BLAS 1 thread),7.817,5,yes,Optimal Solution Found.,5.644,0.467
+Core i9-12900K,dtoc2,smf 8 threads,2.37,5,yes,Optimal Solution Found.,0.532,0.509
+Core i9-12900K,dtoc2,smf 1 thread,2.89,5,yes,Optimal Solution Found.,1.166,0.464
+Core i9-12900K,elec_400,MA57 (BLAS 1 thread),38.104,126,yes,Optimal Solution Found.,23.249,14.412
+Core i9-12900K,elec_400,smf 8 threads,26.468,126,yes,Optimal Solution Found.,5.743,20.198
+Core i9-12900K,elec_400,smf 1 thread,26.141,126,yes,Optimal Solution Found.,11.095,14.544
+Core i9-12900K,ex1_160,MA57 (BLAS 1 thread),1.485,10,yes,Optimal Solution Found.,0.752,0.07
+Core i9-12900K,ex1_160,smf 8 threads,0.619,10,yes,Optimal Solution Found.,0.208,0.07
+Core i9-12900K,ex1_160,smf 1 thread,1.066,10,yes,Optimal Solution Found.,0.597,0.073
+Core i9-12900K,ex1_320,MA57 (BLAS 1 thread),8.138,9,yes,Optimal Solution Found.,5.002,0.261
+Core i9-12900K,ex1_320,smf 8 threads,2.194,9,yes,Optimal Solution Found.,0.663,0.283
+Core i9-12900K,ex1_320,smf 1 thread,3.483,9,yes,Optimal Solution Found.,1.865,0.277
+Core i9-12900K,ex4_2_160,MA57 (BLAS 1 thread),1.827,21,yes,Optimal Solution Found.,1.293,0.192
+Core i9-12900K,ex4_2_160,smf 8 threads,0.936,21,yes,Optimal Solution Found.,0.382,0.21
+Core i9-12900K,ex4_2_160,smf 1 thread,1.556,21,yes,Optimal Solution Found.,1.027,0.203
+Core i9-12900K,ex4_2_320,MA57 (BLAS 1 thread),7.835,17,yes,Optimal Solution Found.,5.743,0.7
+Core i9-12900K,ex4_2_320,smf 8 threads,3.458,17,yes,Optimal Solution Found.,1.362,0.737
+Core i9-12900K,ex4_2_320,smf 1 thread,5.689,17,yes,Optimal Solution Found.,3.552,0.698
+Core i9-12900K,ex8_2_2,MA57 (BLAS 1 thread),0.391,67,yes,Optimal Solution Found.,0.264,0.055
+Core i9-12900K,ex8_2_2,smf 8 threads,0.268,67,yes,Optimal Solution Found.,0.093,0.068
+Core i9-12900K,ex8_2_2,smf 1 thread,0.224,67,yes,Optimal Solution Found.,0.086,0.057
+Core i9-12900K,ex8_2_3,MA57 (BLAS 1 thread),0.869,71,yes,Optimal Solution Found.,0.533,0.168
+Core i9-12900K,ex8_2_3,smf 8 threads,0.595,71,yes,Optimal Solution Found.,0.189,0.207
+Core i9-12900K,ex8_2_3,smf 1 thread,0.518,71,yes,Optimal Solution Found.,0.198,0.189
+Core i9-12900K,gasoil_3200,MA57 (BLAS 1 thread),64.795,14,yes,Optimal Solution Found.,64.225,0.274
+Core i9-12900K,gasoil_3200,smf 8 threads,0.88,14,yes,Optimal Solution Found.,0.247,0.292
+Core i9-12900K,gasoil_3200,smf 1 thread,0.796,14,yes,Optimal Solution Found.,0.213,0.272
+Core i9-12900K,henon_120,MA57 (BLAS 1 thread),110.647,266,yes,Optimal Solution Found.,76.386,32.37
+Core i9-12900K,henon_120,smf 8 threads,49.093,266,yes,Optimal Solution Found.,12.793,34.649
+Core i9-12900K,henon_120,smf 1 thread,74.107,266,yes,Optimal Solution Found.,40.19,32.27
+Core i9-12900K,lane_emden_120,MA57 (BLAS 1 thread),94.942,84,yes,Optimal Solution Found.,74.783,16.675
+Core i9-12900K,lane_emden_120,smf 8 threads,31.52,84,yes,Optimal Solution Found.,11.205,17.82
+Core i9-12900K,lane_emden_120,smf 1 thread,57.282,84,yes,Optimal Solution Found.,37.336,17.119
+Core i9-12900K,marine_1600,MA57 (BLAS 1 thread),2.914,16,yes,Optimal Solution Found.,2.3,0.293
+Core i9-12900K,marine_1600,smf 8 threads,0.956,14,yes,Optimal Solution Found.,0.327,0.298
+Core i9-12900K,marine_1600,smf 1 thread,0.846,14,yes,Optimal Solution Found.,0.299,0.266
+Core i9-12900K,NARX_CFy,MA57 (BLAS 1 thread),252.963,420,yes,Optimal Solution Found.,245.096,6.858
+Core i9-12900K,NARX_CFy,smf 8 threads,30.496,597,yes,Optimal Solution Found.,19.348,9.583
+Core i9-12900K,NARX_CFy,smf 1 thread,31.179,468,yes,Optimal Solution Found.,23.234,6.95
+Core i9-12900K,optmass,MA57 (BLAS 1 thread),7.755,28,yes,Optimal Solution Found.,7.456,0.091
+Core i9-12900K,optmass,smf 8 threads,0.921,28,yes,Optimal Solution Found.,0.558,0.087
+Core i9-12900K,optmass,smf 1 thread,0.777,28,yes,Optimal Solution Found.,0.461,0.084
+Core i9-12900K,pinene_3200,MA57 (BLAS 1 thread),3.507,11,yes,Optimal Solution Found.,2.088,0.331
+Core i9-12900K,pinene_3200,smf 8 threads,1.394,13,yes,Optimal Solution Found.,0.401,0.445
+Core i9-12900K,pinene_3200,smf 1 thread,1.205,13,yes,Optimal Solution Found.,0.352,0.389
+Core i9-12900K,qcqp1000-1nc,MA57 (BLAS 1 thread),18.181,177,yes,Optimal Solution Found.,7.267,10.475
+Core i9-12900K,qcqp1000-1nc,smf 8 threads,14.224,177,yes,Optimal Solution Found.,2.03,11.774
+Core i9-12900K,qcqp1000-1nc,smf 1 thread,13.821,177,yes,Optimal Solution Found.,2.983,10.445
+Core i9-12900K,qcqp1000-2c,MA57 (BLAS 1 thread),26.661,99,yes,Optimal Solution Found.,9.353,16.486
+Core i9-12900K,qcqp1000-2c,smf 8 threads,22.051,99,yes,Optimal Solution Found.,2.613,18.442
+Core i9-12900K,qcqp1000-2c,smf 1 thread,20.836,99,yes,Optimal Solution Found.,3.514,16.478
+Core i9-12900K,qcqp1000-2nc,MA57 (BLAS 1 thread),65.697,358,yes,Optimal Solution Found.,14.343,39.532
+Core i9-12900K,qcqp1000-2nc,smf 8 threads,51.504,360,yes,Optimal Solution Found.,3.105,44.558
+Core i9-12900K,qcqp1000-2nc,smf 1 thread,51.232,356,yes,Optimal Solution Found.,4.415,42.362
+Core i9-12900K,qcqp1500-1c,MA57 (BLAS 1 thread),105.991,99,yes,Optimal Solution Found.,36.48,65.851
+Core i9-12900K,qcqp1500-1c,smf 8 threads,82.403,99,yes,Optimal Solution Found.,5.312,73.507
+Core i9-12900K,qcqp1500-1c,smf 1 thread,79.031,99,yes,Optimal Solution Found.,9.517,66.133
+Core i9-12900K,qcqp1500-1nc,MA57 (BLAS 1 thread),1563.067,1466,yes,Optimal Solution Found.,776.635,780.167
+Core i9-12900K,qcqp1500-1nc,smf 8 threads,1306.423,2101,yes,Optimal Solution Found.,245.289,1054.111
+Core i9-12900K,qcqp1500-1nc,smf 1 thread,2168.403,2999,yes,Optimal Solution Found.,815.523,1346.424
+Core i9-12900K,qcqp500-3c,MA57 (BLAS 1 thread),714.658,329,yes,Optimal Solution Found.,4.296,701.762
+Core i9-12900K,qcqp500-3c,smf 8 threads,558.461,329,yes,Optimal Solution Found.,1.234,550.323
+Core i9-12900K,qcqp500-3c,smf 1 thread,561.116,329,yes,Optimal Solution Found.,1.158,553.386
+Core i9-12900K,qcqp500-3nc,MA57 (BLAS 1 thread),145.086,129,yes,Optimal Solution Found.,2.323,134.434
+Core i9-12900K,qcqp500-3nc,smf 8 threads,110.791,129,yes,Optimal Solution Found.,0.579,103.695
+Core i9-12900K,qcqp500-3nc,smf 1 thread,110.859,129,yes,Optimal Solution Found.,0.589,103.718
+Core i9-12900K,qcqp750-2c,MA57 (BLAS 1 thread),356.318,71,yes,Optimal Solution Found.,1.973,292.163
+Core i9-12900K,qcqp750-2c,smf 8 threads,278.363,71,yes,Optimal Solution Found.,0.437,223.509
+Core i9-12900K,qcqp750-2c,smf 1 thread,270.127,71,yes,Optimal Solution Found.,0.543,218.03
+Core i9-12900K,qcqp750-2nc,MA57 (BLAS 1 thread),630.323,112,yes,Optimal Solution Found.,5.093,561.372
+Core i9-12900K,qcqp750-2nc,smf 8 threads,470.832,112,yes,Optimal Solution Found.,0.969,418.106
+Core i9-12900K,qcqp750-2nc,smf 1 thread,456.497,112,yes,Optimal Solution Found.,1.223,404.781
+Core i9-12900K,robot_1600,MA57 (BLAS 1 thread),1.187,35,yes,Optimal Solution Found.,0.845,0.162
+Core i9-12900K,robot_1600,smf 8 threads,0.488,35,yes,Optimal Solution Found.,0.216,0.123
+Core i9-12900K,robot_1600,smf 1 thread,0.473,35,yes,Optimal Solution Found.,0.231,0.121
+Core i9-12900K,robot_a,MA57 (BLAS 1 thread),760.442,3000,no,Maximum Number of Iterations Exceeded.,365.75,375.812
+Core i9-12900K,robot_a,smf 8 threads,385.754,3000,no,Maximum Number of Iterations Exceeded.,78.813,284.752
+Core i9-12900K,robot_a,smf 1 thread,376.51,3000,no,Maximum Number of Iterations Exceeded.,86.41,274.794
+Core i9-12900K,robot_b,MA57 (BLAS 1 thread),779.774,3000,no,Maximum Number of Iterations Exceeded.,391.098,369.946
+Core i9-12900K,robot_b,smf 8 threads,406.214,3000,no,Maximum Number of Iterations Exceeded.,79.878,304.131
+Core i9-12900K,robot_b,smf 1 thread,374.593,3000,no,Maximum Number of Iterations Exceeded.,87.509,272.044
+Core i9-12900K,robot_c,MA57 (BLAS 1 thread),730.16,3000,no,Maximum Number of Iterations Exceeded.,319.668,390.541
+Core i9-12900K,robot_c,smf 8 threads,372.585,3000,no,Maximum Number of Iterations Exceeded.,70.993,279.161
+Core i9-12900K,robot_c,smf 1 thread,360.547,3000,no,Maximum Number of Iterations Exceeded.,66.154,278.412
+Core i9-12900K,rocket_12800,MA57 (BLAS 1 thread),7.241,30,yes,Optimal Solution Found.,5.654,1.071
+Core i9-12900K,rocket_12800,smf 8 threads,1.895,30,yes,Optimal Solution Found.,0.624,0.806
+Core i9-12900K,rocket_12800,smf 1 thread,1.829,30,yes,Optimal Solution Found.,0.596,0.797
+Core i9-12900K,steering_12800,MA57 (BLAS 1 thread),11.756,23,yes,Optimal Solution Found.,10.396,0.465
+Core i9-12900K,steering_12800,smf 8 threads,1.241,23,yes,Optimal Solution Found.,0.529,0.34
+Core i9-12900K,steering_12800,smf 1 thread,1.163,23,yes,Optimal Solution Found.,0.497,0.35
+Core i9-12900K,svanberg,MA57 (BLAS 1 thread),10.562,34,yes,Optimal Solution Found.,6.489,2.108
+Core i9-12900K,svanberg,smf 8 threads,4.251,34,yes,Optimal Solution Found.,1.742,1.623
+Core i9-12900K,svanberg,smf 1 thread,4.169,34,yes,Optimal Solution Found.,1.732,1.613
+Core i9-12900K,WM_CFy,MA57 (BLAS 1 thread),3569.799,821,yes,Optimal Solution Found.,900.756,2662.77
+Core i9-12900K,WM_CFy,smf 8 threads,1723.732,601,yes,Optimal Solution Found.,47.14,1671.37
+Core i9-12900K,WM_CFy,smf 1 thread,1717.617,576,yes,Optimal Solution Found.,107.087,1605.782
+Ryzen 9 9950X3D,arki0003,MA57 (BLAS 1 thread),1.296,318,yes,Optimal Solution Found.,1.063,0.15
+Ryzen 9 9950X3D,arki0003,smf 8 threads,0.403,325,yes,Optimal Solution Found.,0.159,0.162
+Ryzen 9 9950X3D,arki0003,smf 1 thread,0.43,288,yes,Optimal Solution Found.,0.203,0.145
+Ryzen 9 9950X3D,arki0009,MA57 (BLAS 1 thread),4.666,319,yes,Optimal Solution Found.,4.432,0.053
+Ryzen 9 9950X3D,arki0009,smf 8 threads,1.119,319,yes,Optimal Solution Found.,0.902,0.042
+Ryzen 9 9950X3D,arki0009,smf 1 thread,1.628,319,yes,Optimal Solution Found.,1.439,0.032
+Ryzen 9 9950X3D,bearing_400,MA57 (BLAS 1 thread),4.821,16,yes,Optimal Solution Found.,1.652,1.652
+Ryzen 9 9950X3D,bearing_400,smf 8 threads,3.434,16,yes,Optimal Solution Found.,0.444,1.482
+Ryzen 9 9950X3D,bearing_400,smf 1 thread,4.064,16,yes,Optimal Solution Found.,1.092,1.504
+Ryzen 9 9950X3D,camshape_6400,MA57 (BLAS 1 thread),2.36,87,yes,Optimal Solution Found.,2.0,0.212
+Ryzen 9 9950X3D,camshape_6400,smf 8 threads,0.62,87,yes,Optimal Solution Found.,0.309,0.165
+Ryzen 9 9950X3D,camshape_6400,smf 1 thread,0.621,87,yes,Optimal Solution Found.,0.258,0.22
+Ryzen 9 9950X3D,clnlbeam,MA57 (BLAS 1 thread),60.326,783,yes,Optimal Solution Found.,48.865,10.048
+Ryzen 9 9950X3D,clnlbeam,smf 8 threads,56.84,2556,yes,Optimal Solution Found.,24.213,28.562
+Ryzen 9 9950X3D,clnlbeam,smf 1 thread,10.683,483,yes,Optimal Solution Found.,3.933,5.805
+Ryzen 9 9950X3D,cont5_1_l,MA57 (BLAS 1 thread),9.671,16,yes,Optimal Solution Found.,7.899,0.039
+Ryzen 9 9950X3D,cont5_1_l,smf 8 threads,1.208,16,yes,Optimal Solution Found.,0.546,0.042
+Ryzen 9 9950X3D,cont5_1_l,smf 1 thread,2.775,16,yes,Optimal Solution Found.,1.869,0.035
+Ryzen 9 9950X3D,cont5_2_1_l,MA57 (BLAS 1 thread),25.359,42,yes,Optimal Solution Found.,23.503,0.101
+Ryzen 9 9950X3D,cont5_2_1_l,smf 8 threads,6.219,42,yes,Optimal Solution Found.,5.352,0.091
+Ryzen 9 9950X3D,cont5_2_1_l,smf 1 thread,5.896,41,yes,Optimal Solution Found.,4.875,0.086
+Ryzen 9 9950X3D,cont5_2_2_l,MA57 (BLAS 1 thread),40.2,60,yes,Optimal Solution Found.,38.169,0.158
+Ryzen 9 9950X3D,cont5_2_2_l,smf 8 threads,2.464,48,yes,Optimal Solution Found.,1.63,0.112
+Ryzen 9 9950X3D,cont5_2_2_l,smf 1 thread,6.62,48,yes,Optimal Solution Found.,5.551,0.104
+Ryzen 9 9950X3D,cont5_2_3_l,MA57 (BLAS 1 thread),47.91,67,yes,Optimal Solution Found.,45.865,0.161
+Ryzen 9 9950X3D,cont5_2_3_l,smf 8 threads,2.752,55,yes,Optimal Solution Found.,1.886,0.123
+Ryzen 9 9950X3D,cont5_2_3_l,smf 1 thread,7.569,55,yes,Optimal Solution Found.,6.45,0.127
+Ryzen 9 9950X3D,cont5_2_4_l,MA57 (BLAS 1 thread),14.637,12,yes,Optimal Solution Found.,11.904,0.529
+Ryzen 9 9950X3D,cont5_2_4_l,smf 8 threads,7.586,16,yes,Optimal Solution Found.,6.025,0.67
+Ryzen 9 9950X3D,cont5_2_4_l,smf 1 thread,11.963,12,yes,Optimal Solution Found.,10.175,0.496
+Ryzen 9 9950X3D,corkscrw,MA57 (BLAS 1 thread),21.402,378,yes,Optimal Solution Found.,18.285,1.243
+Ryzen 9 9950X3D,corkscrw,smf 8 threads,5.295,377,yes,Optimal Solution Found.,3.456,0.965
+Ryzen 9 9950X3D,corkscrw,smf 1 thread,4.964,381,yes,Optimal Solution Found.,3.044,1.118
+Ryzen 9 9950X3D,dirichlet_120,MA57 (BLAS 1 thread),63.415,56,yes,Optimal Solution Found.,41.739,18.302
+Ryzen 9 9950X3D,dirichlet_120,smf 8 threads,27.803,56,yes,Optimal Solution Found.,6.686,18.457
+Ryzen 9 9950X3D,dirichlet_120,smf 1 thread,44.439,56,yes,Optimal Solution Found.,24.731,16.673
+Ryzen 9 9950X3D,dtoc1nd,MA57 (BLAS 1 thread),2.799,8,yes,Optimal Solution Found.,0.154,1.514
+Ryzen 9 9950X3D,dtoc1nd,smf 8 threads,2.682,8,yes,Optimal Solution Found.,0.064,1.505
+Ryzen 9 9950X3D,dtoc1nd,smf 1 thread,2.699,8,yes,Optimal Solution Found.,0.07,1.524
+Ryzen 9 9950X3D,dtoc2,MA57 (BLAS 1 thread),6.597,5,yes,Optimal Solution Found.,4.661,0.512
+Ryzen 9 9950X3D,dtoc2,smf 8 threads,1.947,5,yes,Optimal Solution Found.,0.377,0.498
+Ryzen 9 9950X3D,dtoc2,smf 1 thread,2.495,5,yes,Optimal Solution Found.,0.867,0.506
+Ryzen 9 9950X3D,elec_400,MA57 (BLAS 1 thread),30.501,126,yes,Optimal Solution Found.,15.984,14.124
+Ryzen 9 9950X3D,elec_400,smf 8 threads,15.25,126,yes,Optimal Solution Found.,4.408,10.429
+Ryzen 9 9950X3D,elec_400,smf 1 thread,23.118,126,yes,Optimal Solution Found.,8.959,13.696
+Ryzen 9 9950X3D,ex1_160,MA57 (BLAS 1 thread),0.995,10,yes,Optimal Solution Found.,0.476,0.046
+Ryzen 9 9950X3D,ex1_160,smf 8 threads,0.478,10,yes,Optimal Solution Found.,0.153,0.047
+Ryzen 9 9950X3D,ex1_160,smf 1 thread,0.819,10,yes,Optimal Solution Found.,0.451,0.04
+Ryzen 9 9950X3D,ex1_320,MA57 (BLAS 1 thread),5.049,9,yes,Optimal Solution Found.,2.961,0.191
+Ryzen 9 9950X3D,ex1_320,smf 8 threads,1.707,9,yes,Optimal Solution Found.,0.519,0.199
+Ryzen 9 9950X3D,ex1_320,smf 1 thread,2.847,9,yes,Optimal Solution Found.,1.552,0.196
+Ryzen 9 9950X3D,ex4_2_160,MA57 (BLAS 1 thread),1.325,21,yes,Optimal Solution Found.,0.88,0.168
+Ryzen 9 9950X3D,ex4_2_160,smf 8 threads,0.721,21,yes,Optimal Solution Found.,0.287,0.163
+Ryzen 9 9950X3D,ex4_2_160,smf 1 thread,1.218,21,yes,Optimal Solution Found.,0.789,0.161
+Ryzen 9 9950X3D,ex4_2_320,MA57 (BLAS 1 thread),5.597,17,yes,Optimal Solution Found.,3.861,0.64
+Ryzen 9 9950X3D,ex4_2_320,smf 8 threads,2.66,17,yes,Optimal Solution Found.,0.977,0.619
+Ryzen 9 9950X3D,ex4_2_320,smf 1 thread,4.784,17,yes,Optimal Solution Found.,2.964,0.637
+Ryzen 9 9950X3D,ex8_2_2,MA57 (BLAS 1 thread),0.339,67,yes,Optimal Solution Found.,0.224,0.047
+Ryzen 9 9950X3D,ex8_2_2,smf 8 threads,0.167,67,yes,Optimal Solution Found.,0.059,0.044
+Ryzen 9 9950X3D,ex8_2_2,smf 1 thread,0.177,67,yes,Optimal Solution Found.,0.061,0.038
+Ryzen 9 9950X3D,ex8_2_3,MA57 (BLAS 1 thread),0.728,71,yes,Optimal Solution Found.,0.471,0.121
+Ryzen 9 9950X3D,ex8_2_3,smf 8 threads,0.351,71,yes,Optimal Solution Found.,0.126,0.106
+Ryzen 9 9950X3D,ex8_2_3,smf 1 thread,0.382,71,yes,Optimal Solution Found.,0.135,0.133
+Ryzen 9 9950X3D,gasoil_3200,MA57 (BLAS 1 thread),95.177,19,yes,Optimal Solution Found.,94.455,0.447
+Ryzen 9 9950X3D,gasoil_3200,smf 8 threads,0.666,14,yes,Optimal Solution Found.,0.167,0.223
+Ryzen 9 9950X3D,gasoil_3200,smf 1 thread,0.704,14,yes,Optimal Solution Found.,0.143,0.306
+Ryzen 9 9950X3D,henon_120,MA57 (BLAS 1 thread),83.609,266,yes,Optimal Solution Found.,48.18,33.868
+Ryzen 9 9950X3D,henon_120,smf 8 threads,49.76,266,yes,Optimal Solution Found.,10.086,38.319
+Ryzen 9 9950X3D,henon_120,smf 1 thread,65.586,266,yes,Optimal Solution Found.,29.387,34.664
+Ryzen 9 9950X3D,lane_emden_120,MA57 (BLAS 1 thread),67.587,84,yes,Optimal Solution Found.,48.029,17.102
+Ryzen 9 9950X3D,lane_emden_120,smf 8 threads,30.839,84,yes,Optimal Solution Found.,9.62,19.292
+Ryzen 9 9950X3D,lane_emden_120,smf 1 thread,50.716,84,yes,Optimal Solution Found.,31.552,16.896
+Ryzen 9 9950X3D,marine_1600,MA57 (BLAS 1 thread),2.5,17,yes,Optimal Solution Found.,1.919,0.291
+Ryzen 9 9950X3D,marine_1600,smf 8 threads,0.726,15,yes,Optimal Solution Found.,0.238,0.236
+Ryzen 9 9950X3D,marine_1600,smf 1 thread,0.727,15,yes,Optimal Solution Found.,0.226,0.257
+Ryzen 9 9950X3D,NARX_CFy,MA57 (BLAS 1 thread),175.743,384,yes,Optimal Solution Found.,168.814,6.168
+Ryzen 9 9950X3D,NARX_CFy,smf 8 threads,18.166,408,yes,Optimal Solution Found.,10.67,6.684
+Ryzen 9 9950X3D,NARX_CFy,smf 1 thread,20.451,384,yes,Optimal Solution Found.,13.803,5.948
+Ryzen 9 9950X3D,optmass,MA57 (BLAS 1 thread),5.384,28,yes,Optimal Solution Found.,5.156,0.046
+Ryzen 9 9950X3D,optmass,smf 8 threads,0.592,28,yes,Optimal Solution Found.,0.335,0.069
+Ryzen 9 9950X3D,optmass,smf 1 thread,0.558,28,yes,Optimal Solution Found.,0.308,0.066
+Ryzen 9 9950X3D,pinene_3200,MA57 (BLAS 1 thread),3.0,11,yes,Optimal Solution Found.,1.738,0.36
+Ryzen 9 9950X3D,pinene_3200,smf 8 threads,1.039,13,yes,Optimal Solution Found.,0.242,0.392
+Ryzen 9 9950X3D,pinene_3200,smf 1 thread,1.027,13,yes,Optimal Solution Found.,0.237,0.401
+Ryzen 9 9950X3D,qcqp1000-1nc,MA57 (BLAS 1 thread),13.972,177,yes,Optimal Solution Found.,5.279,8.319
+Ryzen 9 9950X3D,qcqp1000-1nc,smf 8 threads,10.642,177,yes,Optimal Solution Found.,1.745,8.539
+Ryzen 9 9950X3D,qcqp1000-1nc,smf 1 thread,14.507,177,yes,Optimal Solution Found.,2.632,11.49
+Ryzen 9 9950X3D,qcqp1000-2c,MA57 (BLAS 1 thread),24.099,99,yes,Optimal Solution Found.,8.349,15.026
+Ryzen 9 9950X3D,qcqp1000-2c,smf 8 threads,19.182,99,yes,Optimal Solution Found.,1.619,16.804
+Ryzen 9 9950X3D,qcqp1000-2c,smf 1 thread,21.275,99,yes,Optimal Solution Found.,2.574,17.897
+Ryzen 9 9950X3D,qcqp1000-2nc,MA57 (BLAS 1 thread),55.875,357,yes,Optimal Solution Found.,11.654,34.64
+Ryzen 9 9950X3D,qcqp1000-2nc,smf 8 threads,44.513,363,yes,Optimal Solution Found.,2.805,38.876
+Ryzen 9 9950X3D,qcqp1000-2nc,smf 1 thread,46.917,339,yes,Optimal Solution Found.,3.157,40.193
+Ryzen 9 9950X3D,qcqp1500-1c,MA57 (BLAS 1 thread),100.139,99,yes,Optimal Solution Found.,30.29,67.102
+Ryzen 9 9950X3D,qcqp1500-1c,smf 8 threads,76.706,99,yes,Optimal Solution Found.,4.197,69.888
+Ryzen 9 9950X3D,qcqp1500-1c,smf 1 thread,79.343,99,yes,Optimal Solution Found.,7.371,69.218
+Ryzen 9 9950X3D,qcqp1500-1nc,MA57 (BLAS 1 thread),1149.728,1405,yes,Optimal Solution Found.,478.99,665.987
+Ryzen 9 9950X3D,qcqp1500-1nc,smf 8 threads,791.786,1480,yes,Optimal Solution Found.,137.629,650.208
+Ryzen 9 9950X3D,qcqp1500-1nc,smf 1 thread,1696.202,2584,yes,Optimal Solution Found.,523.911,1167.267
+Ryzen 9 9950X3D,qcqp500-3c,MA57 (BLAS 1 thread),657.923,329,yes,Optimal Solution Found.,3.297,650.312
+Ryzen 9 9950X3D,qcqp500-3c,smf 8 threads,631.596,329,yes,Optimal Solution Found.,0.936,626.524
+Ryzen 9 9950X3D,qcqp500-3c,smf 1 thread,648.439,329,yes,Optimal Solution Found.,1.007,643.251
+Ryzen 9 9950X3D,qcqp500-3nc,MA57 (BLAS 1 thread),123.32,129,yes,Optimal Solution Found.,1.793,117.313
+Ryzen 9 9950X3D,qcqp500-3nc,smf 8 threads,116.46,129,yes,Optimal Solution Found.,0.518,111.974
+Ryzen 9 9950X3D,qcqp500-3nc,smf 1 thread,121.091,129,yes,Optimal Solution Found.,0.494,116.626
+Ryzen 9 9950X3D,qcqp750-2c,MA57 (BLAS 1 thread),256.353,71,yes,Optimal Solution Found.,1.424,236.203
+Ryzen 9 9950X3D,qcqp750-2c,smf 8 threads,240.859,71,yes,Optimal Solution Found.,0.392,223.605
+Ryzen 9 9950X3D,qcqp750-2c,smf 1 thread,233.204,71,yes,Optimal Solution Found.,0.484,215.657
+Ryzen 9 9950X3D,qcqp750-2nc,MA57 (BLAS 1 thread),475.616,112,yes,Optimal Solution Found.,3.638,453.056
+Ryzen 9 9950X3D,qcqp750-2nc,smf 8 threads,462.086,112,yes,Optimal Solution Found.,0.884,444.509
+Ryzen 9 9950X3D,qcqp750-2nc,smf 1 thread,464.624,112,yes,Optimal Solution Found.,1.091,446.054
+Ryzen 9 9950X3D,robot_1600,MA57 (BLAS 1 thread),0.754,35,yes,Optimal Solution Found.,0.546,0.1
+Ryzen 9 9950X3D,robot_1600,smf 8 threads,0.351,35,yes,Optimal Solution Found.,0.147,0.095
+Ryzen 9 9950X3D,robot_1600,smf 1 thread,0.37,35,yes,Optimal Solution Found.,0.171,0.094
+Ryzen 9 9950X3D,robot_a,MA57 (BLAS 1 thread),663.461,3000,no,Maximum Number of Iterations Exceeded.,251.598,402.473
+Ryzen 9 9950X3D,robot_a,smf 8 threads,511.205,3000,no,Maximum Number of Iterations Exceeded.,60.754,439.032
+Ryzen 9 9950X3D,robot_a,smf 1 thread,285.693,3000,no,Maximum Number of Iterations Exceeded.,60.498,216.769
+Ryzen 9 9950X3D,robot_b,MA57 (BLAS 1 thread),678.043,3000,no,Maximum Number of Iterations Exceeded.,292.417,376.067
+Ryzen 9 9950X3D,robot_b,smf 8 threads,474.714,3000,no,Maximum Number of Iterations Exceeded.,60.036,404.052
+Ryzen 9 9950X3D,robot_b,smf 1 thread,453.676,3000,no,Maximum Number of Iterations Exceeded.,61.974,382.378
+Ryzen 9 9950X3D,robot_c,MA57 (BLAS 1 thread),508.147,3000,no,Maximum Number of Iterations Exceeded.,262.925,236.386
+Ryzen 9 9950X3D,robot_c,smf 8 threads,518.068,3000,no,Maximum Number of Iterations Exceeded.,51.886,455.479
+Ryzen 9 9950X3D,robot_c,smf 1 thread,271.994,3000,no,Maximum Number of Iterations Exceeded.,47.079,215.927
+Ryzen 9 9950X3D,rocket_12800,MA57 (BLAS 1 thread),4.76,30,yes,Optimal Solution Found.,3.411,0.989
+Ryzen 9 9950X3D,rocket_12800,smf 8 threads,1.859,30,yes,Optimal Solution Found.,0.411,1.066
+Ryzen 9 9950X3D,rocket_12800,smf 1 thread,1.874,30,yes,Optimal Solution Found.,0.395,1.089
+Ryzen 9 9950X3D,steering_12800,MA57 (BLAS 1 thread),6.862,23,yes,Optimal Solution Found.,5.993,0.308
+Ryzen 9 9950X3D,steering_12800,smf 8 threads,1.044,23,yes,Optimal Solution Found.,0.377,0.364
+Ryzen 9 9950X3D,steering_12800,smf 1 thread,1.029,23,yes,Optimal Solution Found.,0.346,0.409
+Ryzen 9 9950X3D,svanberg,MA57 (BLAS 1 thread),7.152,34,yes,Optimal Solution Found.,4.3,1.59
+Ryzen 9 9950X3D,svanberg,smf 8 threads,3.579,34,yes,Optimal Solution Found.,1.168,1.726
+Ryzen 9 9950X3D,svanberg,smf 1 thread,3.37,34,yes,Optimal Solution Found.,1.076,1.637
+Ryzen 9 9950X3D,WM_CFy,MA57 (BLAS 1 thread),1299.758,556,yes,Optimal Solution Found.,363.476,932.597
+Ryzen 9 9950X3D,WM_CFy,smf 8 threads,1245.16,715,yes,Optimal Solution Found.,51.114,1190.11
+Ryzen 9 9950X3D,WM_CFy,smf 1 thread,619.073,408,yes,Optimal Solution Found.,57.481,558.3
