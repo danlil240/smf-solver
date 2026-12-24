@@ -1,8 +1,8 @@
 # `smf-solver`
 
-Prebuilt Python wheels for [smf](https://github.com/danlil240/smf-solver), a C++20 sparse symmetric multifrontal direct linear solver (Cholesky / LDLᵀ with exact inertia) designed for interior-point optimizers such as IPOPT, CasADi, and cyipopt.
+A free sparse linear solver that makes IPOPT faster. It replaces the linear solver inside the IPOPT you already have in CasADi or cyipopt, with two options and no HSL licence. The [project page](https://github.com/danlil240/smf-solver) has benchmarks and an [example](https://github.com/danlil240/smf-solver/blob/main/examples/drone.py) that times it against the default solver on your machine.
 
-Each wheel bundles self-contained `libsmf_c` (versioned C ABI for native `linear_solver="smf"`) and `libsmf_ma97` (drop-in MA97 plugin for stock IPOPT builds, such as PyPI `casadi` wheels and conda-forge `cyipopt`), licensed under MIT / Apache-2.0.
+These are prebuilt wheels of [smf](https://github.com/danlil240/smf-solver), a C++20 sparse symmetric multifrontal direct solver (Cholesky and LDLᵀ with exact inertia). Each wheel contains `libsmf_ma97`, which stock IPOPT builds load through their `hsllib` option (PyPI `casadi`, conda-forge `cyipopt`), and `libsmf_c`, the C library behind the native `linear_solver="smf"`. The licence is MIT, and Apache-2.0 for the bundled METIS.
 
 ## Installation
 

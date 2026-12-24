@@ -87,3 +87,12 @@ The interior-point mode is built and gated (all features off by default). Next, 
 - **Regularized mode:** apply ρ only after scaling (force scaling, or scale ρ per row), record the refinement result in `IpmStats`, and cut the refinement cost before re-gating it.
 - **The IPOPT robustness gap** on cops_chain_800 and cops_elec_200 (smf worse than MA27), untouched by every default.
 - **Apply for the HSL academic licence** (Horizon 1, item 1) to benchmark against MA57 and MA97.
+
+## Next steps
+
+- **Rescue cost.** The rescue reuses the matcher the analysis already built instead of rebuilding it, and cheapens or skips the unscaled first try after an initial rejection.
+- **Auction matching.** An epsilon-scaling auction for the analysis' max-product matching, with the same verdicts and accuracy, aimed at the matching-dominated losses above.
+- **IPOPT end to end.** A reproducible public board of IPOPT with smf against MA27, MA57, MA97 and MUMPS on CUTEst, COPS 3.0 and PGLib-OPF, with the instance list and scoring frozen before the first run.
+- **Intra-front parallelism.** Tile Cholesky and outer-blocked TPP kernels so that large SPD and TPP fronts run as tile tasks and scale past 8 threads.
+- **SPD ordering cost.** Cheaper nested dissection on large SPD matrices through METIS options, compression and a thread-safe METIS build, without losing fill.
+- **GPU mixed precision.** Factor the large root fronts in FP32, recover FP64 accuracy with GMRES refinement, and offload them to an RTX 5080, measured against cuDSS. It starts with a CPU go/no-go gate.

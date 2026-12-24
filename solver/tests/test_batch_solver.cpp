@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace smf::batch {
@@ -600,19 +601,33 @@ template <class F, int W> void slow_derivatives(const double *const *arg, double
     detail::block_derivatives<F, W>(arg, res);
 }
 
+/// Derivatives of F that use up a time limit at a chosen call and are fast before it, so that how far a solve gets
+/// does not depend on the machine's speed.
+struct LimitSpent {
+    static inline int calls_left = 0; ///< calls before the one that waits
+    static inline double seconds = 0; ///< how long that call takes
+    template <class F, int W> static void derivatives(const double *const *arg, double *const *res) {
+        if (calls_left-- == 0) std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+        detail::block_derivatives<F, W>(arg, res);
+    }
+};
+
 TEST(BatchSolver, TimeLimit) {
     const std::vector<Data> d = vehicles(3);
     Structure slow = vehicle();
     BlockType &step = slow.types[0];
-    step.functions[0].derivatives = &slow_derivatives<Step, 1>; // 20 steps: 40 ms or more per round
+    step.functions[0].derivatives = &LimitSpent::derivatives<Step, 1>; // 20 steps: 20 calls per round
     Options o;
     o.lanes = 1;
-    // The first round only computes the scaling factors: a pause of the machine in it must not use up the limit.
-    o.max_seconds = 0.2;
+    // The first round only computes the scaling factors, and the limit must not pass in it. The fast rounds take well
+    // under a millisecond, so only a pause of the machine of about two seconds could do that. The third round waits.
+    o.max_seconds = 2.0;
+    LimitSpent::calls_left = 2 * kSteps;
+    LimitSpent::seconds = o.max_seconds;
     BatchSolver solver(slow, d[0], o);
     const std::vector<Result> r = solver.solve(problems(d));
     ASSERT_EQ(r.size(), 3u);
-    // The first stops where it is, after at most five rounds; the others never begin.
+    // The first stops where it is, after three rounds; the others never begin.
     EXPECT_EQ(static_cast<int>(r[0].status), static_cast<int>(Status::TimeLimit));
     EXPECT_LE(r[0].iterations, 5); // each needs derivatives at a new point
     EXPECT_EQ(r[0].x.size(), static_cast<std::size_t>(kVars));
@@ -624,7 +639,7 @@ TEST(BatchSolver, TimeLimit) {
         EXPECT_EQ(r[i].row_mult, std::vector<double>(kRows, 0.0));
         EXPECT_TRUE(std::isinf(r[i].violation));
     }
-    EXPECT_LT(solver.stats().seconds, 1.0); // 200 ms and one round; much more where the machine is busy
+    EXPECT_LT(solver.stats().seconds, 4.0); // the limit and one round; much more where the machine is busy
 
     // A warm start that has no time to begin comes back with its multipliers.
     const Result cold = BatchSolver(vehicle(), d[0]).solve(problems(std::vector<Data>{d[0]}))[0];

@@ -1,0 +1,28 @@
+# Building
+
+You need CMake 3.20 or later, a C++20 compiler (MSVC 2022 or clang-cl, GCC 10+ or Clang 14+; `SMF_BUILD_BATCH=ON` needs GCC 11+), BLAS and LAPACK (MKL or OpenBLAS), and GoogleTest for the tests. SuiteSparse AMD and METIS 5 are optional but recommended, since the ordering policy relies on both.
+
+```bash
+cmake -S solver -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release -j
+ctest --test-dir build --output-on-failure
+```
+
+The options most people touch:
+
+| Option | Default | What it does |
+|---|---|---|
+| `SMF_USE_MKL` | platform dependent | Use Intel MKL instead of OpenBLAS |
+| `SMF_USE_METIS` | ON | METIS nested dissection ordering |
+| `SMF_USE_SUITESPARSE_AMD` | ON | SuiteSparse AMD ordering |
+| `SMF_DETERMINISTIC` | OFF | Reproducible factors at every thread count |
+| `SMF_BUILD_MA97_PLUGIN` | ON | Build `libsmf_ma97` for IPOPT's dynamic loader |
+| `SMF_BUILD_IPOPT_ADAPTER` | OFF | Build the IPOPT `TSymLinearSolver` adapter |
+| `SMF_BUILD_C_API` | ON | Build shared C ABI library (`libsmf_c`, `smf_c.h`) and `pkg-config` (`smf-solver.pc`) |
+| `SMF_BUILD_BENCHMARKS` | ON | Build the benchmark drivers in `solver/benchmarks/` |
+| `SMF_BUILD_BATCH` | OFF | Build `smf_batch`, an interior-point solver for batches of similar problems ([batch.md](batch.md)) |
+| `SMF_BATCH_DISPATCH` | ON on x86-64 with GCC or Clang unless `SMF_MARCH=native` | Compile `smf_batch` for SSE2, AVX2 and AVX-512 and use the widest the processor runs |
+| `SMF_SANITIZE` | OFF | Build with address and UB sanitizers |
+| `SMF_MARCH` | `native` | GCC/Clang `-march=` value. `native` needs the build machine's CPU at run time; use `x86-64-v3` (AVX2 + FMA) for portable x86-64 binaries, or `none` to let the toolchain control target flags |
+
+`solver/README.md` has the full option list and dependency notes.

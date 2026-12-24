@@ -5,7 +5,7 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "smf-solver"
 version = "0.3.4"
-description = "Sparse symmetric multifrontal direct linear solver (libsmf_c + libsmf_ma97) for IPOPT, cyipopt, and CasADi"
+description = "Fast sparse linear solver for IPOPT, CasADi and cyipopt: a free alternative to MUMPS and HSL"
 readme = "README.md"
 license = { text = "MIT AND Apache-2.0" }
 requires-python = ">=3.9"
@@ -19,6 +19,11 @@ keywords = [
     "casadi",
     "cyipopt",
     "optimization",
+    "nonlinear-programming",
+    "optimal-control",
+    "trajectory-optimization",
+    "mpc",
+    "robotics",
 ]
 classifiers = [
     "Intended Audience :: Science/Research",
