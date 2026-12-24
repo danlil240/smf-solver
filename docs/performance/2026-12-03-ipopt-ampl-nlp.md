@@ -1,6 +1,6 @@
 # IPOPT with smf and with MA57 on the AMPL-NLP benchmark problems
 
-IPOPT solves these problems 1.6 to 2.0 times faster with smf than with MA57, and solves as many of them or one more.
+IPOPT solves these problems 1.5 to 2.0 times faster with smf than with MA57, and solves as many of them or one more.
 
 The problems are the 45 publicly available ones of [Mittelmann's AMPL-NLP benchmark](https://plato.asu.edu/ftp/ampl-nlp.html), all but nql180 and qssp180. These are our own runs, not results from that benchmark's site.
 
