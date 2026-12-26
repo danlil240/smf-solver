@@ -121,6 +121,16 @@ inline constexpr int small_front_ld(int f) noexcept {
 LdltKernelResult ldlt_factor_small_front(double *F, int ld, int f, int num_elig, Int *rows,
                                          const LdltKernelParams &prm, int8_t *tags);
 
+/// Zero pivots among the columns a kernel left unaccepted: every column of
+/// [p, num_elig) whose entries in the Schur complement F[p:f, p:f] are all
+/// below `small` in magnitude moves to the front of that range (symmetric
+/// swap, rows in sync). Returns how many there are, z: columns [p, p + z) are
+/// zero pivots, [p + z, num_elig) stay unaccepted. A fully summed column gets
+/// no further contributions, so delaying a zero one cannot make it a pivot.
+/// `ld` is the leading dimension: f, or small_front_ld(f) in that layout.
+int ldlt_collect_zero_columns(double *F, int ld, int f, int p, int num_elig, Int *rows,
+                              double small) noexcept;
+
 /// Number of doubles ldlt_factor_front needs in `work` for a front of size f.
 inline std::size_t ldlt_work_size(int f, const LdltKernelParams &prm) {
     return static_cast<std::size_t>(f) * static_cast<std::size_t>(prm.nb + 2);

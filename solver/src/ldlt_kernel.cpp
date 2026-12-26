@@ -955,6 +955,25 @@ LdltKernelResult small_front_factor(double *F, int f, int num_elig, Int *rows,
 
 } // namespace
 
+int ldlt_collect_zero_columns(double *F, int ld, int f, int p, int num_elig, Int *rows,
+                              double small) noexcept {
+    const std::size_t sf = static_cast<std::size_t>(ld);
+    int z = 0;
+    for (int c = p; c < num_elig; ++c) {
+        // Most columns fail at their first entries. A NaN is not zero.
+        const double *col = F + static_cast<std::size_t>(c) * sf;
+        int i = c;
+        while (i < f && std::abs(col[i]) < small) ++i;
+        if (i < f) continue;
+        i = p;
+        while (i < c && std::abs(F[static_cast<std::size_t>(i) * sf + c]) < small) ++i;
+        if (i < c) continue;
+        sym_swap(F, sf, f, p + z, c, rows, nullptr, 0);
+        ++z;
+    }
+    return z;
+}
+
 LdltKernelResult ldlt_factor_small_front(double *F, int ld, int f, int num_elig, Int *rows,
                                          const LdltKernelParams &prm, int8_t *tags) {
     assert(f >= 1 && f <= kSmallFrontMax && ld == small_front_ld(f));
