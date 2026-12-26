@@ -6,9 +6,18 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <vector>
 #if defined(__AVX2__)
 #include <immintrin.h>
+#endif
+
+// The small-front kernels run once per front of a few pivots: a call each
+// costs 3-10% of a small factor's solve.
+#if defined(_MSC_VER)
+#define SMF_KERNEL_INLINE __forceinline
+#else
+#define SMF_KERNEL_INLINE inline __attribute__((always_inline))
 #endif
 
 namespace smf {
@@ -125,7 +134,7 @@ struct Lane1 {
 // One small front of L^-1 on the interleaved rows X (row stride S = 4 V):
 // column by column, every entry of L applied to all lanes at once.
 template <class Ln>
-void forward_small(const double *L, const Int *rows, int p, int f, bool posdef, double *X) {
+SMF_KERNEL_INLINE void forward_small(const double *L, const Int *rows, int p, int f, bool posdef, double *X) {
   constexpr int S = Ln::kWidth;
   for (int j = 0; j < p; ++j) {
     const double *col = L + static_cast<std::ptrdiff_t>(j) * f;
@@ -147,7 +156,7 @@ void forward_small(const double *L, const Int *rows, int p, int f, bool posdef, 
 // later pivots of this front are final by then, the extended rows belong to
 // ancestors).
 template <class Ln>
-void backward_small(const double *L, const Int *rows, int p, int f, bool posdef,
+SMF_KERNEL_INLINE void backward_small(const double *L, const Int *rows, int p, int f, bool posdef,
                     const double *dinv, const std::int8_t *dkind, double *X) {
   constexpr int S = Ln::kWidth;
   if (!posdef) {
@@ -203,15 +212,11 @@ void scatter_block(const double *W, int f, int nr, const Int *rows, int count, i
   }
 }
 
-// A large front (or one with a cached L11^-1) of L^-1 with BLAS-3, as
-// forward_front_block does it.
-void forward_large(const double *L, const double *Linv, const Int *rows, int p, int f,
-                   bool posdef, int nr, int S, double *X, std::vector<double> &wbuf,
-                   std::vector<double> &tbuf) {
+// A large front (or one with a cached L11^-1) of L^-1 with BLAS-3 on its
+// gathered rows W (f x nr), as forward_front_block does it.
+void forward_large(const double *L, const double *Linv, int p, int f, bool posdef, int nr,
+                   double *W, std::vector<double> &tbuf) {
   const int q = f - p;
-  wbuf.resize(std::max(wbuf.size(), static_cast<std::size_t>(f) * static_cast<std::size_t>(nr)));
-  double *W = wbuf.data();
-  gather_block(X, S, rows, f, nr, W);
   if (Linv) {
     tbuf.resize(std::max(tbuf.size(), static_cast<std::size_t>(p) * static_cast<std::size_t>(nr)));
     smf_dgemm(tbuf.data(), p, nr, p, Linv, p, W, f, p, 1.0, 0.0);
@@ -223,7 +228,6 @@ void forward_large(const double *L, const double *Linv, const Int *rows, int p, 
   }
   if (q > 0)
     smf_dgemm(W + p, q, nr, p, L + p, f, W, f, f, -1.0, 1.0);
-  scatter_block(W, f, nr, rows, f, S, X);
 }
 
 // D^-1 for one gathered column's pivot rows (FactorKeep::dinv entries).
@@ -243,13 +247,10 @@ void apply_dinv_column(double *w, int p, const double *d, const std::int8_t *kin
 }
 
 // A large front of D^-1 L^-T with BLAS-3, as backward_front_block does it.
-void backward_large(const double *L, const double *Linv, const Int *rows, int p, int f,
-                    bool posdef, const double *dinv, const std::int8_t *dkind, int nr, int S,
-                    double *X, std::vector<double> &wbuf, std::vector<double> &tbuf) {
+void backward_large(const double *L, const double *Linv, int p, int f, bool posdef,
+                    const double *dinv, const std::int8_t *dkind, int nr, double *W,
+                    std::vector<double> &tbuf) {
   const int q = f - p;
-  wbuf.resize(std::max(wbuf.size(), static_cast<std::size_t>(f) * static_cast<std::size_t>(nr)));
-  double *W = wbuf.data();
-  gather_block(X, S, rows, f, nr, W);
   if (!posdef)
     for (int r = 0; r < nr; ++r)
       apply_dinv_column(W + static_cast<std::ptrdiff_t>(r) * f, p, dinv, dkind);
@@ -264,31 +265,85 @@ void backward_large(const double *L, const double *Linv, const Int *rows, int p,
   } else {
     smf_dtrsm_left_lower(W, p, nr, L, f, f, /*trans=*/true, /*unit=*/!posdef);
   }
-  scatter_block(W, f, nr, rows, p, S, X);
 }
 
+// Up to kInterleavedMaxRhs right-hand sides: their interleaved rows X (row
+// stride `width`, a kernel's lane count; unused lanes zero).
+struct Group {
+  double *X = nullptr;
+  int cols = 0;
+  int width = 0;
+};
+
+int group_width(int cols) {
+  return cols == 1 ? Lane1::kWidth : cols <= 4 ? Lanes<1>::kWidth : Lanes<2>::kWidth;
+}
+
+// fn(Ln{}) with the group's lane type.
+template <class Fn> void with_lanes(int width, Fn &&fn) {
+  if (width == Lane1::kWidth)
+    fn(Lane1{});
+  else if (width == Lanes<1>::kWidth)
+    fn(Lanes<1>{});
+  else
+    fn(Lanes<2>{});
+}
+
+// Several groups of columns, whose lane types are looked up at run time.
+struct MixedLanes {};
+
+// One pass over the factor for nr <= kInterleavedPassRhs columns. Small
+// fronts run the lane kernels group by group; large ones take all columns in
+// one BLAS-3 call. Ln: the lane type of a single group (then fixed at compile
+// time, which small factors need), or MixedLanes.
 template <class Ln>
-void solve_chunk(const FactorKeep &fkeep, double *b, int n, int nr, int ldb,
-                 SolveWorkspace &ws) {
-  constexpr int S = Ln::kWidth;
-  std::vector<double> &Xv = ws.ilv;
-  if (Xv.size() < static_cast<std::size_t>(n) * S)
-    Xv.resize(static_cast<std::size_t>(n) * S);
-  double *X = Xv.data();
+void solve_pass(const FactorKeep &fkeep, double *b, int n, int nr, int ldb,
+                SolveWorkspace &ws) {
+  Group groups[kInterleavedPassRhs / kInterleavedMaxRhs];
+  int ng = 0;
+  std::size_t lanes = 0;
+  for (int c0 = 0; c0 < nr; c0 += kInterleavedMaxRhs) {
+    Group &g = groups[ng++];
+    g.cols = std::min(kInterleavedMaxRhs, nr - c0);
+    g.width = group_width(g.cols);
+    lanes += static_cast<std::size_t>(g.width);
+  }
+  if (ws.ilv.size() < static_cast<std::size_t>(n) * lanes)
+    ws.ilv.resize(static_cast<std::size_t>(n) * lanes);
+  double *next = ws.ilv.data();
+  for (int g = 0; g < ng; ++g) {
+    groups[g].X = next;
+    next += static_cast<std::ptrdiff_t>(n) * groups[g].width;
+  }
+
+  const auto lanes_of = [&](int g, auto &&fn) {
+    if constexpr (std::is_same_v<Ln, MixedLanes>)
+      with_lanes(groups[g].width, fn);
+    else
+      fn(Ln{});
+  };
+
   const int *perm = fkeep.perm.data();
   const bool has_scale = !fkeep.scale.empty() && static_cast<int>(fkeep.scale.size()) == n;
   const double *s = has_scale ? fkeep.scale.data() : nullptr;
   // X = P^T S b, interleaved; the unused lanes zero.
-  for (int i = 0; i < n; ++i) {
-    double *xi = X + static_cast<std::ptrdiff_t>(i) * S;
-    const int pi = perm[i];
-    const double si = s ? s[pi] : 1.0;
-    int r = 0;
-    for (; r < nr; ++r)
-      xi[r] = b[static_cast<std::ptrdiff_t>(r) * ldb + pi] * si;
-    for (; r < S; ++r)
-      xi[r] = 0.0;
-  }
+  for (int g = 0; g < ng; ++g)
+    lanes_of(g, [&](auto lane) {
+      constexpr int S = decltype(lane)::kWidth;
+      double *X = groups[g].X;
+      const int cols = groups[g].cols;
+      const double *bg = b + static_cast<std::ptrdiff_t>(g) * kInterleavedMaxRhs * ldb;
+      for (int i = 0; i < n; ++i) {
+        double *xi = X + static_cast<std::ptrdiff_t>(i) * S;
+        const int pi = perm[i];
+        const double si = s ? s[pi] : 1.0;
+        int r = 0;
+        for (; r < cols; ++r)
+          xi[r] = bg[static_cast<std::ptrdiff_t>(r) * ldb + pi] * si;
+        for (; r < S; ++r)
+          xi[r] = 0.0;
+      }
+    });
 
   const bool posdef = fkeep.is_posdef;
   const bool has_inv = fkeep.inv_diag_offset.size() == fkeep.solve_steps.size();
@@ -304,6 +359,21 @@ void solve_chunk(const FactorKeep &fkeep, double *b, int n, int nr, int ldb,
     p = st.p;
     f = st.f;
   };
+  // The rows of every group as one column-major f x nr block, and back.
+  const auto block = [&](int f) {
+    ws.loc.resize(std::max(ws.loc.size(), static_cast<std::size_t>(f) * static_cast<std::size_t>(nr)));
+    return ws.loc.data();
+  };
+  const auto gather = [&](const Int *rows, int f, double *W) {
+    for (int g = 0; g < ng; ++g)
+      gather_block(groups[g].X, groups[g].width, rows, f, groups[g].cols,
+                   W + static_cast<std::ptrdiff_t>(g) * kInterleavedMaxRhs * f);
+  };
+  const auto scatter = [&](const double *W, int f, const Int *rows, int count) {
+    for (int g = 0; g < ng; ++g)
+      scatter_block(W + static_cast<std::ptrdiff_t>(g) * kInterleavedMaxRhs * f, f,
+                    groups[g].cols, rows, count, groups[g].width, groups[g].X);
+  };
 
   for (std::size_t k = 0; k < ns; ++k) {
     const double *L, *Linv;
@@ -312,10 +382,17 @@ void solve_chunk(const FactorKeep &fkeep, double *b, int n, int nr, int ldb,
     front(k, L, Linv, rows, p, f);
     if (p <= 0)
       continue;
-    if (p < kInvDiagMinPivots && !Linv)
-      forward_small<Ln>(L, rows, p, f, posdef, X);
-    else
-      forward_large(L, Linv, rows, p, f, posdef, nr, S, X, ws.loc, ws.ext);
+    if (p < kInvDiagMinPivots && !Linv) {
+      for (int g = 0; g < ng; ++g)
+        lanes_of(g, [&](auto lane) {
+          forward_small<decltype(lane)>(L, rows, p, f, posdef, groups[g].X);
+        });
+    } else {
+      double *W = block(f);
+      gather(rows, f, W);
+      forward_large(L, Linv, p, f, posdef, nr, W, ws.ext);
+      scatter(W, f, rows, f);
+    }
   }
   for (std::size_t k = ns; k-- > 0;) {
     const double *L, *Linv;
@@ -326,21 +403,33 @@ void solve_chunk(const FactorKeep &fkeep, double *b, int n, int nr, int ldb,
       continue;
     const double *dinv = posdef ? nullptr : fkeep.dinv.data() + 3 * fkeep.dinv_offset[k];
     const std::int8_t *dkind = posdef ? nullptr : fkeep.dinv_kind.data() + fkeep.dinv_offset[k];
-    if (p < kInvDiagMinPivots && !Linv)
-      backward_small<Ln>(L, rows, p, f, posdef, dinv, dkind, X);
-    else
-      backward_large(L, Linv, rows, p, f, posdef, dinv, dkind, nr, S, X, ws.loc, ws.ext);
+    if (p < kInvDiagMinPivots && !Linv) {
+      for (int g = 0; g < ng; ++g)
+        lanes_of(g, [&](auto lane) {
+          backward_small<decltype(lane)>(L, rows, p, f, posdef, dinv, dkind, groups[g].X);
+        });
+    } else {
+      double *W = block(f);
+      gather(rows, f, W);
+      backward_large(L, Linv, p, f, posdef, dinv, dkind, nr, W, ws.ext);
+      scatter(W, f, rows, p);
+    }
   }
 
   // b = S P x.
   for (int r = 0; r < nr; ++r) {
+    const Group &G = groups[r / kInterleavedMaxRhs];
+    const double *x = G.X + r % kInterleavedMaxRhs;
     double *dst = b + static_cast<std::ptrdiff_t>(r) * ldb;
-    if (s)
-      for (int i = 0; i < n; ++i)
-        dst[perm[i]] = X[static_cast<std::ptrdiff_t>(i) * S + r] * s[perm[i]];
-    else
-      for (int i = 0; i < n; ++i)
-        dst[perm[i]] = X[static_cast<std::ptrdiff_t>(i) * S + r];
+    lanes_of(r / kInterleavedMaxRhs, [&](auto lane) {
+      constexpr std::ptrdiff_t S = decltype(lane)::kWidth;
+      if (s)
+        for (int i = 0; i < n; ++i)
+          dst[perm[i]] = x[i * S] * s[perm[i]];
+      else
+        for (int i = 0; i < n; ++i)
+          dst[perm[i]] = x[i * S];
+    });
   }
 }
 
@@ -358,15 +447,15 @@ bool interleaved_solve_supported(const FactorKeep &fkeep) {
 
 void solve_full_interleaved(const FactorKeep &fkeep, double *b, int n, int nrhs, int ldb,
                             SolveWorkspace &ws) {
-  for (int c0 = 0; c0 < nrhs; c0 += kInterleavedMaxRhs) {
-    const int nr = std::min(kInterleavedMaxRhs, nrhs - c0);
+  for (int c0 = 0; c0 < nrhs; c0 += kInterleavedPassRhs) {
+    const int nr = std::min(kInterleavedPassRhs, nrhs - c0);
     double *bc = b + static_cast<std::ptrdiff_t>(c0) * ldb;
-    if (nr == 1)
-      solve_chunk<Lane1>(fkeep, bc, n, nr, ldb, ws);
-    else if (nr <= 4)
-      solve_chunk<Lanes<1>>(fkeep, bc, n, nr, ldb, ws);
+    if (nr > kInterleavedMaxRhs)
+      solve_pass<MixedLanes>(fkeep, bc, n, nr, ldb, ws);
     else
-      solve_chunk<Lanes<2>>(fkeep, bc, n, nr, ldb, ws);
+      with_lanes(group_width(nr), [&](auto lane) {
+        solve_pass<decltype(lane)>(fkeep, bc, n, nr, ldb, ws);
+      });
   }
 }
 

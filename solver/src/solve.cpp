@@ -1000,8 +1000,8 @@ namespace {
 
 // Columns per block when a solve of nrhs right-hand sides is split over
 // threads; 0: not split. One column each while there are threads for them,
-// then the interleaved kernels' full widths (4, 8), which cost the same for
-// fewer columns. Splitting keeps the whole tree in every block, so it scales
+// then the interleaved kernels' full widths (4, 8 and multiples of 8), which
+// cost the same for fewer columns. Splitting keeps the whole tree in every block, so it scales
 // with the columns; the tree-parallel solve takes them one at a time and wins
 // only for a few of them, when its speed-up exceeds their number.
 int column_block(const FactorKeep &fkeep, const Control &ctrl, int nrhs, SolveJob job) {
@@ -1021,7 +1021,10 @@ int column_block(const FactorKeep &fkeep, const Control &ctrl, int nrhs, SolveJo
       nrhs < kSharedBandwidth * std::min(fkeep.solve_speedup, static_cast<double>(tree_threads)))
     return 0;
   const int per_thread = (nrhs + ctrl.num_threads - 1) / ctrl.num_threads;
-  return per_thread == 1 ? 1 : per_thread <= 4 ? 4 : kInterleavedMaxRhs;
+  if (per_thread <= 4)
+    return per_thread == 1 ? 1 : 4;
+  const int groups = (per_thread + kInterleavedMaxRhs - 1) / kInterleavedMaxRhs;
+  return std::min(groups * kInterleavedMaxRhs, kInterleavedPassRhs);
 }
 
 // The solve with column stride ldb >= n. Only the full non-banded solve
@@ -1221,12 +1224,12 @@ int solve_core(const FactorKeep &fkeep, const Control &ctrl, Info &info,
 
   switch (job) {
   case SolveJob::Full: {
-    // Serial solves of up to kInterleavedMaxRhs right-hand sides, and any
-    // serial solve of a factor of small fronts only (one right-hand side
-    // there runs in place, without gathering each front): interleaved, each
-    // factor entry loaded once for all of them.
+    // Serial solves of several right-hand sides, and any serial solve of a
+    // factor of small fronts only (one right-hand side there runs in place,
+    // without gathering each front): interleaved, each factor entry loaded
+    // once for up to kInterleavedMaxRhs of them.
     if (ctrl.small_solve_kernels && threads == 1 && interleaved_solve_supported(fkeep) &&
-        (fkeep.solve_small_fronts ? true : (nrhs > 1 && nrhs <= kInterleavedMaxRhs))) {
+        (fkeep.solve_small_fronts || nrhs > 1)) {
       solve_full_interleaved(fkeep, b, n, nrhs, ldb, ws);
       break;
     }

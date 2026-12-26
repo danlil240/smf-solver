@@ -703,8 +703,8 @@ struct Control {
     // full p x p inverse does twice TRSV's flops) and cost 1-8% factor time.
     bool           cache_inverse_diag            = false;
     // The small-system solve (solve_interleaved.hpp): D^-1 precomputed per
-    // factorization (FactorKeep::dinv), up to kInterleavedMaxRhs right-hand
-    // sides of a serial solve interleaved row by row, and every serial solve
+    // factorization (FactorKeep::dinv), several right-hand sides of a serial
+    // solve interleaved row by row, and every serial solve
     // of a factor of small fronts only (FactorKeep::solve_small_fronts) on
     // those kernels, one right-hand side in place. Off: the front kernels of
     // solve_forward / solve_backward as before. On the trajectory KKTs (949

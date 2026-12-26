@@ -176,7 +176,7 @@ TEST(SolveInterleaved, SmallFrontKktTakesThePathAndMatchesTheFrontKernels) {
   // The KKT's zero diagonals need 2x2 pivots: the 2x2 lanes are exercised.
   EXPECT_NE(std::count(F.fk.dinv_kind.begin(), F.fk.dinv_kind.end(), std::int8_t{2}), 0);
   const int n = static_cast<int>(F.A.n);
-  for (int nrhs : {1, 2, 3, 4, 5, 6, 8, 9, 13})
+  for (int nrhs : {1, 2, 3, 4, 5, 6, 8, 9, 13, 16, 63, 64, 65, 77})
     check_solves(F, nrhs, n, 100u + static_cast<unsigned>(nrhs));
   check_solves(F, 1, n + 7, 1u);
   check_solves(F, 6, n + 7, 2u);
@@ -193,7 +193,7 @@ TEST(SolveInterleaved, LargeFrontsGatherIntoBlas3) {
     large = large || st.p >= kInvDiagMinPivots;
   ASSERT_TRUE(large);
   const int n = static_cast<int>(F.A.n);
-  for (int nrhs : {1, 2, 6, 8, 12})
+  for (int nrhs : {1, 2, 6, 8, 12, 17, 64, 70})
     check_solves(F, nrhs, n + 3, 200u + static_cast<unsigned>(nrhs));
 }
 
@@ -360,7 +360,7 @@ TEST(SolveInterleaved, ManyRightHandSidesAreSplitOverThreads) {
     SolveWorkspace ws;
     std::vector<double> x = b;
     ASSERT_EQ(s.solve(F.fk, F.ctrl, info, x.data(), n, kRhs, ws), 0);
-    EXPECT_EQ(ws.column_ws.size(), 4u);
+    EXPECT_EQ(ws.column_ws.size(), 3u);  // blocks of 16 columns
     for (int run = 0; run < 5; ++run) {
       std::vector<double> y = b;
       ASSERT_EQ(s.solve(F.fk, F.ctrl, info, y.data(), n, kRhs, ws), 0);
