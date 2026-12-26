@@ -40,6 +40,11 @@ struct SolveWorkspace {
     };
     std::shared_ptr<SolvePool> pool;
     std::vector<ThreadScratch> threads;
+    /// Many right-hand sides split over threads: each thread solves its
+    /// columns in a workspace of its own, on `pool`, or on `column_pool` when
+    /// `pool` has another size.
+    std::shared_ptr<SolvePool> column_pool;
+    std::vector<SolveWorkspace> column_ws;
 
     void ensure_capacity(int n, int max_p, int max_q, int nrhs = 1);
     /// The pool with `nthreads` threads (re-created when the count changes).

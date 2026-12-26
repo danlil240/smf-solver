@@ -176,6 +176,7 @@ struct TreeParallelBuffers {
     std::uint64_t cur_pf_hash = 0;
     std::vector<Int> top_rows;
     int solve_threads = 1;
+    double solve_speedup = 1.0;
     bool rows_valid = false;
   };
   SolveLayoutCache layout;
@@ -1376,6 +1377,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
   fkeep.solve_steps.reserve(ns);
   fkeep.solve_subtrees.clear();
   fkeep.solve_threads = 1;
+  fkeep.solve_speedup = 1.0;
   fkeep.inline_d = !posdef;
   fkeep.solve_top_begin = 0;
   fkeep.solve_top_rows.clear();
@@ -2289,6 +2291,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
   if (status != ErrorCode::Success) {
     fkeep.solve_subtrees.clear();
     fkeep.solve_threads = 1;
+    fkeep.solve_speedup = 1.0;
     std::fill(ws.cb_size.begin(), ws.cb_size.end(), Int{0});
     std::fill(ws.cb_delayed.begin(), ws.cb_delayed.end(), Int{0});
     if (ws.tree_par) {
@@ -2348,6 +2351,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         fkeep.top_layout_gen = lc.gen;
       }
       fkeep.solve_threads = lc.solve_threads;
+      fkeep.solve_speedup = lc.solve_speedup;
       layout_reused = true;
       st.solve_layout_reused = 1;
     }
@@ -2375,26 +2379,29 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     // differently from the factorization's (p f, not f^2 p). auto_threads
     // off: the factorization's thread count (the plan is evaluated for
     // SMF_BENCH_PLAN_TRACE only).
-    if (ctrl.auto_threads || plan_trace_enabled()) {
-      std::vector<double> sub_work;
-      sub_work.reserve(fkeep.solve_subtrees.size());
-      for (const auto &[b, e] : fkeep.solve_subtrees) {
-        double w = 0.0;
-        for (auto k = static_cast<std::size_t>(b); k < static_cast<std::size_t>(e); ++k)
-          w += static_cast<double>(fkeep.solve_steps[k].p) * fkeep.solve_steps[k].f;
-        sub_work.push_back(w);
-      }
-      fkeep.solve_threads = plan_solve_threads(
-          sub_work, top_work, fkeep.solve_top_parent, fkeep.solve_top_rows.size(),
-          ctrl.num_threads,
-          SolveCosts{ctrl.solve_cost_per_thread, ctrl.solve_cost_per_top_step,
-                     ctrl.solve_cost_per_top_row});
+    std::vector<double> sub_work;
+    sub_work.reserve(fkeep.solve_subtrees.size());
+    for (const auto &[b, e] : fkeep.solve_subtrees) {
+      double w = 0.0;
+      for (auto k = static_cast<std::size_t>(b); k < static_cast<std::size_t>(e); ++k)
+        w += static_cast<double>(fkeep.solve_steps[k].p) * fkeep.solve_steps[k].f;
+      sub_work.push_back(w);
     }
+    const SolveCosts costs{ctrl.solve_cost_per_thread, ctrl.solve_cost_per_top_step,
+                           ctrl.solve_cost_per_top_row};
+    if (ctrl.auto_threads || plan_trace_enabled())
+      fkeep.solve_threads =
+          plan_solve_threads(sub_work, top_work, fkeep.solve_top_parent,
+                             fkeep.solve_top_rows.size(), ctrl.num_threads, costs);
     if (!ctrl.auto_threads) fkeep.solve_threads = threads;
     // A solve runs at most one thread per subtree (it takes min(want,
     // subtrees)): store what a solve can use.
     fkeep.solve_threads =
         std::min(fkeep.solve_threads, static_cast<int>(fkeep.solve_subtrees.size()));
+    const SolvePlanTerms terms = solve_plan_terms(sub_work, top_work, fkeep.solve_top_parent,
+                                                  fkeep.solve_top_rows.size());
+    fkeep.solve_speedup =
+        solve_plan_cost(terms, 1, costs) / solve_plan_cost(terms, fkeep.solve_threads, costs);
     fkeep.top_layout_gen = 0;
     if (ctrl.cached_solve_layout && ws.tree_par && ws.tree_par->layout.analysis == keep.serial) {
       static std::atomic<std::uint64_t> next_gen{0};
@@ -2402,6 +2409,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       lc.pf_hash = lc.cur_pf_hash;
       lc.top_rows = fkeep.solve_top_rows;
       lc.solve_threads = fkeep.solve_threads;
+      lc.solve_speedup = fkeep.solve_speedup;
       lc.gen = ++next_gen;
       lc.rows_valid = true;
       fkeep.top_layout_gen = lc.gen;

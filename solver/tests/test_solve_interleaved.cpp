@@ -313,3 +313,70 @@ TEST(SolveInterleaved, OffKeepsTheFrontKernels) {
   ASSERT_EQ(s.solve(F.fk, F.ctrl, info, y.data(), n, 1, ws, SolveJob::DiagBack), 0);
   EXPECT_EQ(x, y);
 }
+
+// Many right-hand sides with num_threads > 1 are split over the threads in
+// blocks of columns: every column solves its system, the padding stays, the
+// blocks do not depend on which thread takes them (identical bits on every
+// run), and deterministic mode does not split.
+TEST(SolveInterleaved, ManyRightHandSidesAreSplitOverThreads) {
+  struct Case {
+    const char *name;
+    CscLower A;
+    MatrixType type;
+    bool banded;
+  };
+  std::vector<Case> cases;
+  cases.push_back({"kkt", make_kkt(3000, 1500, 40, 19u), MatrixType::RealSymmetricIndefinite, false});
+  cases.push_back({"spd", make_spd(4000, 23u), MatrixType::RealSymmetricPositiveDefinite, false});
+  std::vector<std::tuple<Int, Int, double>> t;
+  for (Int j = 0; j < 4000; ++j)
+    for (Int d = 0; d <= 40 && j + d < 4000; ++d)
+      t.emplace_back(j + d, j, d == 0 ? 82.0 : -1.0);
+  cases.push_back({"banded", from_triplets(4000, std::move(t)),
+                   MatrixType::RealSymmetricPositiveDefinite, true});
+  for (Case &c : cases) {
+    SCOPED_TRACE(c.name);
+    Factored F;
+    F.A = std::move(c.A);
+    F.ctrl.matrix_type = c.type;
+    if (c.banded) {
+      F.ctrl.ordering = OrderingMethod::AutoParallel;
+      F.ctrl.expected_refactors = 100;
+    }
+    F.ctrl.num_threads = 4;
+    F.ctrl.solve_parallel_min_entries = 1;
+    factor(F);
+    ASSERT_EQ(F.fk.use_banded_spd, c.banded);
+    const int n = static_cast<int>(F.A.n);
+    for (int nrhs : {2, 3, 4, 5, 9, 16, 17, 33, 64}) {
+      check_solves(F, nrhs, n, 400u + static_cast<unsigned>(nrhs));
+      check_solves(F, nrhs, n + 5, 500u + static_cast<unsigned>(nrhs));
+    }
+    constexpr int kRhs = 33;
+    std::vector<double> b(static_cast<std::size_t>(n) * kRhs);
+    for (std::size_t i = 0; i < b.size(); ++i) b[i] = std::sin(1.0 + static_cast<double>(i));
+    Solver s;
+    Info info;
+    SolveWorkspace ws;
+    std::vector<double> x = b;
+    ASSERT_EQ(s.solve(F.fk, F.ctrl, info, x.data(), n, kRhs, ws), 0);
+    EXPECT_EQ(ws.column_ws.size(), 4u);
+    for (int run = 0; run < 5; ++run) {
+      std::vector<double> y = b;
+      ASSERT_EQ(s.solve(F.fk, F.ctrl, info, y.data(), n, kRhs, ws), 0);
+      ASSERT_EQ(x, y);
+    }
+    // The partial jobs split too, and compose to the full solve.
+    std::vector<double> y = b;
+    ASSERT_EQ(s.solve(F.fk, F.ctrl, info, y.data(), n, kRhs, ws, SolveJob::Forward), 0);
+    ASSERT_EQ(s.solve(F.fk, F.ctrl, info, y.data(), n, kRhs, ws, SolveJob::DiagBack), 0);
+    for (std::size_t i = 0; i < x.size(); ++i) ASSERT_NEAR(x[i], y[i], 1e-10);
+
+    SolveWorkspace det_ws;
+    Control det = F.ctrl;
+    det.deterministic = true;
+    std::vector<double> z = b;
+    ASSERT_EQ(s.solve(F.fk, det, info, z.data(), n, kRhs, det_ws), 0);
+    EXPECT_TRUE(det_ws.column_ws.empty());
+  }
+}

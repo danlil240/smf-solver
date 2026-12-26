@@ -64,6 +64,7 @@ static bool try_factor_banded_spd(Int n, const Int *col_ptr, const Int *row_idx,
   fkeep.use_banded_spd = true;
   // The band solve: no step layout to run in parallel.
   fkeep.solve_threads = 1;
+  fkeep.solve_speedup = 1.0;
   fkeep.solve_steps.clear();
   fkeep.factor_values.clear();
   fkeep.factor_col_ptr.clear();
@@ -82,6 +83,7 @@ static void build_solve_steps(const AnalysisKeep &keep, const Control &ctrl, Fac
   fkeep.solve_row_indices.clear();
   fkeep.solve_subtrees.clear();
   fkeep.solve_threads = 1;
+  fkeep.solve_speedup = 1.0;
   fkeep.solve_steps.reserve(keep.solve_postorder.size());
 
   std::size_t row_count = 0;

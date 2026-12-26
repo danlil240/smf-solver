@@ -149,6 +149,10 @@ struct FactorKeep {
   // at most their num_threads). Every factorization sets it; 1, a serial
   // solve, without a parallel layout.
   int solve_threads = 1;
+  // The cost model's speed-up of one right-hand side on solve_threads threads
+  // over one thread, 1 without a parallel layout.
+  // A solve of several right-hand sides compares it with splitting them.
+  double solve_speedup = 1.0;
   // Control::cache_inverse_diag: inv_diag_offset[k] is where solve step k's
   // L11^-1 starts in inv_diag (p x p column-major, zero above the diagonal),
   // -1 for a step without one (p < kInvDiagMinPivots). Empty: no cache. The

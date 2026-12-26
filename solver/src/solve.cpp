@@ -11,9 +11,11 @@
 #include "smf/slack_elimination.hpp"
 #include "smf/solve_diag.hpp"
 #include "smf/solve_forward.hpp"
+#include "smf/solve_pool.hpp"
 #include "smf/solver.hpp"
 #include "smf/workspace.hpp"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -818,6 +820,7 @@ bool factor_scalar(const AnalysisKeep &ak, const FactorValues *values, const Con
   fkeep.dinv_offset.clear();
   fkeep.solve_small_fronts = false;
   fkeep.solve_threads = 1;
+  fkeep.solve_speedup = 1.0;
   info.scalar_path = 1;
   info.num_negative = f.num_negative();
   info.num_positive = n - f.num_negative();
@@ -995,6 +998,32 @@ FactorStatus Solver::factor(const AnalysisKeep &ak_in, std::span<const double> v
 
 namespace {
 
+// Columns per block when a solve of nrhs right-hand sides is split over
+// threads; 0: not split. One column each while there are threads for them,
+// then the interleaved kernels' full widths (4, 8), which cost the same for
+// fewer columns. Splitting keeps the whole tree in every block, so it scales
+// with the columns; the tree-parallel solve takes them one at a time and wins
+// only for a few of them, when its speed-up exceeds their number.
+int column_block(const FactorKeep &fkeep, const Control &ctrl, int nrhs, SolveJob job) {
+  if (nrhs < 2 || ctrl.num_threads < 2 || job == SolveJob::DiagOnly || deterministic_mode(ctrl))
+    return 0;
+  const auto entries = static_cast<int64_t>(fkeep.use_banded_spd ? fkeep.band_factor.size()
+                                                                 : fkeep.factor_values.used());
+  // Enough work to pay for waking sleeping threads, or for starting them in a
+  // solve without a workspace (about 0.2 ms).
+  if (entries * nrhs < 8 * ctrl.solve_parallel_min_entries)
+    return 0;
+  // Threads that each run through the factor share the memory bandwidth: a
+  // column takes about 1.3 times as long as alone.
+  constexpr double kSharedBandwidth = 1.3;
+  const int tree_threads = std::min(ctrl.num_threads, fkeep.solve_threads);
+  if (entries >= ctrl.solve_parallel_min_entries && tree_threads > 1 &&
+      nrhs < kSharedBandwidth * std::min(fkeep.solve_speedup, static_cast<double>(tree_threads)))
+    return 0;
+  const int per_thread = (nrhs + ctrl.num_threads - 1) / ctrl.num_threads;
+  return per_thread == 1 ? 1 : per_thread <= 4 ? 4 : kInterleavedMaxRhs;
+}
+
 // The solve with column stride ldb >= n. Only the full non-banded solve
 // reads and writes b with stride ldb (its gather and scatter); the other
 // paths need ldb == n (Solver::solve packs B for them).
@@ -1045,16 +1074,57 @@ int solve_core(const FactorKeep &fkeep, const Control &ctrl, Info &info,
     return static_cast<int>(info.status);
   }
 
+  // Many right-hand sides: blocks of columns, each a serial solve on one
+  // thread. The blocks do not depend on which thread takes them.
+  if (const int block = column_block(fkeep, ctrl, nrhs, job); block > 0) {
+    const int blocks = (nrhs + block - 1) / block;
+    const int workers = std::min(ctrl.num_threads, blocks);
+    // On the tree-parallel solve's pool when its size fits, so a workspace
+    // that sees both kinds of solve keeps one set of threads.
+    const bool own_pool = ws.pool && ws.pool->size() != ctrl.num_threads;
+    if (own_pool && (!ws.column_pool || ws.column_pool->size() != ctrl.num_threads))
+      ws.column_pool = std::make_shared<SolvePool>(ctrl.num_threads);
+    SolvePool &pool = own_pool ? *ws.column_pool : ws.ensure_pool(ctrl.num_threads);
+    if (ws.column_ws.size() < static_cast<std::size_t>(workers))
+      ws.column_ws.resize(static_cast<std::size_t>(workers));
+    Control serial = ctrl;
+    serial.num_threads = 0;  // no guard: the pool's threads run serial BLAS
+    std::atomic<int> next{0};
+    std::atomic<int> failed{0};  // first failing block's return code, and its status
+    std::atomic<ErrorCode> status{ErrorCode::Success};
+    {
+      BlasSerialGuard serial_blas;  // the caller is thread 0
+      pool.run([&](int tid) {
+        if (tid >= workers) return;
+        SolveWorkspace &own = ws.column_ws[static_cast<std::size_t>(tid)];
+        for (int k; (k = next.fetch_add(1, std::memory_order_relaxed)) < blocks;) {
+          const int first = k * block;
+          Info block_info;
+          const int rc = solve_core(fkeep, serial, block_info,
+                                    b + static_cast<std::ptrdiff_t>(first) * ldb, n,
+                                    std::min(block, nrhs - first), ldb, own, job);
+          int none = 0;
+          if (rc != 0 && failed.compare_exchange_strong(none, rc)) status = block_info.status;
+        }
+      });
+    }
+    info.solve_seconds +=
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    info.status = status;
+    return failed.load();
+  }
+
   ws.ensure_capacity(n, 0, 0, nrhs);
 
   const bool has_scale =
       (!fkeep.scale.empty() &&
        static_cast<int>(fkeep.scale.size()) == n);
 
-  // The solve's BLAS runs num_threads threads, whatever the caller's BLAS
-  // runs (the banded solve's DPBTRS included): num_threads = 1 is one BLAS
-  // thread, num_threads = N lets a serial-tree solve of many right-hand
-  // sides (GEMM / TRSM per front) use N. Deterministic mode pins it to one,
+  // The solve's BLAS runs at most num_threads threads, whatever the caller's
+  // BLAS runs (the banded solve's DPBTRS included): num_threads = 1 is one
+  // BLAS thread, num_threads = N lets a solve that was not split into blocks
+  // of columns above (GEMM / TRSM per front) use N. Deterministic mode pins
+  // it to one,
   // so the nrhs > 1 blocked solve's results do not depend on the BLAS
   // thread count (as the factor's kernels run serial BLAS in this mode).
   // num_threads <= 0: the caller's setting (CallBlasGuard).

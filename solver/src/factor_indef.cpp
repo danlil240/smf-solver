@@ -290,6 +290,7 @@ bool finalize_factor_from_front_results(
   fkeep.solve_row_indices.clear();
   fkeep.solve_subtrees.clear();
   fkeep.solve_threads = 1;
+  fkeep.solve_speedup = 1.0;
   std::vector<Int> fallback_order;
   const std::vector<Int> *order_ptr = &keep.solve_postorder;
   if (order_ptr->empty()) {
