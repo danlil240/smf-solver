@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "smf-solver"
-version = "0.3.4"
+version = "0.3.5"
 description = "Fast sparse linear solver for IPOPT, CasADi and cyipopt: a free alternative to MUMPS and HSL"
 readme = "README.md"
 license = { text = "MIT AND Apache-2.0" }
