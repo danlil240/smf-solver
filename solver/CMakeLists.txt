@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(smf VERSION 0.3.4 LANGUAGES C CXX)
+project(smf VERSION 0.3.5 LANGUAGES C CXX)
 
 # ---- C++ standard -------------------------------------------------------
 set(CMAKE_CXX_STANDARD 20)
