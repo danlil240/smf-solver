@@ -16,6 +16,7 @@
 #include <numeric>
 #include <random>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -1052,4 +1053,182 @@ TEST(TreeParallel, ParallelAssemblyWithDelayBudget) {
     EXPECT_EQ(std::memcmp(on.factor.data(), off.factor.data(), on.factor.size() * sizeof(double)), 0);
     ASSERT_EQ(on.x.size(), off.x.size());
     EXPECT_EQ(std::memcmp(on.x.data(), off.x.data(), on.x.size() * sizeof(double)), 0);
+}
+
+namespace {
+
+// KKT matrix of a PDE-constrained control problem on a k x k grid (states,
+// controls, constraints: H = diag(1, 2^-10), constraint rows [L, -I] with L the
+// 5-point Laplacian), plus a copy of the first `copies` constraint rows. `bump`
+// is added to each copy's diagonal entry of L: 0 leaves the matrix singular by
+// exactly `copies`, any other value makes the copies independent.
+CscLower kkt_with_repeated_rows(int k, int copies, double bump) {
+    const int m = k * k;
+    const int n = 3 * m + copies;
+    std::vector<std::vector<std::pair<int, double>>> col(static_cast<std::size_t>(n));
+    const auto put = [&](int r, int c, double v) { col[static_cast<std::size_t>(c)].push_back({r, v}); };
+    for (int i = 0; i < m; ++i) {
+        put(i, i, 1.0);
+        put(m + i, m + i, 1.0 / 1024.0);
+        for (int t = 0; t < (i < copies ? 2 : 1); ++t) {
+            const int row = t == 0 ? 2 * m + i : 3 * m + i;
+            const int x = i % k, y = i / k;
+            put(row, i, 4.0 + (t == 0 ? 0.0 : bump));
+            if (x > 0) put(row, i - 1, -1.0);
+            if (x + 1 < k) put(row, i + 1, -1.0);
+            if (y > 0) put(row, i - k, -1.0);
+            if (y + 1 < k) put(row, i + k, -1.0);
+            put(row, m + i, -1.0);
+            put(row, row, 0.0);
+        }
+    }
+    CscLower A;
+    A.n = n;
+    A.col_ptr.push_back(0);
+    for (auto &c : col) {
+        std::sort(c.begin(), c.end());
+        for (const auto &[r, v] : c) {
+            A.row_idx.push_back(r);
+            A.values.push_back(v);
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
+std::vector<double> row_sums(const CscLower &A) {  // A * ones
+    std::vector<double> b(static_cast<std::size_t>(A.n), 0.0);
+    for (Int j = 0; j < A.n; ++j)
+        for (Int p = A.col_ptr[static_cast<std::size_t>(j)]; p < A.col_ptr[static_cast<std::size_t>(j) + 1]; ++p) {
+            const Int i = A.row_idx[static_cast<std::size_t>(p)];
+            b[static_cast<std::size_t>(i)] += A.values[static_cast<std::size_t>(p)];
+            if (i != j) b[static_cast<std::size_t>(j)] += A.values[static_cast<std::size_t>(p)];
+        }
+    return b;
+}
+
+} // namespace
+
+// Repeated constraint rows leave columns that are zero as soon as they are
+// fully summed. They are zero pivots of that front: delaying each of them to
+// the root made the factor of such a matrix 50 to 100 times larger.
+TEST(DelayedPivots, ZeroColumnsAreNotDelayed) {
+    const int k = 40, m = k * k;
+    for (const int copies : {1, m / 10, m}) {
+        const CscLower A = kkt_with_repeated_rows(k, copies, 0.0);
+        const std::vector<double> b = row_sums(A);
+        for (const double u : {0.01, 1e-8})
+            for (const int threads : {1, 8})
+                for (const bool small : {true, false}) {
+                    SCOPED_TRACE("copies=" + std::to_string(copies) + " u=" + std::to_string(u) +
+                                 " threads=" + std::to_string(threads) + " small_front_kernels=" + std::to_string(small));
+                    Control ctrl;
+                    ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+                    ctrl.pivot_u = u;
+                    ctrl.num_threads = threads;
+                    ctrl.auto_threads = false;  // small test tree
+                    ctrl.small_front_kernels = small;
+                    ctrl.continue_on_singular = true;
+                    Solver solver;
+                    Info info;
+                    auto ak = solver.analyse(A, ctrl, info);
+                    ASSERT_NE(ak.get(), nullptr);
+                    FactorKeep fk;
+                    EXPECT_EQ(solver.factor(*ak, ctrl, info, fk), FactorStatus::Singular);
+                    EXPECT_EQ(info.num_zero, copies);
+                    EXPECT_EQ(info.num_positive, 2 * m);
+                    EXPECT_EQ(info.num_negative, m);
+                    EXPECT_LT(info.delayed_pivots, m / 4 + copies);
+                    std::vector<double> x = b;
+                    ASSERT_EQ(solver.solve(fk, ctrl, info, x.data(), A.n, 1), 0);
+                    const auto val = smf::bench::validate(A, b, x, 1);
+                    EXPECT_TRUE(smf::bench::is_qualified_validation(val))
+                        << "eta_inf=" << val.eta_inf << " omega=" << val.omega;
+                }
+    }
+}
+
+// Refactoring into the same factor while zero pivots come and go: nothing of
+// the previous factorization (a 2x2 pivot beside what is now a zero pivot, a
+// front's old width) may survive. Checked against a factor built from scratch.
+TEST(DelayedPivots, ZeroPivotsComeAndGoAcrossRefactors) {
+    const int k = 40, m = k * k, copies = m / 2;
+    const CscLower repeated = kkt_with_repeated_rows(k, copies, 0.0);
+    const CscLower distinct = kkt_with_repeated_rows(k, copies, 1e-3);
+    ASSERT_EQ(repeated.row_idx, distinct.row_idx);
+    for (const double u : {0.01, 1e-8})
+        for (const int threads : {1, 8})
+            for (const int nrhs : {1, 64}) {
+                Control ctrl;
+                ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+                ctrl.pivot_u = u;
+                ctrl.num_threads = threads;
+                ctrl.auto_threads = false;
+                ctrl.continue_on_singular = true;
+                Solver solver;
+                Info ai;
+                auto ak = solver.analyse(repeated, ctrl, ai);
+                ASSERT_NE(ak.get(), nullptr);
+                FactorKeep reused;
+                NumericWorkspace ws;
+                int step = 0;
+                for (const CscLower *A : {&repeated, &distinct, &repeated, &repeated, &distinct}) {
+                    SCOPED_TRACE("u=" + std::to_string(u) + " threads=" + std::to_string(threads) +
+                                 " nrhs=" + std::to_string(nrhs) + " step=" + std::to_string(step++));
+                    const bool singular = A == &repeated;
+                    FactorKeep fresh;
+                    NumericWorkspace fresh_ws;
+                    Info fi, ri;
+                    const FactorStatus want = singular ? FactorStatus::Singular : FactorStatus::Success;
+                    EXPECT_EQ(solver.factor(*ak, *A, ctrl, fi, fresh, fresh_ws), want);
+                    EXPECT_EQ(solver.factor(*ak, *A, ctrl, ri, reused, ws), want);
+                    EXPECT_EQ(ri.num_zero, singular ? copies : 0);
+                    EXPECT_EQ(ri.num_zero, fi.num_zero);
+                    EXPECT_EQ(ri.num_positive, fi.num_positive);
+                    EXPECT_EQ(ri.num_negative, fi.num_negative);
+                    EXPECT_EQ(ri.delayed_pivots, fi.delayed_pivots);
+                    const std::vector<double> b1 = row_sums(*A);
+                    std::vector<double> b;
+                    for (int r = 0; r < nrhs; ++r)
+                        for (const double v : b1) b.push_back(v * (1.0 + r));
+                    for (FactorKeep *fk : {&fresh, &reused}) {
+                        std::vector<double> x = b;
+                        ASSERT_EQ(solver.solve(*fk, ctrl, ri, x.data(), A->n, nrhs), 0);
+                        SolveWorkspace sws;
+                        if (!singular) refine(*A, *fk, ctrl, b, x, nrhs, sws);
+                        const auto val = smf::bench::validate(*A, b, x, nrhs);
+                        EXPECT_TRUE(smf::bench::is_qualified_validation(val))
+                            << (fk == &reused ? "reused" : "fresh") << " eta_inf=" << val.eta_inf
+                            << " omega=" << val.omega;
+                    }
+                }
+            }
+}
+
+// A small but nonzero column is still a real pivot: only delaying it is right.
+TEST(DelayedPivots, NearlyRepeatedRowsKeepTheirPivots) {
+    const int k = 40, m = k * k, copies = m / 10;
+    const CscLower A = kkt_with_repeated_rows(k, copies, 1e-5);
+    const std::vector<double> b = row_sums(A);
+    for (const int threads : {1, 8}) {
+        SCOPED_TRACE(threads);
+        Control ctrl;
+        ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+        ctrl.num_threads = threads;
+        ctrl.auto_threads = false;
+        Solver solver;
+        Info info;
+        auto ak = solver.analyse(A, ctrl, info);
+        ASSERT_NE(ak.get(), nullptr);
+        FactorKeep fk;
+        ASSERT_EQ(solver.factor(*ak, ctrl, info, fk), FactorStatus::Success);
+        EXPECT_EQ(info.num_zero, 0);
+        EXPECT_EQ(info.num_negative, m + copies);
+        std::vector<double> x = b;
+        ASSERT_EQ(solver.solve(fk, ctrl, info, x.data(), A.n, 1), 0);
+        SolveWorkspace sws;
+        refine(A, fk, ctrl, b, x, 1, sws);
+        const auto val = smf::bench::validate(A, b, x, 1);
+        EXPECT_TRUE(smf::bench::is_qualified_validation(val)) << "eta_inf=" << val.eta_inf << " omega=" << val.omega;
+    }
 }

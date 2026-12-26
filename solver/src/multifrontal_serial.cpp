@@ -709,6 +709,7 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   Int *cm = P.cmap->data();
   LdltKernelResult kr;
   int aptp_failed = 0;
+  int zero_cols = 0;  // zero pivots among the columns the kernel left
   const int64_t tile_growths0 = P.tiles != nullptr ? P.tiles->growths : 0;
   // Assemble and factor; at most twice. Children's contribution blocks (the
   // top of P's stack when P made them) are only read here, and nothing is
@@ -873,12 +874,20 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
     } else {
       kr = ldlt_factor_front(F, f, num_elig, rows, *prm, tags, work, 0, P.work->size());
     }
+    // A fully summed column that is zero now stays zero: it is a zero pivot
+    // of this front. Delayed instead, each one would widen every front up to
+    // the root (repeated constraint rows of a KKT matrix: 50 to 100 times the
+    // factor entries).
+    zero_cols = 0;
+    if (!cx.posdef && !is_root && kr.num_accepted < num_elig)
+      zero_cols = ldlt_collect_zero_columns(Fa, static_cast<int>(lda), f, kr.num_accepted, num_elig,
+                                            rows, prm->eff_small);
     // Delay budget: a front whose delays would take the count past the
     // budget is assembled again and static-pivoted (it then delays nothing),
     // and the budget is spent. A root's unaccepted columns are zero pivots,
     // not delays.
     if (!budget_on || budget_front || fallback_front || is_root ||
-        bs->count + (num_elig - kr.num_accepted) <= cx.delay_budget)
+        bs->count + (num_elig - kr.num_accepted - zero_cols) <= cx.delay_budget)
       break;
     bs->spent = true;
     budget_front = true;
@@ -909,7 +918,7 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   if (lapack_front) ++st.posdef_lapack_fronts;
   if (P.tiles != nullptr) P.growths += P.tiles->growths - tile_growths0;
   const int p = kr.num_accepted;
-  if (budget_on && !is_root) bs->count += num_elig - p;
+  if (budget_on && !is_root) bs->count += num_elig - p - zero_cols;
   P.cv_top = new_cv_top;
   P.cr_top = new_cr_top;
   release_child_blocks();
@@ -931,17 +940,14 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
     return ErrorCode::NotPositiveDefinite;
   }
 
-  // A root has no parent to delay to: unaccepted columns are zero pivots
-  // (marked was_zero below). With a static pivot the kernel accepts every
-  // column, so a static pivot is never one of them: it is a real 1x1 pivot
-  // (tag 1, d raised) that the solve divides by and realized_pivot_order
-  // keeps in place.
-  int p_store = p;
-  if (is_root && p < num_elig) {
-    for (int c = p; c < num_elig; ++c) tags[c] = 0;
-    st.inertia.zero += num_elig - p;
-    p_store = num_elig;
-  }
+  // Zero columns are zero pivots (marked was_zero below), and so is every
+  // unaccepted column of a root: it has no parent to delay to. With a static
+  // pivot the kernel accepts every column, so a static pivot is never one of
+  // them: it is a real 1x1 pivot (tag 1, d raised) that the solve divides by
+  // and realized_pivot_order keeps in place.
+  const int p_store = is_root ? num_elig : p + zero_cols;
+  for (int c = p; c < p_store; ++c) tags[c] = 0;
+  st.inertia.zero += p_store - p;
 
   // Overflow anywhere in a front propagates into a later pivot of the same
   // or an ancestor front, so checking every D entry catches it without a
@@ -1020,20 +1026,20 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
 
   // Push the Schur complement (delayed columns first) for the parent: on
   // P's stack, or into its own node buffer when stacks are not popped.
-  const int q = f - p;
+  const int q = f - p_store;
   if (!is_root && q > 0 && small && pop && next == sn.parent) {
     // The parent is next: it assembles the block from the buffer.
     FrontPass::SmallBuf &h = P.sbuf[sb];
     h.node = s;
     h.ld = static_cast<int>(lda);
-    h.off = p;
-    copy_ids(rows + p, h.rows, static_cast<std::size_t>(q));
+    h.off = p_store;
+    copy_ids(rows + p_store, h.rows, static_cast<std::size_t>(q));
     ws.cb_owner[si] = me;
     ws.cb_value_off[si] = static_cast<LongInt>(P.cv_top);
     ws.cb_row_off[si] = static_cast<LongInt>(P.cr_top);
     ws.cb_size[si] = q;
-    ws.cb_delayed[si] = num_elig - p;
-    st.delayed += num_elig - p;
+    ws.cb_delayed[si] = num_elig - p_store;
+    st.delayed += num_elig - p_store;
     ++st.small_front_handovers;
   } else if (!is_root && q > 0) {
     const std::size_t sq = static_cast<std::size_t>(q);
@@ -1072,7 +1078,7 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
     }
     if (small) {
       for (int jj = 0; jj < q; ++jj) {
-        const double *src = Fa + static_cast<std::size_t>(p + jj) * lda + (p + jj);
+        const double *src = Fa + static_cast<std::size_t>(p_store + jj) * lda + (p_store + jj);
         copy_short(src, dst, static_cast<std::size_t>(q - jj));
         dst += q - jj;
       }
@@ -1080,14 +1086,15 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
       // A front assembled in parallel copies its block out on the same
       // team (front_assembly.hpp), when the block is worth splitting.
       const int copy_threads = par_asm && q >= kParallelBlockCopyMin ? tc->nthreads : 1;
-      copy_contribution_block(dst, Fa + static_cast<std::size_t>(p) * lda + static_cast<std::size_t>(p), lda, q,
+      const std::size_t sp = static_cast<std::size_t>(p_store);
+      copy_contribution_block(dst, Fa + sp * lda + sp, lda, q,
                               copy_threads);
       dst += sq * (sq + 1) / 2;
     }
-    copy_ids(rows + p, dst_rows, sq);
+    copy_ids(rows + p_store, dst_rows, sq);
     ws.cb_size[si] = q;
-    ws.cb_delayed[si] = num_elig - p;
-    st.delayed += num_elig - p;
+    ws.cb_delayed[si] = num_elig - p_store;
+    st.delayed += num_elig - p_store;
   } else {
     ws.cb_size[si] = 0;
     ws.cb_delayed[si] = 0;
