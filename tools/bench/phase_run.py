@@ -60,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
             env = dict(os.environ)
             for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
                 env[v] = str(t)
+            env["OPENBLAS_NUM_THREADS"] = "1"  # as in run.py
             for trial in ["w"] + list(range(a.trials)):
                 warm = trial == "w"
                 records = out / ("warmup.jsonl" if warm else "records.jsonl")

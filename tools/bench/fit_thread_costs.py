@@ -516,6 +516,7 @@ def trace_env(base: dict[str, str], threads: int) -> dict[str, str]:
         env.pop(var, None)
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         env[var] = str(threads)
+    env["OPENBLAS_NUM_THREADS"] = "1"  # as in run.py
     return env
 
 

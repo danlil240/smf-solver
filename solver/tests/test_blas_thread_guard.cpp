@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -331,6 +332,7 @@ TEST(BlasThreadGuardBlocktime, RealRuntimeWorkerAndCaller) {
 // the BLAS thread count follows the front's share as it grows; a guard
 // nested inside (serial BLAS of tile or lookahead tasks) suspends it.
 TEST(BlasShare, FollowsAGrowingShare) {
+    const smf::BlasCallerThreadsForTest caller(8);  // room for the share to grow
     {
         smf::BlasThreadGuard probe(4);
         if (smf::blas_max_threads() != 4) GTEST_SKIP() << "no BLAS threading API (sequential MKL or none)";
@@ -357,6 +359,60 @@ TEST(BlasShare, FollowsAGrowingShare) {
     }
     EXPECT_EQ(smf::blas_max_threads(), before);
     EXPECT_EQ(smf::blas_threads_active(), 0);
+}
+
+// A process-wide count (OpenBLAS) is never raised above the application's own
+// setting: with OPENBLAS_NUM_THREADS=1 every smf call stays on one BLAS thread
+// while its share still tells smf's own threads how to split a front. MKL's
+// per-thread setting follows the guard.
+TEST(BlasProcessWide, NeverAboveTheCallersCount) {
+    for (const int caller_threads : {1, 3}) {
+        const smf::BlasCallerThreadsForTest caller(caller_threads);
+        const int before = smf::blas_max_threads();
+        {
+            smf::BlasThreadGuard g(8);
+            EXPECT_EQ(smf::blas_current_share(), 8);
+            if (smf::blas_threads_process_wide()) {
+                EXPECT_EQ(smf::blas_max_threads(), before);
+            }
+            {
+                smf::BlasThreadGuard inner(1);
+                EXPECT_EQ(smf::blas_max_threads(), 1);
+                smf::BlasThreadGuard wider(2);  // back up, within the caller's count
+                if (smf::blas_threads_process_wide()) {
+                    EXPECT_EQ(smf::blas_max_threads(), before < 2 ? before : 2);
+                }
+            }
+            std::atomic<int> share{6};
+            smf::BlasShareScope s(&share);
+            EXPECT_EQ(smf::blas_current_share(), 6);
+            if (smf::blas_threads_process_wide()) {
+                EXPECT_EQ(smf::blas_max_threads(), before);
+            }
+        }
+        EXPECT_EQ(smf::blas_max_threads(), before);
+    }
+}
+
+// Overlapping calls from two threads: the second one saves the first one's
+// lowered count, and must not leave it behind when it ends last.
+TEST(BlasProcessWide, OverlappingGuardsRestoreTheCallersCount) {
+    const smf::BlasCallerThreadsForTest caller(6);
+    const int before = smf::blas_max_threads();
+    std::promise<void> second_live, first_done;
+    std::thread second;
+    {
+        smf::BlasThreadGuard first(1);
+        second = std::thread([&] {
+            smf::BlasThreadGuard g(8);
+            second_live.set_value();
+            first_done.get_future().wait();
+        });
+        second_live.get_future().wait();
+    }
+    first_done.set_value();
+    second.join();
+    EXPECT_EQ(smf::blas_max_threads(), before);
 }
 
 // BlasSerialPinScope: on process-wide BLAS backends (OpenBLAS), pins BLAS to 1
