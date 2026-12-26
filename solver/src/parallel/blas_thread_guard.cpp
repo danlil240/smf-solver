@@ -2,6 +2,7 @@
 #include "smf/control.hpp"
 #include "smf/determinism.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -319,6 +320,25 @@ std::atomic<int> g_peak{0};
 #if !SMF_BLAS_THREAD_LOCAL
 std::atomic<int> g_serial_pin_depth{0};
 int g_serial_pin_saved = 1;
+
+// Process-wide BLAS thread count: smf lowers it but never raises it above the
+// application's own setting, the count in effect when the first live guard or
+// pin was taken. Raising it would undo OPENBLAS_NUM_THREADS=1, and the BLAS
+// workers started for it then spin between calls on the cores that smf's
+// threads need. All of this is guarded by blas_guard_mutex().
+int g_process_live = 0;     // guards and pins that hold the count
+int g_process_ceiling = 1;  // the application's setting while any is live
+
+int process_threads_enter(int n) noexcept {
+    if (g_process_live++ == 0) g_process_ceiling = std::max(1, blas_get_num_threads());
+    return blas_set_num_threads(std::min(n, g_process_ceiling));
+}
+
+// The last one out puts the application's setting back whatever it saved
+// itself: with overlapping calls that may be the other call's lowered count.
+void process_threads_leave(int prev) noexcept {
+    blas_restore(--g_process_live == 0 ? g_process_ceiling : prev);
+}
 #endif
 
 void count_change(int delta) noexcept {
@@ -343,7 +363,7 @@ BlasSerialPinScope::BlasSerialPinScope() noexcept
 #if !SMF_BLAS_THREAD_LOCAL
     std::lock_guard<std::mutex> lock(blas_guard_mutex());
     if (g_serial_pin_depth.fetch_add(1, std::memory_order_acq_rel) == 0) {
-        g_serial_pin_saved = blas_set_num_threads(1);
+        g_serial_pin_saved = process_threads_enter(1);
     }
 #endif
 }
@@ -353,7 +373,7 @@ BlasSerialPinScope::~BlasSerialPinScope() noexcept
 #if !SMF_BLAS_THREAD_LOCAL
     std::lock_guard<std::mutex> lock(blas_guard_mutex());
     if (g_serial_pin_depth.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        blas_restore(g_serial_pin_saved);
+        process_threads_leave(g_serial_pin_saved);
     }
 #endif
 }
@@ -397,7 +417,7 @@ BlasThreadGuard::BlasThreadGuard(int n_threads, int blocktime_ms) noexcept
         if (!blas_is_pinned_serial()) {
             saved_threads_ = blas_get_num_threads();
             if (saved_threads_ <= 0) saved_threads_ = 1;
-            prev_setting_ = blas_set_num_threads(requested);
+            prev_setting_ = process_threads_enter(requested);
             touched_blas_ = true;
         }
     }
@@ -425,8 +445,9 @@ BlasThreadGuard::~BlasThreadGuard() noexcept
         // Hand the restore to the pin instead; it applies it when it ends.
         if (blas_is_pinned_serial()) {
             g_serial_pin_saved = prev_setting_;
+            --g_process_live;  // the pin is still live
         } else {
-            blas_restore(prev_setting_);
+            process_threads_leave(prev_setting_);
         }
 #else
         blas_restore(prev_setting_);
@@ -465,8 +486,8 @@ void blas_follow_share() noexcept
 #else
     if (!blas_is_pinned_serial()) {
         std::lock_guard<std::mutex> lock(blas_guard_mutex());
-        if (!blas_is_pinned_serial()) {
-            blas_set_num_threads(v);
+        if (!blas_is_pinned_serial() && g_process_live > 0) {
+            blas_set_num_threads(std::min(v, g_process_ceiling));
         }
     }
 #endif
@@ -512,6 +533,22 @@ BlasIdleScope::~BlasIdleScope() noexcept
 }
 
 int blas_max_threads() noexcept { return blas_get_num_threads(); }
+
+bool blas_threads_process_wide() noexcept
+{
+#if SMF_BLAS_THREAD_LOCAL
+    return false;
+#else
+    return true;
+#endif
+}
+
+BlasCallerThreadsForTest::BlasCallerThreadsForTest(int n) noexcept
+    : prev_(blas_set_num_threads(n > 0 ? n : 1))
+{
+}
+
+BlasCallerThreadsForTest::~BlasCallerThreadsForTest() noexcept { blas_restore(prev_); }
 
 int call_blas_threads(const Control &ctrl) noexcept {
     if (deterministic_mode(ctrl)) return 1;

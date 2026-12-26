@@ -680,7 +680,7 @@ TEST(ParallelDeterminism, CallerBlasThreadsDoNotChangeBits) {
     constexpr int kCallerBlas = 4;
     bool threaded = false;
     {
-        BlasThreadGuard g(kCallerBlas);
+        BlasCallerThreadsForTest g(kCallerBlas);
         threaded = blas_max_threads() == kCallerBlas;
     }
 #if defined(SMF_EXPECT_THREADED_BLAS)
@@ -735,7 +735,7 @@ TEST(ParallelDeterminism, CallerBlasThreadsDoNotChangeBits) {
         for (const int threads : {1, 8}) {
             DetRun r;
             {
-                BlasThreadGuard caller(kCallerBlas);
+                BlasCallerThreadsForTest caller(kCallerBlas);
                 r = det_run(c, threads, kCallerBlas);
                 EXPECT_EQ(blas_max_threads(), threaded ? kCallerBlas : 1)
                     << "the caller's BLAS thread count was not restored";
@@ -889,7 +889,7 @@ std::vector<DetCase> one_thread_cases() {
 }
 
 bool caller_blas_honoured(int threads) {
-    BlasThreadGuard g(threads);
+    BlasCallerThreadsForTest g(threads);
     return blas_max_threads() == threads;
 }
 
@@ -916,11 +916,9 @@ TEST(ParallelDeterminism, OneThreadIsOneBlasThread) {
         OneThreadRun r, inherit;
         int peak = -1;
         {
-            BlasThreadGuard caller(kCallerBlas);
+            BlasCallerThreadsForTest caller(kCallerBlas);
             {
-                // Accounting only (the caller's BLAS setting stays): count
-                // the BLAS threads the call itself sets.
-                BlasIdleScope idle;
+                // Count the BLAS threads the call itself sets.
                 blas_threads_reset_peak();
                 r = one_thread_run(c, 1);
                 peak = blas_threads_peak();
@@ -972,7 +970,7 @@ TEST(ParallelDeterminism, TrtriKeepsLocalBlasSetting) {
     ASSERT_TRUE(threaded) << "threaded-MKL build, but the BLAS ignores a thread count";
 #endif
     for (const int local : {1, 4}) {
-        BlasThreadGuard g(local);
+        BlasCallerThreadsForTest g(local);
         for (const int n : {64, 512, 1024}) {
             std::vector<double> A(static_cast<std::size_t>(n) * n, 0.0);
             for (int j = 0; j < n; ++j)
@@ -985,7 +983,8 @@ TEST(ParallelDeterminism, TrtriKeepsLocalBlasSetting) {
 }
 
 // num_threads = N: the call sets the caller's BLAS to N for its duration and
-// gives the caller its own setting back, from above and from below N.
+// gives the caller its own setting back, from above and from below N. A
+// process-wide count (OpenBLAS) only goes down: from below N it stays.
 TEST(ParallelDeterminism, ExplicitThreadsRestoreCallerBlas) {
     const bool threaded = caller_blas_honoured(4);
 #if defined(SMF_EXPECT_THREADED_BLAS)
@@ -994,12 +993,24 @@ TEST(ParallelDeterminism, ExplicitThreadsRestoreCallerBlas) {
     for (const DetCase &c : one_thread_cases()) {
         SCOPED_TRACE(c.name);
         for (const int caller : {1, 2, 8}) {
-            BlasThreadGuard g(caller);
+            BlasCallerThreadsForTest g(caller);
             // What the BLAS reports for this caller (a BLAS may cap or
             // ignore the count).
             const int before = blas_max_threads();
+            // The highest process-wide count seen while the calls run.
+            std::atomic<bool> done{false};
+            int highest = before;
+            std::thread watch([&] {
+                while (blas_threads_process_wide() && !done.load()) {
+                    highest = std::max(highest, blas_max_threads());
+                    std::this_thread::yield();
+                }
+            });
             const OneThreadRun r = one_thread_run(c, 4);
+            done.store(true);
+            watch.join();
             EXPECT_FALSE(r.x.empty());
+            EXPECT_LE(highest, before) << "BLAS raised above the caller's count";
             EXPECT_EQ(blas_max_threads(), before)
                 << "caller on " << caller << " BLAS threads, num_threads = 4";
         }
@@ -1010,10 +1021,11 @@ TEST(ParallelDeterminism, ExplicitThreadsRestoreCallerBlas) {
     ctrl.num_threads = 3;
     EXPECT_EQ(call_blas_threads(ctrl), deterministic_mode(ctrl) ? 1 : 3);
     {
-        BlasThreadGuard g(2);
+        BlasCallerThreadsForTest g(2);
+        const int raised = blas_threads_process_wide() ? 2 : 3;
         {
             const CallBlasGuard call(ctrl);
-            EXPECT_EQ(blas_max_threads(), !threaded ? 1 : deterministic_mode(ctrl) ? 1 : 3);
+            EXPECT_EQ(blas_max_threads(), !threaded ? 1 : deterministic_mode(ctrl) ? 1 : raised);
         }
         EXPECT_EQ(blas_max_threads(), threaded ? 2 : 1);
         ctrl.num_threads = 0;

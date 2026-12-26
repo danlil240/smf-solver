@@ -8,6 +8,8 @@ cmake --build build --config Release -j
 ctest --test-dir build --output-on-failure
 ```
 
+With a multi-threaded OpenBLAS, run with `OPENBLAS_NUM_THREADS=1`: smf splits large fronts on its own threads, and OpenBLAS's idle threads only take cores from them. smf never raises OpenBLAS's thread count above your setting. The exception is a banded positive-definite matrix with a wide band (about 200 or more) solved for many right-hand sides at once: that solve runs inside OpenBLAS and is faster with more OpenBLAS threads. MKL needs no such setting.
+
 The options most people touch:
 
 | Option | Default | What it does |

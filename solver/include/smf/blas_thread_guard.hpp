@@ -67,7 +67,12 @@ void mkl_blocktime_reset_resolver_for_test() noexcept;
 /// destruct.  Non-copyable. MKL: the calling thread's local setting
 /// (MKL_Set_Num_Threads_Local), restored to the previous local setting, so
 /// a thread without one keeps following the global mkl_set_num_threads
-/// value afterwards. OpenBLAS: process-wide, the previous count restored.
+/// value afterwards. OpenBLAS (and a BLAS found at run time): the count is
+/// process-wide, so a guard only lowers it. It never exceeds the count the
+/// application had when the first live guard was taken (its own setting, e.g.
+/// OPENBLAS_NUM_THREADS), which the last guard restores. The guard's share
+/// (blas_current_share()) is n_threads on every backend: smf's own threads
+/// split large fronts by it.
 class BlasThreadGuard {
 public:
     /// Construct: save current thread count, then set to \p n_threads.
@@ -180,8 +185,8 @@ private:
 };
 
 /// BLAS threads in use, as set by the live guards: each thread inside a
-/// guard counts the count of its innermost guard (a thread outside every
-/// guard counts 0). Process-wide, for tests and diagnostics.
+/// guard counts the count its innermost guard asked for (a thread outside
+/// every guard counts 0). Process-wide, for tests and diagnostics.
 int blas_threads_active() noexcept;
 /// Highest blas_threads_active() since the last blas_threads_reset_peak().
 int blas_threads_peak() noexcept;
@@ -192,6 +197,24 @@ void blas_threads_reset_peak() noexcept;
 /// count; 1 without a threading API).
 /// For tests and diagnostics.
 int blas_max_threads() noexcept;
+
+/// True when the BLAS thread count is process-wide (OpenBLAS, a BLAS found at
+/// run time): guards then never raise it above the application's setting.
+bool blas_threads_process_wide() noexcept;
+
+/// Test seam: an application running BLAS on n threads. Sets the backend's
+/// count directly, unlike a guard also upwards, and restores it. Take it
+/// while no guard is live.
+class BlasCallerThreadsForTest {
+public:
+    explicit BlasCallerThreadsForTest(int n) noexcept;
+    ~BlasCallerThreadsForTest() noexcept;
+    BlasCallerThreadsForTest(const BlasCallerThreadsForTest&)            = delete;
+    BlasCallerThreadsForTest& operator=(const BlasCallerThreadsForTest&) = delete;
+
+private:
+    int prev_;
+};
 
 /// Convenience alias: construct with 1 to enforce serial BLAS inside OpenMP
 /// tasks.
@@ -207,7 +230,8 @@ struct BlasSerialGuard : BlasThreadGuard {
 int call_blas_threads(const Control &ctrl) noexcept;
 
 /// RAII: BlasThreadGuard(call_blas_threads(ctrl)) for the lifetime of a
-/// public factor or solve call (nothing at 0), so num_threads = 1 means one
+/// public factor or solve call (nothing at 0; OpenBLAS: at most the caller's
+/// own count, see BlasThreadGuard), so num_threads = 1 means one
 /// BLAS thread on every path, the caller's BLAS setting (e.g. MKL's global
 /// count, all cores by default) restored on return. At more than one thread
 /// it also applies Control::mkl_blocktime_ms. Nested guards (per-front

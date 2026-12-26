@@ -523,8 +523,10 @@ struct Control {
     // plugin's helpers (ipopt_plugin_control.hpp) read their own
     // num_threads argument <= 0 as "the plugin default" and always pass a
     // count >= 1 here. OpenBLAS builds: its thread count is process-wide,
-    // so concurrent calls with different num_threads (or a caller on a
-    // different OpenBLAS count) race on it; MKL's setting is per thread.
+    // so smf only ever lowers it. Calls keep at most the application's count
+    // (e.g. OPENBLAS_NUM_THREADS=1, the setting to prefer: smf's own threads
+    // split the large fronts), and concurrent calls with different
+    // num_threads race on it; MKL's setting is per thread.
     int            num_threads   = 1;
     // auto_threads (num_threads > 1): the factorization runs on as many of
     // the num_threads threads as its assembly tree repays, by a cost model

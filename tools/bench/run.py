@@ -338,6 +338,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                         env = dict(os.environ)
                         for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
                             env[var] = str(threads)
+                        if solver_id == "smf":
+                            # smf splits large fronts on its own threads; idle
+                            # OpenBLAS workers only take cores from them.
+                            env["OPENBLAS_NUM_THREADS"] = "1"
                         if solver_id == "panua_pardiso":
                             env.setdefault("PARDISOLICMESSAGE", "1")
                         lines_before = records_path.read_text(encoding="utf-8").count("\n") if records_path.exists() else 0

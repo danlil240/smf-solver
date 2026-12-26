@@ -158,7 +158,8 @@ struct SmfFkeep
 // Real MA97 has no thread option (nor has IPOPT one for it): it factors on
 // OpenMP's default team, i.e. OMP_NUM_THREADS. Every analyse, factor and
 // solve call runs under a BlasThreadGuard of that count (the calling
-// thread's local MKL setting, its previous one restored on return), so BLAS
+// thread's local MKL setting, its previous one restored on return; OpenBLAS:
+// at most the count the application set), so BLAS
 // sees what it sees on bench_replay's N-thread runs (mkl_set_num_threads(N),
 // num_threads = N): the factorization then splits those threads itself
 // (serial BLAS in the subtrees and tiles, shares at the top; deterministic

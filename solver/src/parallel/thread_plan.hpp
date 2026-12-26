@@ -112,7 +112,8 @@ TreeView tree_view(const AnalysisKeep &keep, bool tiles_on, bool blas_parallel,
 // deterministic mode (BLAS on one thread there, multifrontal_serial.cpp),
 // and only when the calling thread's BLAS has more than one thread
 // (blas_max_threads(): 1 with sequential MKL or without a threading API;
-// the call's CallBlasGuard sets it to num_threads otherwise).
+// the call's CallBlasGuard sets it to num_threads otherwise). Builds without
+// MKL split those fronts on smf's own threads, whatever the BLAS count is.
 bool plan_blas_parallel(bool deterministic);
 
 // Subtree work of every node of a tree view, with each subtree's [first,

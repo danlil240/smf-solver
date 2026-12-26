@@ -86,7 +86,8 @@ first), else the machine's performance core count (below). Real MA97 has no thre
 option (IPOPT has none for it either) and factors on OpenMP's default team,
 so the plugin follows `OMP_NUM_THREADS` like the library it replaces. run.py
 exports `OMP_NUM_THREADS` (and `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`) as
-each run's `--threads` value, so an N-thread row really runs N threads
+each run's `--threads` value (smf rows: `OPENBLAS_NUM_THREADS=1`, since smf
+splits large fronts on its own threads), so an N-thread row really runs N threads
 (tree parallelism, `auto_threads`, BLAS budget N, as on the `recommended`
 track at N threads). `SMF_NUM_THREADS` in the environment overrides that:
 run.py warns, and bench_replay warns whenever the plugin's count differs

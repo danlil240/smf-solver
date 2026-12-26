@@ -51,6 +51,8 @@ Plugin settings come from environment variables, each read once per process:
 | `SMF_ANALYSIS_CACHE=0` | No analysis cache, see below (`k`: keep at most `k` analyses; default 4) |
 | `SMF_ANALYSIS_CACHE_MB` | Memory the analysis cache may keep, in MiB (default 256) |
 
+If IPOPT or smf uses a multi-threaded OpenBLAS (Ubuntu's `libopenblas-pthread`, for example), also set `OPENBLAS_NUM_THREADS=1`. smf splits the work on its own threads. OpenBLAS's idle threads keep spinning for a while after each use and take cores from them, which can make 8 threads slower than 1 on small problems. smf never raises OpenBLAS's thread count above your setting. The PyPI wheels for Linux ship a single-threaded OpenBLAS inside and do not need this for smf itself.
+
 IPOPT's `ma97_*` options (ordering, scaling, pivot threshold) reach smf as they would reach MA97.
 
 ## IPOPT with the full HSL library
