@@ -1383,8 +1383,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
   FactorSlice<double> *fv_slice = nullptr;
   FactorSlice<Int> *sri_slice = nullptr;
   const auto bind_store = [&](int slices) {
-    fkeep.factor_values.reserve_slices(slices, fv_cap);
-    fkeep.solve_row_indices.reserve_slices(slices, sri_cap);
+    fkeep.factor_values.reserve_slices(slices, fv_cap, /*allow_less=*/true);
+    fkeep.solve_row_indices.reserve_slices(slices, sri_cap, /*allow_less=*/true);
     fv_slice = &fkeep.factor_values.slice(0);
     sri_slice = &fkeep.solve_row_indices.slice(0);
   };
@@ -1736,8 +1736,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         P.sri = &fkeep.solve_row_indices.slice(t);
       } else {
         if (b.fv.slices() == 0) {  // once: reserved like the FactorKeep's
-          b.fv.reserve_slices(1, fv_cap);
-          b.sri.reserve_slices(1, sri_cap);
+          b.fv.reserve_slices(1, fv_cap, /*allow_less=*/true);
+          b.sri.reserve_slices(1, sri_cap, /*allow_less=*/true);
         }
         P.fv = &b.fv.slice(0);
         P.sri = &b.sri.slice(0);
