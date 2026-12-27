@@ -2,6 +2,8 @@
 #include "smf/analysis.hpp"
 #include "smf/control.hpp"
 #include "smf/factor_store.hpp"
+#include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -25,6 +27,14 @@ struct DiagSolveEntry {
   double d10 = 0.0;
   double d11 = 0.0;
 };
+
+/// A nonzero 1x1 pivot below `below`, or a 2x2 pivot whose entries are all
+/// below it or whose determinant is below `tol` relative to them.
+inline bool tiny_pivot(const DiagSolveEntry &e, double below, double tol) {
+  if (e.tag != 2) return e.d00 != 0.0 && std::abs(e.d00) < below;
+  const double s = std::max(std::max(std::abs(e.d00), std::abs(e.d10)), std::abs(e.d11));
+  return s < below || std::abs((e.d00 / s) * (e.d11 / s) - (e.d10 / s) * (e.d10 / s)) < tol;
+}
 
 struct SolveStep {
   LongInt row_offset = 0;

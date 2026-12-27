@@ -445,6 +445,7 @@ static bool validate_and_apply_ipm_control(const smf_ipm_control_t* c,
                           : smf::MatrixType::RealSymmetricIndefinite;
     out.pivot_u = c->u;
     out.small_pivot = c->small;
+    out.zero_pivot_tol = 0.0;  // `small` is the zero threshold
     out.nemin = c->nemin;
     out.factor_memory_multiplier = c->multiplier;
     out.continue_on_singular = (c->continue_on_singular != 0);
