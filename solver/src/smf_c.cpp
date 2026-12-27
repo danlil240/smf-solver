@@ -200,6 +200,9 @@ int smf_factor(smf_analysis_t analysis,
             if (info.status == smf::ErrorCode::IllegalValue) {
                 return SMF_ERR_INVALID_ARG;
             }
+            if (info.status == smf::ErrorCode::AllocationError) {
+                return SMF_ERR_INTERNAL;
+            }
             if (fs == smf::FactorStatus::Singular ||
                 fs == smf::FactorStatus::NotPositiveDefinite) {
                 return SMF_ERR_SINGULAR;

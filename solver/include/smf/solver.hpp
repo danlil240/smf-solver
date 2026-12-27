@@ -74,7 +74,10 @@ public:
   /// @param fkeep  output: factorization result
   /// @returns FactorStatus::Success, NotPositiveDefinite, or Singular;
   ///          InertiaExceeded when ctrl.max_negative_pivots was exceeded
-  ///          (the factor is then unusable and solve() refuses it)
+  ///          (the factor is then unusable and solve() refuses it). Out of
+  ///          memory: Singular with info.status == ErrorCode::AllocationError;
+  ///          fkeep then holds no factor, and the workspace's memory is freed.
+  ///          Both can be used again.
   FactorStatus factor(const AnalysisKeep &ak, const Control &ctrl, Info &info,
                       FactorKeep &fkeep) const;
 

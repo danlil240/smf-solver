@@ -24,6 +24,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <thread>
 #include <utility>
@@ -1796,6 +1797,15 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       ws.ensure_pool(threads).run(job, /*workers_count_blas=*/false);
     };
 
+    // Out of memory on a worker: every thread stops, as for a front's error,
+    // and the call returns AllocationError. Nothing may be thrown out of a
+    // pool job (SolvePool). Everything a front allocates, its own thread
+    // allocates before or after the front's parallel sections, whose tasks
+    // allocate nothing: no thread is left waiting for the one that failed.
+    const auto out_of_memory = [&failed] {
+      failed.store(static_cast<int>(ErrorCode::AllocationError));
+    };
+
     // Phase 1: subtrees (budget regions, or partition_tasks' tasks of
     // merged subtrees), heaviest first, one thread each on serial BLAS.
     // Each thread's step ranges per range become the solve's parallel
@@ -1874,17 +1884,21 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
           node_budget[static_cast<std::size_t>(keep.postorder[hi])] = budget;
         subtree_steps[static_cast<std::size_t>(tid)].emplace_back(first_step, P.steps->size());
       };
-      if (own < dealt && running() && claim(own)) run_task(own);
-      while (running()) {
-        const std::size_t i = next.fetch_add(1, std::memory_order_relaxed);
-        if (i >= subtrees.size()) break;
-        run_task(i);
-      }
-      for (std::size_t i = 0; i < dealt && running(); ++i)
-        if (claim(i)) {
-          g_dealt_tasks_taken_over.fetch_add(1, std::memory_order_relaxed);
+      try {
+        if (own < dealt && running() && claim(own)) run_task(own);
+        while (running()) {
+          const std::size_t i = next.fetch_add(1, std::memory_order_relaxed);
+          if (i >= subtrees.size()) break;
           run_task(i);
         }
+        for (std::size_t i = 0; i < dealt && running(); ++i)
+          if (claim(i)) {
+            g_dealt_tasks_taken_over.fetch_add(1, std::memory_order_relaxed);
+            run_task(i);
+          }
+      } catch (const std::bad_alloc &) {
+        out_of_memory();
+      }
     });
     st.subtree_seconds = seconds_since(phase1_start);
     main.growths += static_cast<int64_t>(ws.tree_par->root_values.growths() +
@@ -1995,7 +2009,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         // false stops every thread: an error here, or a stop raised by
         // another thread (an error, or a limit crossed by the counts).
         int &lane = lane_of[static_cast<std::size_t>(tid)];
-        const auto run = [&](Int local, int blas_threads, int) {
+        const auto run_front = [&](Int local, int blas_threads) {
           if (failed.load() != static_cast<int>(ErrorCode::Success)) return false;
           const Int s = top_nodes[static_cast<std::size_t>(local)];
           // The front's rows at most (its children's delays are final), and
@@ -2038,6 +2052,16 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
           if (budget_regions) node_budget[static_cast<std::size_t>(s)] = top_state;
           // The counts above may have raised the stop.
           return failed.load() == static_cast<int>(ErrorCode::Success);
+        };
+        // The failure goes through the scheduler (false), which wakes the
+        // threads that wait for this front.
+        const auto run = [&](Int local, int blas_threads, int) {
+          try {
+            return run_front(local, blas_threads);
+          } catch (const std::bad_alloc &) {
+            out_of_memory();
+            return false;
+          }
         };
         sched.work(tid, run, [&](int) {
           lanes.release(lane);

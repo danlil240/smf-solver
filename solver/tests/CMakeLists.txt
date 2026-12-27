@@ -358,6 +358,12 @@ add_executable(test_refactor_allocations test_refactor_allocations.cpp)
 target_link_libraries(test_refactor_allocations PRIVATE smf GTest::gtest_main)
 add_test(NAME RefactorAllocations COMMAND test_refactor_allocations)
 
+# A factorization that runs out of memory returns an error (replaces the
+# global operator new: its own executable).
+add_executable(test_out_of_memory test_out_of_memory.cpp)
+target_link_libraries(test_out_of_memory PRIVATE smf GTest::gtest_main)
+add_test(NAME OutOfMemory COMMAND test_out_of_memory)
+
 # --- IPM mode: engine hooks (max_negative_pivots) ---
 
 add_executable(test_ipm_hooks

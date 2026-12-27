@@ -1,0 +1,305 @@
+// A factorization that runs out of memory returns ErrorCode::AllocationError,
+// at one thread and inside the tree-parallel phases, and leaves the
+// FactorKeep and the workspace fit for the next factorization.
+//
+// The global operator new is replaced in this executable (smf links
+// statically): while armed, allocations fail from the k-th one on.
+
+#include "kkt_test_matrices.hpp"
+#include "smf/control.hpp"
+#include "smf/csc_matrix.hpp"
+#include "smf/info.hpp"
+#include "smf/solver.hpp"
+#include "smf/workspace.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <new>
+#include <string>
+#include <vector>
+
+namespace {
+
+std::atomic<bool> g_armed{false};
+std::atomic<long> g_count{0};
+std::atomic<long> g_fail_from{0};
+
+void *test_alloc(std::size_t bytes) {
+    if (g_armed.load(std::memory_order_relaxed) &&
+        g_count.fetch_add(1, std::memory_order_relaxed) >= g_fail_from.load(std::memory_order_relaxed))
+        throw std::bad_alloc();
+    if (void *p = std::malloc(bytes != 0 ? bytes : 1)) return p;
+    throw std::bad_alloc();
+}
+
+} // namespace
+
+void *operator new(std::size_t bytes) { return test_alloc(bytes); }
+void *operator new[](std::size_t bytes) { return test_alloc(bytes); }
+void operator delete(void *p) noexcept { std::free(p); }
+void operator delete[](void *p) noexcept { std::free(p); }
+void operator delete(void *p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
+
+using namespace smf;
+
+namespace {
+
+// 5-point Laplacian of an m x m grid, shifted to be well conditioned.
+CscLower laplacian_2d(int m) {
+    CscLower A;
+    A.n = m * m;
+    A.col_ptr.push_back(0);
+    for (int j = 0; j < A.n; ++j) {
+        A.row_idx.push_back(j);
+        A.values.push_back(4.5);
+        if ((j % m) + 1 < m) { A.row_idx.push_back(j + 1); A.values.push_back(-1.0); }
+        if (j + m < A.n) { A.row_idx.push_back(j + m); A.values.push_back(-1.0); }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
+Control control(MatrixType type, int threads, bool in_place) {
+    Control c;
+    c.matrix_type = type;
+    c.num_threads = threads;
+    c.auto_threads = false;
+    c.deterministic = true;  // the same bits at every thread count
+    c.factor_in_place = in_place;
+    return c;
+}
+
+// ||b - A x||_inf / (||A||_max ||x||_inf + ||b||_inf) for solution()'s b.
+double residual(const CscLower &A, const std::vector<double> &x) {
+    std::vector<double> r(x.size());
+    for (std::size_t i = 0; i < r.size(); ++i) r[i] = std::sin(0.017 * static_cast<double>(i)) + 0.5;
+    double amax = 0.0, xmax = 0.0, rmax = 0.0;
+    for (std::size_t j = 0; j < x.size(); ++j) {
+        xmax = std::max(xmax, std::abs(x[j]));
+        for (Int p = A.col_ptr[j]; p < A.col_ptr[j + 1]; ++p) {
+            const auto i = static_cast<std::size_t>(A.row_idx[static_cast<std::size_t>(p)]);
+            const double v = A.values[static_cast<std::size_t>(p)];
+            amax = std::max(amax, std::abs(v));
+            r[i] -= v * x[j];
+            if (i != j) r[j] -= v * x[i];
+        }
+    }
+    for (const double v : r) rmax = std::max(rmax, std::abs(v));
+    return rmax / (amax * xmax + 1.5);
+}
+
+std::vector<double> solution(const Solver &s, const FactorKeep &fk, const Control &c, Int n) {
+    std::vector<double> x(static_cast<std::size_t>(n));
+    for (std::size_t i = 0; i < x.size(); ++i) x[i] = std::sin(0.017 * static_cast<double>(i)) + 0.5;
+    Info info;
+    SolveWorkspace sws;
+    EXPECT_EQ(s.solve(fk, c, info, x.data(), static_cast<int>(n), 1, sws), 0);
+    return x;
+}
+
+// Fails the allocations of a factorization from the k-th on, for k over the
+// first ones and evenly over the rest, on new and on used storage.
+void sweep(const CscLower &A, const Control &c, bool used, bool tiled = false) {
+    Solver s;
+    Info info;
+    const auto ak = s.analyse(A, c, info);
+    ASSERT_NE(ak.get(), nullptr);
+
+    std::vector<double> expected;
+    long total = 0;
+    {
+        FactorKeep fk;
+        NumericWorkspace ws;
+        g_count.store(0);
+        g_fail_from.store(std::numeric_limits<long>::max());
+        g_armed.store(true);
+        const FactorStatus st = s.factor(*ak, A, c, info, fk, ws);
+        g_armed.store(false);
+        total = g_count.load();
+        ASSERT_EQ(st, FactorStatus::Success);
+        if (c.num_threads > 1 && !c.tree_parallel) {  // the older engines do not report it
+            ASSERT_GT(info.threads_used, 1) << "premise: tree-parallel";
+        }
+        if (tiled) {
+            ASSERT_GT(info.top_tile_fronts, 0) << "premise: a front as tile tasks";
+        }
+        expected = solution(s, fk, c, A.n);
+    }
+
+    int failures = 0;
+    const long step = std::max<long>(1, total / 25);
+    for (long k = 0; k < total; k += k < 20 ? 1 : step) {
+        const std::string at = "allocations fail from " + std::to_string(k) + " of " + std::to_string(total);
+        SCOPED_TRACE(at.c_str());
+        FactorKeep fk;
+        NumericWorkspace ws;
+        info = Info{};
+        if (used) {
+            // One thread's storage, so that the armed run still allocates.
+            Control one = c;
+            one.num_threads = 1;
+            ASSERT_EQ(s.factor(*ak, A, one, info, fk, ws), FactorStatus::Success);
+        }
+        g_count.store(0);
+        g_fail_from.store(k);
+        g_armed.store(true);
+        FactorStatus st = FactorStatus::Success;
+        bool threw = false;
+        try {
+            st = s.factor(*ak, A, c, info, fk, ws);
+        } catch (const std::bad_alloc &) {
+            threw = true;
+        }
+        g_armed.store(false);
+        EXPECT_FALSE(threw) << "the failure left factor() as an exception";
+        if (threw) return;
+        if (st != FactorStatus::Success) {
+            ++failures;
+            EXPECT_EQ(info.status, ErrorCode::AllocationError);
+            // No factor to solve with.
+            std::vector<double> x(static_cast<std::size_t>(A.n), 1.0);
+            SolveWorkspace sws;
+            Info si;
+            EXPECT_NE(s.solve(fk, c, si, x.data(), static_cast<int>(A.n), 1, sws), 0);
+        }
+        // Memory is back: the same storage factors as new storage does, and
+        // the failure does not stay in info.
+        ASSERT_EQ(s.factor(*ak, A, c, info, fk, ws), FactorStatus::Success);
+        EXPECT_EQ(info.status, ErrorCode::Success);
+        const std::vector<double> x = solution(s, fk, c, A.n);
+        if (c.deterministic) {
+            ASSERT_EQ(std::memcmp(x.data(), expected.data(), x.size() * sizeof(double)), 0);
+        } else {
+            ASSERT_LT(residual(A, x), 1e-10);
+        }
+    }
+    EXPECT_GT(failures, 0);
+}
+
+} // namespace
+
+TEST(OutOfMemory, IndefiniteSerial) {
+    sweep(opf_like_kkt(6000, 2400, 1), control(MatrixType::RealSymmetricIndefinite, 1, true), false);
+}
+
+TEST(OutOfMemory, IndefiniteTreeParallel) {
+    const CscLower A = opf_like_kkt(20000, 8000, 1);
+    for (const bool in_place : {true, false})
+        for (const bool used : {false, true}) {
+            const std::string at = std::string(in_place ? "in place" : "gathered") + (used ? ", used storage" : "");
+            SCOPED_TRACE(at.c_str());
+            sweep(A, control(MatrixType::RealSymmetricIndefinite, 8, in_place), used);
+        }
+}
+
+// The default mode, whose threads share the top fronts' work by what is free.
+TEST(OutOfMemory, IndefiniteNotDeterministic) {
+    Control c = control(MatrixType::RealSymmetricIndefinite, 8, true);
+    c.deterministic = false;
+    sweep(opf_like_kkt(20000, 8000, 1), c, false);
+}
+
+// The top fronts as tile tasks, which borrow the other fronts' threads.
+TEST(OutOfMemory, IndefiniteTiledFronts) {
+    Control c = control(MatrixType::RealSymmetricIndefinite, 8, true);
+    c.top_tile_min_rows = 64;
+    c.top_tile_nb = 32;
+    sweep(opf_like_kkt(20000, 8000, 1), c, false, true);
+}
+
+// The factor's own memory, which is not from operator new: without address
+// space to reserve (a limit on it) every thread keeps its part in a private
+// block, and the parts are gathered into one at the end. Blocks above a size
+// fail: from the gathered factor's alone down to the threads' first ones.
+TEST(OutOfMemory, FactorStorage) {
+    const auto env = [](const char *name, const std::string &value) {
+#ifdef _WIN32
+        _putenv_s(name, value.c_str());
+#else
+        if (!value.empty()) setenv(name, value.c_str(), 1);
+        else unsetenv(name);
+#endif
+    };
+    const CscLower A = opf_like_kkt(20000, 8000, 1);
+    env("SMF_TEST_STORE_FAIL_RESERVE", "1");
+    for (const int threads : {1, 8}) {
+        const Control c = control(MatrixType::RealSymmetricIndefinite, threads, true);
+        Solver s;
+        Info info;
+        const auto ak = s.analyse(A, c, info);
+        ASSERT_NE(ak.get(), nullptr);
+        std::vector<double> expected;
+        double bytes = 0.0;
+        {
+            FactorKeep fk;
+            NumericWorkspace ws;
+            ASSERT_EQ(s.factor(*ak, A, c, info, fk, ws), FactorStatus::Success);
+            expected = solution(s, fk, c, A.n);
+            bytes = 8.0 * static_cast<double>(fk.factor_values.used());
+        }
+        int failures = 0;
+        for (double limit = 2.0 * bytes; limit > 1024.0; limit *= 0.7) {
+            env("SMF_TEST_STORE_FAIL_PRIVATE", std::to_string(static_cast<long long>(limit)));
+            SCOPED_TRACE(std::to_string(static_cast<long long>(limit)).c_str());
+            FactorKeep fk;
+            NumericWorkspace ws;
+            info = Info{};
+            const FactorStatus st = s.factor(*ak, A, c, info, fk, ws);
+            env("SMF_TEST_STORE_FAIL_PRIVATE", "");
+            if (st != FactorStatus::Success) {
+                ++failures;
+                EXPECT_EQ(info.status, ErrorCode::AllocationError);
+            }
+            ASSERT_EQ(s.factor(*ak, A, c, info, fk, ws), FactorStatus::Success);
+            EXPECT_EQ(info.status, ErrorCode::Success);
+            const std::vector<double> x = solution(s, fk, c, A.n);
+            EXPECT_EQ(std::memcmp(x.data(), expected.data(), x.size() * sizeof(double)), 0);
+        }
+        EXPECT_GT(failures, 5);
+    }
+    env("SMF_TEST_STORE_FAIL_RESERVE", "");
+}
+
+// The older tree-parallel engines (Control::tree_parallel).
+TEST(OutOfMemory, TaskTreeEngines) {
+    Control c = control(MatrixType::RealSymmetricIndefinite, 4, true);
+    c.deterministic = false;
+    c.tree_parallel = true;
+    sweep(laplacian_2d(60), c, false);
+    c.matrix_type = MatrixType::RealSymmetricPositiveDefinite;
+    sweep(laplacian_2d(60), c, false);
+}
+
+TEST(OutOfMemory, PosdefTreeParallel) {
+    sweep(laplacian_2d(120), control(MatrixType::RealSymmetricPositiveDefinite, 8, true), false);
+}
+
+// The status is that of the last factorization: a matrix that is not positive
+// definite is reported as such after one that ran out of memory.
+TEST(OutOfMemory, StatusIsPerFactorization) {
+    CscLower A = laplacian_2d(60);
+    const Control c = control(MatrixType::RealSymmetricPositiveDefinite, 1, true);
+    Solver s;
+    Info info;
+    const auto ak = s.analyse(A, c, info);
+    ASSERT_NE(ak.get(), nullptr);
+    FactorKeep fk;
+    NumericWorkspace ws;
+    g_count.store(0);
+    g_fail_from.store(0);
+    g_armed.store(true);
+    const FactorStatus st = s.factor(*ak, A, c, info, fk, ws);
+    g_armed.store(false);
+    ASSERT_NE(st, FactorStatus::Success);
+    ASSERT_EQ(info.status, ErrorCode::AllocationError);
+    for (double &v : A.values) v = -v;
+    EXPECT_EQ(s.factor(*ak, A, c, info, fk, ws), FactorStatus::NotPositiveDefinite);
+    EXPECT_NE(info.status, ErrorCode::AllocationError);
+}

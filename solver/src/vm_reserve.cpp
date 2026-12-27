@@ -92,6 +92,20 @@ std::size_t vm_granule() noexcept { return static_cast<std::size_t>(sysconf(_SC_
 std::size_t vm_page() noexcept { return static_cast<std::size_t>(sysconf(_SC_PAGESIZE)); }
 #endif
 
+void *private_alloc(std::size_t bytes) noexcept {
+  long long fail_from = 0;
+#ifdef _MSC_VER
+  char *e = nullptr;
+  std::size_t len = 0;
+  if (_dupenv_s(&e, &len, "SMF_TEST_STORE_FAIL_PRIVATE") == 0 && e != nullptr) fail_from = std::atoll(e);
+  std::free(e);
+#else
+  if (const char *e = std::getenv("SMF_TEST_STORE_FAIL_PRIVATE")) fail_from = std::atoll(e);
+#endif
+  if (fail_from > 0 && bytes >= static_cast<std::size_t>(fail_from)) return nullptr;
+  return std::malloc(bytes);
+}
+
 long long vm_decommit_bytes() noexcept { return g_decommit_bytes.load(std::memory_order_relaxed); }
 
 } // namespace smf

@@ -117,6 +117,8 @@ public:
             push_values_to_cleaned();
 
             const smf::FactorStatus fs = solver_.factor(*ak_, ctrl_, info_, fk_);
+            if (fs == smf::FactorStatus::Singular && info_.status == smf::ErrorCode::AllocationError)
+                return Ipopt::SYMSOLVER_FATAL_ERROR;
             if (fs == smf::FactorStatus::Singular)
                 return Ipopt::SYMSOLVER_SINGULAR;
             if (fs != smf::FactorStatus::Success && fs != smf::FactorStatus::MaxPivotDelays)

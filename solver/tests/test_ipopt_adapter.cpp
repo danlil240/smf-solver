@@ -21,6 +21,7 @@
 #include "smf/ipopt_adapter.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <gtest/gtest.h>
 
 using namespace smf;
@@ -167,4 +168,29 @@ TEST_F(IpoptAdapterTest, InertiaCheckWrong) {
 // ---------------------------------------------------------------------------
 TEST_F(IpoptAdapterTest, ProvidesInertia) {
     EXPECT_TRUE(solver_.ProvidesInertia());
+}
+
+// ---------------------------------------------------------------------------
+// Test 7: out of memory is a fatal error, not a singular matrix (which IPOPT
+// would regularize and factor again); the next factorization is unaffected.
+// ---------------------------------------------------------------------------
+TEST_F(IpoptAdapterTest, OutOfMemoryIsFatal) {
+    const auto env = [](const char *name, const char *value) {
+#ifdef _WIN32
+        _putenv_s(name, value);
+#else
+        if (*value) setenv(name, value, 1);
+        else unsetenv(name);
+#endif
+    };
+    ASSERT_EQ(solver_.InitializeStructure(KN, KNNZ, K_irn, K_jcn), Ipopt::SYMSOLVER_SUCCESS);
+    double rhs[KN] = {1.0, 0.0, 0.0, 0.0};
+    env("SMF_TEST_STORE_FAIL_RESERVE", "1");
+    env("SMF_TEST_STORE_FAIL_PRIVATE", "1");
+    const auto failed = solver_.MultiSolve(true, K_irn, K_jcn, K_vals, 1, rhs, false, 0);
+    env("SMF_TEST_STORE_FAIL_RESERVE", "");
+    env("SMF_TEST_STORE_FAIL_PRIVATE", "");
+    EXPECT_EQ(failed, Ipopt::SYMSOLVER_FATAL_ERROR);
+    EXPECT_EQ(solver_.MultiSolve(true, K_irn, K_jcn, K_vals, 1, rhs, false, 0), Ipopt::SYMSOLVER_SUCCESS);
+    EXPECT_NEAR(rhs[0], 3.0 / 8.0, TOL);
 }
