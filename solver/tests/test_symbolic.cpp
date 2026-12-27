@@ -252,7 +252,7 @@ RefSymbolic reference_symbolic(const CscLower &C, Int nemin, Amalgamation rule) 
     if (bw <= 64 && (dense_band || n <= 2048))
         std::iota(perm.begin(), perm.end(), 0);
     else
-        EXPECT_TRUE(amd_order_lower_csc(n, C.col_ptr, C.row_idx, perm, work));
+        EXPECT_TRUE(amd_order_lower_csc(n, C.col_ptr, C.row_idx, perm, work, AmdDenseRows::WholeMatrix));
     std::vector<Int> iperm(perm.size()), rp, rc;
     for (Int k = 0; k < n; ++k) iperm[perm[k]] = k;
     row_form(C, iperm, rp, rc);
@@ -294,9 +294,10 @@ void expect_fast_path_matches(const CscLower &A, MatrixType type) {
     lower_csc_adjacency(n, C.col_ptr.data(), C.row_idx.data(), xadj.data(), adj.data());
     ASSERT_EQ(static_cast<std::size_t>(xadj[sn]), adj.size());
     std::vector<Int> p_ref(sn), p_new(sn), amd_work;
-    ASSERT_TRUE(amd_order_lower_csc(n, C.col_ptr, C.row_idx, p_ref, amd_work));
+    ASSERT_TRUE(amd_order_lower_csc(n, C.col_ptr, C.row_idx, p_ref, amd_work, AmdDenseRows::WholeMatrix));
     std::vector<Int> work(amd_adjacency_work_size(n, adj.size()));
-    ASSERT_TRUE(amd_order_adjacency(n, xadj.data(), adj.data(), p_new.data(), work.data()));
+    ASSERT_TRUE(amd_order_adjacency(n, xadj.data(), adj.data(), p_new.data(), work.data(),
+                                    AmdDenseRows::WholeMatrix));
     EXPECT_EQ(p_new, p_ref);
 
     // Etree, postorder and column counts from the adjacency, for that
@@ -368,6 +369,49 @@ void expect_same_keep(const AnalysisKeep &a, const AnalysisKeep &b) {
     EXPECT_EQ(a.input_clean, b.input_clean);
 }
 
+// Lower CSC of a symmetric pattern given by its edges, unit off-diagonals
+// and diagonal 4.
+CscLower from_edges(Int n, std::vector<std::pair<Int, Int>> edges) {
+    for (auto &[i, j] : edges)
+        if (i < j) std::swap(i, j);
+    std::sort(edges.begin(), edges.end(),
+              [](const auto &a, const auto &b) { return std::pair(a.second, a.first) < std::pair(b.second, b.first); });
+    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+    CscLower A;
+    A.n = n;
+    A.col_ptr.assign(1, 0);
+    std::size_t e = 0;
+    for (Int j = 0; j < n; ++j) {
+        A.row_idx.push_back(j);
+        A.values.push_back(4.0);
+        for (; e < edges.size() && edges[e].second == j; ++e) {
+            if (edges[e].first == j) continue;
+            A.row_idx.push_back(edges[e].first);
+            A.values.push_back(1.0);
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
+// A KKT pattern: nv variables in a chain and `rows` constraints on `deg`
+// random variables each, numbered last.
+CscLower long_row_kkt(Int nv, Int rows, Int deg) {
+    std::mt19937 rng(11);
+    std::uniform_int_distribution<Int> var(0, nv - 1);
+    std::vector<std::pair<Int, Int>> edges;
+    for (Int v = 1; v < nv; ++v) edges.emplace_back(v, v - 1);
+    for (Int r = 0; r < rows; ++r)
+        for (Int k = 0; k < deg; ++k) edges.emplace_back(nv + r, var(rng));
+    return from_edges(nv + rows, std::move(edges));
+}
+
+std::vector<Int> amd_perm(const CscLower &A, AmdDenseRows dense) {
+    std::vector<Int> perm, work;
+    EXPECT_TRUE(amd_order_lower_csc(A.n, A.col_ptr, A.row_idx, perm, work, dense));
+    return perm;
+}
+
 const char *const kA1Cases[] = {"spd_barrier_800",    "kkt_network_flow", "kkt_auglag",
                                 "indef_helmholtz_50", "spd_mrf_2500",     "spd_poisson2d_60"};
 
@@ -387,6 +431,45 @@ TEST(Symbolic, FastPathMatchesReference) {
     }
     SCOPED_TRACE("random_spd seed 7");
     expect_fast_path_matches(random_spd(3000, 7), MatrixType::RealSymmetricPositiveDefinite);
+}
+
+// 40 constraint rows of degree about 200 in n = 3040: under AMD's default
+// dense-row threshold (551), above the 1.5 sqrt(n) (83) of whole matrices.
+TEST(Symbolic, AmdSetsFewLongRowsAside) {
+    const Int nv = 3000, rows = 40;
+    const CscLower A = long_row_kkt(nv, rows, 200);
+    const std::vector<Int> perm = amd_perm(A, AmdDenseRows::WholeMatrix);
+    std::vector<Int> last(perm.end() - rows, perm.end()), expected(static_cast<std::size_t>(rows));
+    std::sort(last.begin(), last.end());
+    std::iota(expected.begin(), expected.end(), nv);
+    EXPECT_EQ(last, expected);
+    EXPECT_NE(perm, amd_perm(A, AmdDenseRows::BySize));
+    // analyse() orders the whole matrix that way.
+    expect_fast_path_matches(A, MatrixType::RealSymmetricPositiveDefinite);
+}
+
+TEST(Symbolic, AmdKeepsTheDefaultThresholdElsewhere) {
+    const auto expect_default = [](const CscLower &A, const char *what) {
+        EXPECT_EQ(amd_perm(A, AmdDenseRows::WholeMatrix), amd_perm(A, AmdDenseRows::BySize)) << what;
+    };
+    // Even degrees: a 9-point grid.
+    const Int m = 50;
+    std::vector<std::pair<Int, Int>> grid;
+    for (Int y = 0; y < m; ++y)
+        for (Int x = 0; x < m; ++x)
+            for (Int dy = 0; dy <= 1; ++dy)
+                for (Int dx = -1; dx <= 1; ++dx)
+                    if (y + dy < m && x + dx >= 0 && x + dx < m && (dy > 0 || dx > 0))
+                        grid.emplace_back(y * m + x, (y + dy) * m + x + dx);
+    expect_default(from_edges(m * m, std::move(grid)), "grid");
+    // Many long rows: a dense block of 300 in n = 2500.
+    std::vector<std::pair<Int, Int>> block;
+    for (Int v = 1; v < 2500; ++v) block.emplace_back(v, v - 1);
+    for (Int i = 0; i < 300; ++i)
+        for (Int j = 0; j < i; ++j) block.emplace_back(8 * i, 8 * j);
+    expect_default(from_edges(2500, std::move(block)), "dense block");
+    // From 10000 vertices up both use the same threshold.
+    expect_default(long_row_kkt(12000, 40, 500), "n >= 10000");
 }
 
 TEST(Symbolic, CheckInputFalseOnCleanInput) {

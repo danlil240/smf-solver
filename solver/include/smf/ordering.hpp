@@ -33,6 +33,15 @@ public:
         const std::vector<Int>& adjncy) override;
 };
 
+/// Which rows AMD sets aside as dense (ordered last, out of its degree
+/// updates): those of degree above max(16, alpha sqrt(n)).
+///   BySize      - alpha 2 from 10000 vertices up, the library default (10)
+///                 below. For parts of a graph: nested dissection leaves.
+///   WholeMatrix - the same from 10000 up; below, a lower alpha where the
+///                 matrix has few rows of high degree that dominate AMD's
+///                 time (ordering_amd.cpp), else the library default.
+enum class AmdDenseRows { BySize, WholeMatrix };
+
 /// AMD ordering of a lower-CSC pattern via amd_2, using `work` (grown as
 /// needed and reusable across calls) for every AMD array. Returns false when
 /// AMD is not compiled in. perm[new] = old.
@@ -40,7 +49,8 @@ bool amd_order_lower_csc(Int n,
                          const std::vector<Int>& col_ptr,
                          const std::vector<Int>& row_idx,
                          std::vector<Int>& perm,
-                         std::vector<Int>& work);
+                         std::vector<Int>& work,
+                         AmdDenseRows dense = AmdDenseRows::BySize);
 
 /// Size of lower_csc_adjacency's `adj`: twice the off-diagonal entries of a
 /// cleaned lower CSC (rows sorted and unique, all >= their column). O(n).
@@ -60,9 +70,10 @@ std::size_t amd_adjacency_work_size(Int n, std::size_t nz);
 /// AMD (amd_2) on an adjacency from lower_csc_adjacency, which is copied
 /// into `work` (amd_2 destroys its input), so the caller can reuse it for the
 /// elimination tree and column counts. Same permutation as
-/// amd_order_lower_csc on the same matrix. perm[new] = old; false when AMD is
-/// not compiled in.
-bool amd_order_adjacency(Int n, const Int *xadj, const Int *adj, Int *perm, Int *work);
+/// amd_order_lower_csc on the same matrix with the same `dense`.
+/// perm[new] = old; false when AMD is not compiled in.
+bool amd_order_adjacency(Int n, const Int *xadj, const Int *adj, Int *perm, Int *work,
+                         AmdDenseRows dense = AmdDenseRows::BySize);
 
 /// How matching_order_lower_csc orders its compressed graph.
 ///   Amd   - AMD.

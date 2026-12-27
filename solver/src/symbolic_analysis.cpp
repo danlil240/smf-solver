@@ -780,7 +780,8 @@ namespace smf
                 });
             }
             if (!matching_ordered && amd_backend)
-                amd_ordered = amd_order_adjacency(n, xadj, adj, perm.data(), amd_work);
+                amd_ordered = amd_order_adjacency(n, xadj, adj, perm.data(), amd_work,
+                                                  AmdDenseRows::WholeMatrix);
             if (!matching_ordered && !amd_ordered)
             {
                 auto backend = make_ordering_backend(control.ordering, n, info);
