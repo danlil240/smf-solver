@@ -27,9 +27,9 @@ EliminationTree build_elimination_tree(Int n, const std::vector<Int> &col_ptr,
 EliminationTree build_elimination_tree_from_rows(Int n, const Int *row_ptr,
                                                  const Int *row_cols);
 
-/// Postorder of a forest given by parent[] (parent[j] = -1 for roots), as
-/// EliminationTree::postorder (roots and children in increasing index);
-/// returns max_depth. `work` holds 4n + 1 ints.
+/// Postorder of a forest given by parent[] (parent[j] > j, or -1 for roots),
+/// as EliminationTree::postorder (roots and children in increasing index);
+/// returns max_depth. `work` holds 2n ints.
 Int etree_postorder(Int n, const Int *parent, Int *postorder, Int *work);
 
 /// Elimination tree (parent array, new numbering) of P A P^T straight from

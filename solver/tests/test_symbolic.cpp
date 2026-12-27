@@ -317,6 +317,30 @@ void expect_fast_path_matches(const CscLower &A, MatrixType type) {
     EXPECT_EQ(depth, et.max_depth);
     EXPECT_EQ(cnt, cc);
 
+    // The same from the combined routine, with the relabelling by the
+    // postorder and the entries below the diagonal of each column.
+    std::vector<Int> parent_c(sn), post_c(sn), cnt_c(sn), above(sn), inv_c(sn), par_po(sn), cnt_po(sn);
+    std::vector<Int> wc(symbolic_tree_counts_work_size(n, adj.size()));
+    const Int depth_c = symbolic_tree_counts(
+        n, xadj.data(), adj.data(), p_ref.data(), iperm.data(),
+        {parent_c.data(), post_c.data(), cnt_c.data(), above.data(), inv_c.data(), par_po.data(), cnt_po.data()},
+        wc.data());
+    EXPECT_EQ(depth_c, et.max_depth);
+    EXPECT_EQ(parent_c, et.parent);
+    EXPECT_EQ(post_c, et.postorder);
+    EXPECT_EQ(cnt_c, cc);
+    std::vector<Int> above_ref(sn, 0);
+    for (Int k = 0; k < n; ++k)
+        for (Int t = rp[k]; t < rp[k + 1]; ++t)
+            if (rc[t] != k) ++above_ref[rc[t]];
+    EXPECT_EQ(above, above_ref);
+    for (Int k = 0; k < n; ++k) {
+        const Int j = et.postorder[k];
+        ASSERT_EQ(inv_c[j], k);
+        ASSERT_EQ(par_po[k], et.parent[j] >= 0 ? inv_c[et.parent[j]] : -1);
+        ASSERT_EQ(cnt_po[k], cc[j]);
+    }
+
     // End to end: analyse's permutation, etree and supernode partition.
     Control ctrl;
     ctrl.matrix_type = type;

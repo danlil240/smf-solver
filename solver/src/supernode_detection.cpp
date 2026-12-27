@@ -163,6 +163,141 @@ namespace smf
         });
     }
 
+    std::size_t symbolic_tree_counts_work_size(Int n, std::size_t nz_adj)
+    {
+        return 6 * static_cast<std::size_t>(n) + 1 + nz_adj / 2;
+    }
+
+    Int symbolic_tree_counts(Int n, const Int *xadj, const Int *adj, const Int *perm,
+                             const Int *iperm, const SymbolicTree &out, Int *work)
+    {
+        const auto sn = static_cast<std::size_t>(n);
+        Int *const parent = out.parent;
+        Int *up_ptr = work;              // n + 1
+        Int *size = up_ptr + sn + 1;     // n: columns in j's subtree
+        Int *depth = size + sn;          // n: longest path from j to a leaf
+        Int *ancestor = depth + sn;      // n
+        Int *first = ancestor + sn;      // n: first descendant, postordered
+        Int *prev = first + sn;          // n
+        Int *up = prev + sn;             // nz_adj / 2
+
+        // Liu's algorithm over the rows of P A P^T (etree_from_adjacency).
+        // The neighbours numbered above a vertex, its column, are kept in
+        // `up` for the counts. (Splitting each list without a branch first
+        // and climbing from a buffer took 1.2-1.4x the time of this loop.)
+        // A subtree is complete when it is linked to its parent, so sizes
+        // and depths come along.
+        Int nu = 0;
+        Int max_depth = 0;
+        for (Int k = 0; k < n; ++k)
+        {
+            const Int v = perm[k];
+            const Int nu0 = nu;
+            Int size_k = 1;
+            Int depth_k = 0;
+            parent[k] = -1;
+            ancestor[k] = n; // unlinked; like k itself, it ends a climb below
+            for (Int p = xadj[v], p1 = xadj[v + 1]; p < p1; ++p)
+            {
+                Int r = iperm[adj[p]];
+                if (r > k)
+                {
+                    up[nu++] = r;
+                    continue;
+                }
+                Int a = ancestor[r];
+                while (a < k)
+                {
+                    ancestor[r] = k;
+                    r = a;
+                    a = ancestor[r];
+                }
+                if (a == n)
+                {
+                    parent[r] = k;
+                    ancestor[r] = k;
+                    size_k += size[r];
+                    depth_k = std::max(depth_k, depth[r] + 1);
+                }
+            }
+            up_ptr[k] = nu0;
+            out.above[k] = nu - nu0;
+            size[k] = size_k;
+            depth[k] = depth_k;
+            max_depth = std::max(max_depth, depth_k);
+        }
+        up_ptr[sn] = nu;
+
+        // Postorder from the subtree sizes, as etree_postorder, from the
+        // last column down: a column's parent has its position already, so
+        // the relabelled tree and the start values of the counts (below)
+        // come in the same pass.
+        Int *const parent1 = out.parent_post;
+        Int *const delta = out.colcount_post;
+        Int *back = depth; // depth is done
+        Int root_back = n - 1;
+        for (Int j = n - 1; j >= 0; --j)
+        {
+            const Int p = parent[j];
+            Int &b = p >= 0 ? back[p] : root_back;
+            const Int pos = b;
+            b = pos - size[j];
+            back[j] = pos - 1;
+            out.postorder[pos] = j;
+            out.inv_postorder[j] = pos;
+            parent1[pos] = p >= 0 ? out.inv_postorder[p] : -1;
+            first[pos] = pos - size[j] + 1;
+            delta[pos] = size[j] == 1 ? 1 : 0;
+            ancestor[pos] = pos;
+            prev[pos] = -1;
+        }
+
+        // Column counts as gnp_column_counts, on the postordered numbering
+        // (columns, parents and the union-find; rows i keep their label,
+        // which only indexes prev). Column k's subtree is first[k] .. k, so its
+        // first descendant needs no walk, and the last leaf seen in
+        // row subtree i, prev[i], also answers the skeleton test: k is a new
+        // leaf unless prev[i] lies in k's subtree. A count is final once its
+        // column is done, because the common ancestors corrected later lie
+        // above every column done so far.
+        for (Int k = 0; k < n; ++k)
+        {
+            const Int j = out.postorder[k];
+            const Int first_k = first[k];
+            Int count = delta[k];
+            for (Int t = up_ptr[j], t1 = up_ptr[j + 1]; t < t1; ++t)
+            {
+                const Int i = up[t];
+                const Int kprev = prev[i];
+                if (kprev >= first_k)
+                    continue; // k is not a leaf of row subtree i
+                prev[i] = k;
+                ++count; // A(i, k) is in the skeleton
+                if (kprev < 0)
+                    continue; // first leaf of row subtree i
+                Int q = kprev;
+                while (q != ancestor[q])
+                    q = ancestor[q];
+                for (Int s = kprev; s != q;)
+                {
+                    const Int up_s = ancestor[s];
+                    ancestor[s] = q;
+                    s = up_s;
+                }
+                --delta[q]; // q = lca(kprev, k) was counted twice
+            }
+            delta[k] = count;
+            out.colcount[j] = count;
+            const Int p = parent1[k];
+            if (p >= 0)
+            {
+                delta[p] += count - 1;
+                ancestor[k] = p;
+            }
+        }
+        return max_depth;
+    }
+
     // Compute exact simplicial column counts |L_{*w}| of the Cholesky factor.
     // Characterization (Liu 1990): i in Struct(L_{*w}) iff A(i,k) != 0 for some
     // k whose etree path to i passes through w.  For each row i we therefore

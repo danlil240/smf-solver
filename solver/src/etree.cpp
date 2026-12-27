@@ -22,66 +22,35 @@ void finish_elimination_tree(Int n, std::vector<Int> parent, EliminationTree &et
 
 Int etree_postorder(Int n, const Int *parent, Int *postorder, Int *work)
 {
+    // Subtree sizes replace the depth-first search: parents have larger
+    // indices than their children, so one ascending pass sums the sizes and
+    // one descending pass places every subtree in its parent's range from the
+    // back, the child of largest index first. The postorder visits roots and
+    // children in increasing index, i.e. a node's last child directly before
+    // the node.
     const auto sn = static_cast<std::size_t>(n);
-    // Children CSR (ch_start, children) and the DFS stacks (node, child
-    // cursor); the child-cursor stack is the fill cursor before the DFS and
-    // the node stack is the depth array after it.
-    Int *ch_start = work;                // n + 1
-    Int *children = ch_start + sn + 1;   // n
-    Int *stk_node = children + sn;       // n
-    Int *stk_ci = stk_node + sn;         // n
-    Int *cursor = stk_ci;
-
-    std::fill(ch_start, ch_start + n + 1, 0);
-    for (Int j = 0; j < n; ++j)
-        if (parent[j] >= 0)
-            ++ch_start[parent[j] + 1];
-    for (Int k = 0; k < n; ++k)
-        ch_start[k + 1] += ch_start[k];
-    std::copy(ch_start, ch_start + n, cursor);
-    for (Int j = 0; j < n; ++j)
-        if (parent[j] >= 0)
-            children[cursor[parent[j]]++] = j;
-
-    // Iterative postorder DFS (leaves before parents) with index cursors.
-    // Roots are pushed in reverse index order so the smallest-index root is
-    // processed first (gives ascending postorder for chains).
-    Int npost = 0;
-    {
-        Int top = 0;
-        for (Int j = n - 1; j >= 0; --j)
-            if (parent[j] == -1) {
-                stk_node[top] = j;
-                stk_ci[top] = 0;
-                ++top;
-            }
-        while (top > 0) {
-            const Int node = stk_node[top - 1];
-            const Int ci = stk_ci[top - 1];
-            const Int c0 = ch_start[node];
-            const Int c1 = ch_start[node + 1];
-            if (c0 + ci < c1) {
-                stk_ci[top - 1] = ci + 1;
-                stk_node[top] = children[c0 + ci];
-                stk_ci[top] = 0;
-                ++top;
-            } else {
-                postorder[npost++] = node;
-                --top;
-            }
-        }
-    }
-
-    // depth[j] = length of the longest path from j down to a leaf.
-    Int *depth = stk_node;
+    Int *size = work;         // n
+    Int *depth = size + sn;   // n: longest path from j down to a leaf
+    Int *back = depth;        // n: last free position below node j (depth is done)
+    std::fill(size, size + n, 1);
     std::fill(depth, depth + n, 0);
     Int max_depth = 0;
-    for (Int k = 0; k < npost; ++k) {
-        const Int j = postorder[k];
-        const Int pj = parent[j];
-        if (pj >= 0)
-            depth[pj] = std::max(depth[pj], depth[j] + 1);
+    for (Int j = 0; j < n; ++j) {
+        const Int p = parent[j];
         max_depth = std::max(max_depth, depth[j]);
+        if (p >= 0) {
+            size[p] += size[j];
+            depth[p] = std::max(depth[p], depth[j] + 1);
+        }
+    }
+    Int root_back = n - 1;
+    for (Int j = n - 1; j >= 0; --j) {
+        const Int p = parent[j];
+        Int &b = p >= 0 ? back[p] : root_back;
+        const Int pos = b;
+        b = pos - size[j];
+        back[j] = pos - 1;
+        postorder[pos] = j;
     }
     return max_depth;
 }

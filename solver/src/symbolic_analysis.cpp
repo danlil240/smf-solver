@@ -554,10 +554,10 @@ namespace smf
         // scratch area for, in turn, the counts workspace (step 5), the
         // amalgamation workspace (step 6) and the row form plus the assembly
         // tree's mark/depth arrays (steps 7-8).
-        const std::size_t head_need = 8 * sn_sz + 1 + nz_adj;
+        const std::size_t head_need = 10 * sn_sz + 1 + nz_adj;
         const std::size_t amd_need = amd_adjacency_work_size(n, nz_adj);
         const std::size_t scratch_need =
-            std::max({4 * sn_sz + 1, amalgamate_relaxed_work_size(n),
+            std::max({symbolic_tree_counts_work_size(n, nz_adj), amalgamate_relaxed_work_size(n),
                       5 * sn_sz + 1 + 2 * nnz_c});
         const std::size_t late_need = 4 * sn_sz + scratch_need;
         const std::size_t work_need = head_need + std::max(amd_need, late_need);
@@ -569,16 +569,16 @@ namespace smf
         Int *xadj = analyse_arena_.get();        // n + 1
         Int *adj = xadj + sn_sz + 1;             // nz_adj
         Int *iperm_w = adj + nz_adj;             // n
-        Int *sym_a = iperm_w + sn_sz;            // 3n: parent, postorder, counts
-        Int *sym_b = sym_a + 3 * sn_sz;          // 3n: a candidate ordering's
-        Int *region = sym_b + 3 * sn_sz;         // max(amd_need, late_need)
+        Int *sym_a = iperm_w + sn_sz;            // 4n: parent, postorder, counts, above
+        Int *sym_b = sym_a + 4 * sn_sz;          // 4n: a candidate ordering's
+        Int *region = sym_b + 4 * sn_sz;         // max(amd_need, late_need)
         Int *amd_work = region;
         Int *inv_po = region;                    // n
         Int *parent1 = inv_po + sn_sz;           // n
         Int *colcount1 = parent1 + sn_sz;        // n
         Int *inv_order = colcount1 + sn_sz;      // n
         Int *scratch = inv_order + sn_sz;        // scratch_need
-        Int *sym_work = scratch;                 // 4n + 1 (step 5)
+        Int *sym_work = scratch;                 // step 5
         Int *amal_work = scratch;                // step 6
         Int *row_ptr = scratch;                  // n + 1 (steps 7-8)
         Int *head = row_ptr + sn_sz + 1;         // n
@@ -816,15 +816,18 @@ namespace smf
 
         std::vector<Int> iperm(sn_sz);
         // Etree (parent, postorder) and exact column counts of an ordering,
-        // into one of the 3n blocks sym_a / sym_b.
+        // into one of the blocks sym_a / sym_b. The postordered relabelling
+        // that step 6 starts from comes with them; relabelled_for is the
+        // block it belongs to.
+        const Int *relabelled_for = nullptr;
         const auto symbolic_counts = [&](const Int *p, Int *sym) {
             for (Int i = 0; i < n; ++i)
                 iperm_w[p[i]] = i;
-            etree_from_adjacency(n, xadj, adj, p, iperm_w, sym, sym_work);
-            const Int depth = etree_postorder(n, sym, sym + sn_sz, sym_work);
-            filled_column_counts_from_adjacency(n, xadj, adj, p, iperm_w, sym, sym + sn_sz,
-                                                sym + 2 * sn_sz, sym_work);
-            return depth;
+            relabelled_for = sym;
+            return symbolic_tree_counts(n, xadj, adj, p, iperm_w,
+                                        {sym, sym + sn_sz, sym + 2 * sn_sz, sym + 3 * sn_sz, inv_po,
+                                         parent1, colcount1},
+                                        sym_work);
         };
         const auto factor_flops = [&](const Int *sym) {
             double fl = 0.0;
@@ -1090,14 +1093,19 @@ namespace smf
         // Step 6: relabel by the etree postorder (fundamental supernodes
         // become contiguous), then relaxed amalgamation, which returns a
         // further topological reordering making merged groups contiguous.
-        for (Int k = 0; k < n; ++k)
-            inv_po[post0[k]] = k;
-        for (Int k = 0; k < n; ++k)
+        // Step 5 left that relabelling unless the kept ordering is not the
+        // last one it evaluated.
+        if (relabelled_for != sym0)
         {
-            const Int old = post0[k];
-            const Int par = parent0[old];
-            parent1[k] = (par >= 0) ? inv_po[par] : -1;
-            colcount1[k] = colcount0[old];
+            for (Int k = 0; k < n; ++k)
+                inv_po[post0[k]] = k;
+            for (Int k = 0; k < n; ++k)
+            {
+                const Int old = post0[k];
+                const Int par = parent0[old];
+                parent1[k] = (par >= 0) ? inv_po[par] : -1;
+                colcount1[k] = colcount0[old];
+            }
         }
         // User 2x2 pairs: perm is still user_perm here, so a pair's
         // positions in the permuted numbering are user_iperm; the earlier
