@@ -447,6 +447,21 @@ struct Control {
     // 2026-11-04, factor 0.996x at 1 thread (every case <= 1.010x), 0.946x
     // at 8 (Dubcova3 0.81x, oilpan 0.81x); 8T noise is about +-8%.
     int            posdef_lapack_min_front = 64;
+    // Positive definite matrices that are singular to working precision. A
+    // Cholesky pivot of A(k,k) carries a rounding error of up to about
+    // n * eps * A(k,k), so where the exact pivot is (nearly) zero the sign of
+    // the computed one is an accident of the BLAS and the thread count: the
+    // last pivot of uni_chimera_i2 (a connected graph's Laplacian, n =
+    // 100,000, exact pivot 2.8e-13, A(k,k) = 2) comes out as -2.7e-13 with
+    // one front kernel and +2.9e-13 with the other. A pivot in
+    // [-tol, 0], tol = posdef_pivot_tol * n * eps * A(k,k), whose remaining
+    // column is at that level as well is therefore raised to a positive value
+    // of at most tol instead of failing the factorization: a change of A(k,k)
+    // no larger than the rounding error allowed for. Raised pivots count in
+    // Info::static_pivots and clear Info::inertia_exact; matrices that
+    // factorize without them are not touched. 0: every pivot that is not
+    // positive gives NotPositiveDefinite.
+    double         posdef_pivot_tol = 1.0;
 
     // Factorization behaviour
     bool           continue_on_singular = false;

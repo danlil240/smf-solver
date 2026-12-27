@@ -65,7 +65,8 @@ struct SerialFactorStats {
 /// `acp/ari/av` are the permuted lower-CSC matrix. With `posdef`, columns
 /// are eliminated in order without pivoting, L is written as the Cholesky
 /// factor (fkeep.is_posdef layout) and a non-positive pivot returns
-/// ErrorCode::NotPositiveDefinite. Otherwise threshold 1x1/2x2 pivoting with
+/// ErrorCode::NotPositiveDefinite, unless it is zero to working precision
+/// (ctrl.posdef_pivot_tol; counted in st.static_pivots). Otherwise threshold 1x1/2x2 pivoting with
 /// delayed pivots produces unit L plus fkeep.diag_entries.
 ///
 /// Indefinite with ctrl.max_negative_pivots >= 0: as soon as the negative

@@ -1100,8 +1100,9 @@ extern "C"
         // modes (SMF_IPM_STATIC=fallback|regularized, off by default) perturb
         // pivots on purpose and report their inertia by their own
         // (hybrid / static_as_zero) accounting, unchanged. With the defaults
-        // (no static mode, delay_budget -1) no pivot is ever static, so the
-        // guard never fires.
+        // (no static mode, delay_budget -1) only a positive definite matrix
+        // that is singular to working precision (Control::posdef_pivot_tol)
+        // gets here.
         if (!si.inertia_exact && ak->ipm_ctrl.static_mode == smf::StaticMode::Off)
         {
             if (g_stats.trace)

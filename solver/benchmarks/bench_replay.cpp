@@ -763,6 +763,7 @@ int main(int argc, char **argv) {
         }
         ctrl.posdef_lapack_min_front = static_cast<int>(v);
     }
+    if (const char *e = std::getenv("SMF_BENCH_POSDEF_PIVOT_TOL")) ctrl.posdef_pivot_tol = std::atof(e);
     // SMF_BENCH_POSDEF_FRONT_KERNEL = ldlt | lapack: Control::posdef_front_kernel
     // (SPD fronts; Ldlt, Lapack). Anything else is an error (exit code 2).
     if (const char *e = std::getenv("SMF_BENCH_POSDEF_FRONT_KERNEL")) {

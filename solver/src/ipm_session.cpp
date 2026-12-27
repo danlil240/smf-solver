@@ -756,7 +756,10 @@ int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
 }
 
 InertiaCounts IpmSession::inertia() const {
-  if (last_spd_ok_) return InertiaCounts{static_cast<int>(mat_.n), 0, 0};
+  // SPD: pivots raised from rounding level (Control::posdef_pivot_tol) are
+  // zero eigenvalues.
+  if (last_spd_ok_)
+    return InertiaCounts{static_cast<int>(mat_.n) - info_.static_pivots, 0, info_.static_pivots};
   return InertiaCounts{info_.num_positive, info_.num_negative, info_.num_zero};
 }
 
