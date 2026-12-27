@@ -54,6 +54,7 @@ public:
 
 private:
     void worker(int tid);
+    void stop_workers();
 
     std::vector<std::thread> workers_;
     std::mutex mtx_;

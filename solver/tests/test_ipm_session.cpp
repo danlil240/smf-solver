@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -335,6 +336,34 @@ TEST(IpmSession, DeferredAnalysisAndErrors) {
     EXPECT_EQ(session.factor(v), IpmFactorStatus::Ok);
     EXPECT_EQ(session.stats().factorizations, 3);
     EXPECT_EQ(session.stats().accepted, 1);
+}
+
+// Out of memory is an error, not a singular matrix (which IPOPT would
+// regularize): there is no factor to solve with, and the session goes on.
+TEST(IpmSession, OutOfMemoryIsAnError) {
+    const auto env = [](const char *name, const char *value) {
+#ifdef _WIN32
+        _putenv_s(name, value);
+#else
+        if (*value) setenv(name, value, 1);
+        else unsetenv(name);
+#endif
+    };
+    IpmSession session;
+    const std::vector<double> v = {1.0, 1.0, 0.0, 2.0};
+    ASSERT_EQ(session.analyse(tiny_kkt(), v, ipopt_control(), features_off()), ErrorCode::Success);
+    env("SMF_TEST_STORE_FAIL_RESERVE", "1");
+    env("SMF_TEST_STORE_FAIL_PRIVATE", "1");
+    const IpmFactorStatus failed = session.factor(v);
+    env("SMF_TEST_STORE_FAIL_RESERVE", "");
+    env("SMF_TEST_STORE_FAIL_PRIVATE", "");
+    EXPECT_EQ(failed, IpmFactorStatus::Error);
+    EXPECT_EQ(session.info().status, ErrorCode::AllocationError);
+    double x[3] = {2.0, 1.0, 2.0}; // A * [1, 1, 1]
+    EXPECT_NE(session.solve(x, 3, 1), 0);
+    ASSERT_EQ(session.factor(v), IpmFactorStatus::Ok);
+    ASSERT_EQ(session.solve(x, 3, 1), 0);
+    for (double xi : x) EXPECT_NEAR(xi, 1.0, 1e-14);
 }
 
 // ---------------------------------------------------------------------------

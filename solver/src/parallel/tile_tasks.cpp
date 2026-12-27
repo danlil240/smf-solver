@@ -58,12 +58,19 @@ void TileRunner::run(TileDag &dag, int *pending, const int *roots, int nroots, i
         if (helpers != nullptr) {
             helpers->offer(*this, nthreads - 1);
         } else {
-            {
-                std::lock_guard<std::mutex> lk(mtx_);
-                helpers_ += nthreads - 1;
-            }
             own.reserve(static_cast<std::size_t>(nthreads) - 1);
-            for (int t = 1; t < nthreads; ++t) own.emplace_back([this] { help(); });
+            for (int t = 1; t < nthreads; ++t) {
+                add_helper();
+                try {
+                    own.emplace_back([this] { help(); });
+                } catch (...) {
+                    // No memory for another thread: the ones running do the
+                    // work.
+                    std::lock_guard<std::mutex> lk(mtx_);
+                    --helpers_;
+                    break;
+                }
+            }
         }
     }
     work();

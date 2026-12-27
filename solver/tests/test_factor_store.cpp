@@ -7,7 +7,9 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <utility>
+#include <vector>
 
 using namespace smf;
 
@@ -261,4 +263,41 @@ TEST(FactorStore, NewRequestIgnoresStillDetachedOutgrowth) {
     EXPECT_FALSE(s.slice(0).detached());
     ASSERT_TRUE(s.slice(0).grow(100000));
     EXPECT_TRUE(s.slice(0).detached());  // not a 125000-element reservation
+}
+
+// No memory for the array the slices are gathered into: bad_alloc, and the
+// slices keep their values. The same for the other ways to grow a store.
+TEST(FactorStore, OutOfMemoryThrows) {
+    const auto env = [](const char *name, const char *value) {
+#ifdef _WIN32
+        _putenv_s(name, value);
+#else
+        if (*value) setenv(name, value, 1);
+        else unsetenv(name);
+#endif
+    };
+    env("SMF_TEST_STORE_FAIL_RESERVE", "1");
+    FactorStore<double> s;
+    EXPECT_FALSE(s.reserve_slices(2, 1000));
+    ASSERT_TRUE(s.slice(0).grow(500));
+    ASSERT_TRUE(s.slice(1).grow(500));
+    for (std::size_t k = 0; k < 500; ++k) s.slice(1).data()[k] = static_cast<double>(k);
+    env("SMF_TEST_STORE_FAIL_PRIVATE", "10000");  // the slices took 8000 bytes each
+    EXPECT_THROW(s.regather(), std::bad_alloc);
+    EXPECT_THROW(s.resize(2000), std::bad_alloc);
+    EXPECT_EQ(s.used(), 1000u);
+    EXPECT_EQ(s.slice(1).data()[499], 499.0);
+    FactorStore<double> one;
+    EXPECT_THROW(one.assign(1000, 1.0), std::bad_alloc);
+    EXPECT_THROW(one = std::vector<double>(1000, 1.0), std::bad_alloc);
+    one.assign(400, 1.0);
+    const std::vector<double> more(700, 2.0);
+    EXPECT_THROW(one.insert(one.end(), more.begin(), more.end()), std::bad_alloc);
+    env("SMF_TEST_STORE_FAIL_PRIVATE", "");
+    s.regather();
+    EXPECT_EQ(s.data()[999], 499.0);
+    env("SMF_TEST_STORE_FAIL_PRIVATE", "10000");
+    EXPECT_THROW(FactorStore<double> copy(s), std::bad_alloc);
+    env("SMF_TEST_STORE_FAIL_PRIVATE", "");
+    env("SMF_TEST_STORE_FAIL_RESERVE", "");
 }

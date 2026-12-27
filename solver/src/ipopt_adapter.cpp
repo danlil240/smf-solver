@@ -204,6 +204,12 @@ namespace smf
 
             const FactorStatus fs = solver_.factor(*ak_, mat_, ctrl_, info_, fk_, nws_);
 
+            if (fs == FactorStatus::Singular && info_.status == ErrorCode::AllocationError)
+            {
+                // Out of memory comes back as Singular, but a regularized
+                // matrix would need as much.
+                return Ipopt::SYMSOLVER_FATAL_ERROR;
+            }
             if (fs == FactorStatus::Singular)
             {
                 return Ipopt::SYMSOLVER_SINGULAR;

@@ -37,8 +37,13 @@ TopScheduler::TopScheduler(std::vector<Int> parent, int threads, std::vector<dou
     if (parent_[i] >= 0) ++pending_[static_cast<std::size_t>(parent_[i])];
   for (std::size_t i = 0; i < n; ++i)
     if (pending_[i] == 0) push_ready(static_cast<Int>(i));
-  completed_.reserve(n);
   threads_ = std::max(1, threads);
+  // All the room the run needs: its calls allocate nothing, so none of them
+  // can fail while other threads depend on it. At most `threads` nodes run at
+  // once, each with one offer.
+  completed_.reserve(n);
+  running_.reserve(static_cast<std::size_t>(threads_));
+  offers_.reserve(static_cast<std::size_t>(threads_));
   free_ = threads_;
   remaining_ = static_cast<int>(n);
   publish();

@@ -31,6 +31,9 @@ namespace smf {
 // vm_reserve: nullptr on failure, or when SMF_TEST_STORE_FAIL_RESERVE=1 (read
 // on every call; a test hook for the fallback path).
 void *vm_reserve(std::size_t bytes) noexcept;
+// malloc for a slice's private memory: nullptr on failure, or for a block of at
+// least SMF_TEST_STORE_FAIL_PRIVATE bytes (tests).
+void *private_alloc(std::size_t bytes) noexcept;
 bool vm_commit(void *p, std::size_t bytes) noexcept;  // p, bytes: multiples of vm_page()
 void vm_decommit(void *p, std::size_t bytes) noexcept;
 // Bytes vm_decommit has released since process start (tests, diagnostics).
@@ -95,7 +98,7 @@ private:
 
   bool detach(std::size_t n) {
     const std::size_t cap = std::max<std::size_t>(2 * n, 64);
-    T *p = static_cast<T *>(std::malloc(cap * sizeof(T)));
+    T *p = static_cast<T *>(private_alloc(cap * sizeof(T)));
     if (p == nullptr) return false;
     if (size_ > 0) std::memcpy(p, base_, size_ * sizeof(T));
     // The rest reads as zeros, as fresh committed pages and std::vector's
@@ -222,14 +225,15 @@ public:
     return std::none_of(slices_.begin(), slices_.end(), [](const auto &s) { return s.detached_; });
   }
 
-  // One contiguous slice holding every slice's values in slice order.
+  // One contiguous slice holding every slice's values in slice order. Out of
+  // memory: std::bad_alloc, the slices unchanged.
   void regather() {
     const std::size_t total = used();
     const std::size_t requested = requested_;
     const std::size_t floor = std::max(floor_, outgrown());
     FactorStore out;
     if (!out.reserve_slices(1, total)) { /* private memory: still one slice */ }
-    out.slice(0).grow(total);
+    grow_or_throw(out.slices_[0], total);
     std::size_t at = 0;
     for (const auto &s : slices_) {
       if (s.size_ > 0) std::memcpy(out.slice(0).data() + at, s.base_, s.size_ * sizeof(T));
@@ -272,7 +276,7 @@ public:
   void assign(std::size_t n, const T &v) {
     if (!(base_ != nullptr && slices_.size() == 1 && cap_ >= n)) reserve_slices(1, n);
     else slices_[0].size_ = 0;
-    slices_[0].grow(n);
+    grow_or_throw(slices_[0], n);
     std::fill(slices_[0].base_, slices_[0].base_ + n, v);
   }
   template <class F> void for_each_used(F &&f) const {
@@ -326,14 +330,14 @@ public:
   void resize(std::size_t n) {
     one_slice();
     if (slices_.empty()) reserve_slices(1, n);
-    slices_[0].grow(n);
+    grow_or_throw(slices_[0], n);
   }
   void push_back(const T &v) {
     one_slice();
     if (slices_.empty()) reserve_slices(1, 0);
     FactorSlice<T> &s = slices_[0];
     const std::size_t n = s.size_;
-    s.grow(n + 1);
+    grow_or_throw(s, n + 1);
     s.base_[n] = v;
   }
   template <class It> void insert(const T *pos, It first, It last) {
@@ -343,7 +347,7 @@ public:
     FactorSlice<T> &s = slices_[0];
     const std::size_t n = s.size_;
     const std::size_t k = static_cast<std::size_t>(std::distance(first, last));
-    s.grow(n + k);
+    grow_or_throw(s, n + k);
     std::copy(first, last, s.base_ + n);
   }
   // One slice holding exactly these values (hand-built factors in tests).
@@ -391,13 +395,16 @@ private:
     }
     return n == 0 ? 0 : n + n / 4;
   }
+  static void grow_or_throw(FactorSlice<T> &s, std::size_t n) {
+    if (!s.grow(n)) throw std::bad_alloc();
+  }
   void one_slice() {
     if (slices_.size() > 1) regather();
   }
   FactorStore &set(const T *first, const T *last) {
     const std::size_t n = static_cast<std::size_t>(last - first);
     reserve_slices(1, n);
-    slices_[0].grow(n);
+    grow_or_throw(slices_[0], n);
     if (n > 0) std::memcpy(slices_[0].base_, first, n * sizeof(T));
     return *this;
   }
@@ -418,7 +425,10 @@ private:
         if (src.detached_) {  // keep it private: its offset is not the range's
           slices_[t].cap_ = 0;
         }
-        slices_[t].grow(src.size_);
+        if (!slices_[t].grow(src.size_)) {
+          reset();  // a copy constructor that throws runs no destructor
+          throw std::bad_alloc();
+        }
         if (src.size_ > 0) std::memcpy(slices_[t].base_, src.base_, src.size_ * sizeof(T));
       }
       requested_ = o.requested_;
@@ -430,7 +440,7 @@ private:
     // data() (the factor's offsets were taken there; the gaps read as zeros).
     slices_.assign(1, FactorSlice<T>{});
     const std::size_t extent = o.size();
-    if (!slices_[0].grow(extent)) throw std::bad_alloc();
+    grow_or_throw(slices_[0], extent);
     for (std::size_t t = 0; t < o.slices_.size(); ++t) {
       const auto &src = o.slices_[t];
       if (src.size_ == 0) continue;
