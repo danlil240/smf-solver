@@ -729,6 +729,39 @@ TEST(CApiTest, IpmSessionSingularAndHonestInertiaGuard) {
     smf_ipm_free(&sess);
 }
 
+/* Positive semidefinite [1 1 0; 1 1 0; 0 0 1] as positive definite: the raised
+ * zero pivot is a zero eigenvalue, and a consistent system is still solved. */
+TEST(CApiTest, IpmSessionSemidefiniteAsPosdef) {
+    static const int    col_ptr[] = {0, 2, 3, 4};
+    static const int    row_idx[] = {0, 1, 1, 2};
+    static const double vals[]    = {1.0, 1.0, 1.0, 1.0};
+
+    smf_ipm_control_t ctrl;
+    smf_ipm_default_control(&ctrl);
+    ctrl.num_threads = 1;
+    smf_ipm_session_t sess = nullptr;
+    ASSERT_EQ(smf_ipm_create(&sess), SMF_OK);
+    ASSERT_EQ(smf_ipm_analyse(sess, 3, col_ptr, row_idx, vals, &ctrl, nullptr), SMF_OK);
+
+    smf_ipm_info_t info;
+    EXPECT_EQ(smf_ipm_factor(sess, SMF_POSDEF, vals, &ctrl, &info, nullptr), SMF_ERR_SINGULAR);
+    EXPECT_EQ(info.num_pos, 2);
+    EXPECT_EQ(info.num_neg, 0);
+    EXPECT_EQ(info.num_zero, 1);
+    EXPECT_EQ(info.matrix_rank, 2);
+    EXPECT_EQ(info.inertia_exact, 0);
+    double x[3] = {2.0, 2.0, 3.0};
+    ASSERT_EQ(smf_ipm_solve(sess, SMF_SOLVE_FULL, 1, x, 3, &ctrl, &info), SMF_OK);
+    EXPECT_NEAR(x[0] + x[1], 2.0, 1e-12);
+    EXPECT_NEAR(x[2], 3.0, 1e-12);
+
+    /* Indefinite [1 2; 2 1]: no factor. */
+    static const double indef[] = {1.0, 2.0, 1.0, 1.0};
+    EXPECT_NE(smf_ipm_factor(sess, SMF_POSDEF, indef, &ctrl, &info, nullptr), SMF_OK);
+    EXPECT_EQ(info.num_zero, 0);
+    smf_ipm_free(&sess);
+}
+
 /* The lower triangle, the upper triangle or both: the same matrix. With both
  * triangles the upper copies are ignored, not mirrored and summed (which
  * doubled every off-diagonal); an upper-only input is still mirrored. */
