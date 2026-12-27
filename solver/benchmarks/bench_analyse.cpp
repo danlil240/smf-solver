@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <memory>
+#include <numeric>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -66,10 +67,22 @@ struct Hasher {
 std::uint64_t hash_analysis(const smf::AnalysisKeep &k, const smf::Info &i) {
     Hasher h;
     h.csc(k.cleaned);
-    h.vec(k.orig_col_ptr);
-    h.vec(k.orig_row_idx);
-    h.vec(k.orig_to_clean_idx);
-    h.vec(k.orig_to_perm_direct);
+    // The orig_* arrays may be left empty for a clean input: what they stand
+    // for is hashed, so that builds that fill them compare equal.
+    std::vector<smf::Int> identity;
+    if (k.input_clean) {
+        identity.resize(k.cleaned.row_idx.size());
+        std::iota(identity.begin(), identity.end(), 0);
+    }
+    const auto either = [](const auto &v, const auto &meant) -> const auto & {
+        return v.empty() ? meant : v;
+    };
+    const bool c = k.input_clean;
+    const std::vector<smf::Int> none;
+    h.vec(either(k.orig_col_ptr, c ? k.cleaned.col_ptr : none));
+    h.vec(either(k.orig_row_idx, c ? k.cleaned.row_idx : none));
+    h.vec(either(k.orig_to_clean_idx, c ? identity : none));
+    h.vec(either(k.orig_to_perm_direct, !c ? none : k.perm_col_ptr.empty() ? identity : k.orig_to_perm_idx));
     h.pod(k.input_clean);
     h.vec(k.perm_col_ptr);
     h.vec(k.perm_row_idx);
@@ -114,6 +127,28 @@ std::uint64_t hash_analysis(const smf::AnalysisKeep &k, const smf::Info &i) {
     return h.h;
 }
 
+// The binary cache bench_replay keeps next to a .mtx (<path>.smfbin).
+bool load_bin_cache(const std::string &mtx_path, smf::CscLower &A) {
+    std::ifstream in(mtx_path + ".smfbin", std::ios::binary);
+    char magic[8] = {};
+    std::int64_t n = 0, nnz = 0;
+    in.read(magic, 8);
+    in.read(reinterpret_cast<char *>(&n), sizeof n);
+    in.read(reinterpret_cast<char *>(&nnz), sizeof nnz);
+    if (!in || std::string(magic, 8) != "SMFBIN01" || n < 0 || nnz < 0) return false;
+    A.n = static_cast<smf::Int>(n);
+    A.col_ptr.resize(static_cast<std::size_t>(n) + 1);
+    A.row_idx.resize(static_cast<std::size_t>(nnz));
+    A.values.resize(static_cast<std::size_t>(nnz));
+    const auto get = [&](auto &v) {
+        in.read(reinterpret_cast<char *>(v.data()), static_cast<std::streamsize>(v.size() * sizeof(v[0])));
+    };
+    get(A.col_ptr);
+    get(A.row_idx);
+    get(A.values);
+    return static_cast<bool>(in);
+}
+
 double median(std::vector<double> &v) {
     std::sort(v.begin(), v.end());
     return v[v.size() / 2];
@@ -149,11 +184,15 @@ int main(int argc, char **argv) {
         if (!(ls >> id >> path)) continue;
         ls >> type;
         if (!filter.empty() && id.find(filter) == std::string::npos) continue;
-        const auto mm = smf::read_matrix_market(path);
-        if (!mm.ok) {
-            std::fprintf(stderr, "%s: %s\n", id.c_str(), mm.error_message.c_str());
-            ++bad;
-            continue;
+        smf::CscLower A;
+        if (!load_bin_cache(path, A)) {
+            auto mm = smf::read_matrix_market(path);
+            if (!mm.ok) {
+                std::fprintf(stderr, "%s: %s\n", id.c_str(), mm.error_message.c_str());
+                ++bad;
+                continue;
+            }
+            A = std::move(mm.matrix);
         }
         smf::Control ctrl;
         ctrl.matrix_type = type == "spd" ? smf::MatrixType::RealSymmetricPositiveDefinite
@@ -168,7 +207,7 @@ int main(int argc, char **argv) {
         for (int t = -warmup; t < trials || (spent < min_ms && t < 2000); ++t) {
             smf::Info info;
             const auto t0 = std::chrono::steady_clock::now();
-            const std::unique_ptr<smf::AnalysisKeep> keep = solver.analyse(mm.matrix, ctrl, info);
+            const std::unique_ptr<smf::AnalysisKeep> keep = solver.analyse(A, ctrl, info);
             const auto t1 = std::chrono::steady_clock::now();
             if (!keep || info.status != smf::ErrorCode::Success) {
                 ++bad;
@@ -195,8 +234,8 @@ int main(int argc, char **argv) {
             std::fprintf(stderr, "%s: analysis failed\n", id.c_str());
             continue;
         }
-        std::printf("%s\t%d\t%zu\t%016llx\t%zu", id.c_str(), static_cast<int>(mm.matrix.n),
-                    mm.matrix.row_idx.size(), static_cast<unsigned long long>(hash), ms[0].size());
+        std::printf("%s\t%d\t%zu\t%016llx\t%zu", id.c_str(), static_cast<int>(A.n),
+                    A.row_idx.size(), static_cast<unsigned long long>(hash), ms[0].size());
         for (auto &m : ms) std::printf("\t%.5f", median(m));
         std::printf("\n");
         std::fflush(stdout);
