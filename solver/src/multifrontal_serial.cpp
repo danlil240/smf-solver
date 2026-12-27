@@ -68,19 +68,31 @@ struct TreeParallelBuffers {
     std::mutex mtx;
     std::vector<std::pair<std::size_t, std::unique_ptr<double[]>>> free;
     std::unique_ptr<double[]> acquire(std::size_t need, std::size_t &cap) {
+      std::unique_ptr<double[]> outgrown;
       {
         std::lock_guard<std::mutex> lk(mtx);
-        std::size_t best = free.size();
-        for (std::size_t i = 0; i < free.size(); ++i)
+        std::size_t best = free.size(), largest = free.size();
+        for (std::size_t i = 0; i < free.size(); ++i) {
           if (free[i].first >= need && (best == free.size() || free[i].first < free[best].first))
             best = i;
+          if (largest == free.size() || free[i].first > free[largest].first) largest = i;
+        }
         if (best < free.size()) {
           cap = free[best].first;
           auto buf = std::move(free[best].second);
           free.erase(free.begin() + static_cast<std::ptrdiff_t>(best));
           return buf;
         }
+        // None is large enough: the largest one goes before the new one
+        // comes, so there are never more buffers than blocks live at once.
+        // Up the tree blocks grow, and every smaller buffer kept would stay
+        // unused for the rest of the factorization.
+        if (largest < free.size()) {
+          outgrown = std::move(free[largest].second);
+          free.erase(free.begin() + static_cast<std::ptrdiff_t>(largest));
+        }
       }
+      outgrown.reset();  // outside the lock: returning pages takes time
       cap = need;
       return std::unique_ptr<double[]>(new double[need]);
     }
@@ -1279,6 +1291,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
   // f^2 p, tree_view's unit) for plan_is_serial.
   std::size_t max_f = 1;
   std::size_t max_work = 1;
+  std::size_t cb_values_peak = 0, cb_rows_peak = 0;
   std::size_t pred_factor = 0;
   std::size_t pred_rows = 0;
   double tree_work = 0.0;
@@ -1334,8 +1347,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         ws.cb_size[si] = 0;
       }
     }
-    reserve_plan(ws.cb_values, vpeak);
-    reserve_plan(ws.cb_rows, rpeak);
+    cb_values_peak = vpeak;
+    cb_rows_peak = rpeak;
   }
   // Front costs price only trees the flops model sends to one thread (below
   // its floor: many tiny fronts, PGLib's shape). Above it the fitted flops
@@ -1349,10 +1362,6 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
   }
 
   if (ws.row_pos.size() != n) ws.row_pos.assign(n, -1);
-  reserve_plan(ws.front_rows, max_f);
-  reserve_plan(ws.child_map, max_f);
-  reserve_plan(ws.pivot_tags, max_f);
-  reserve_plan(ws.kernel_work, max_work);
 
   // The FactorKeep's factor: slices reserved for 4x the predicted factor plus
   // the largest front each (delays grow fronts; past it a slice moves to
@@ -1649,6 +1658,16 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     bind_store(threads);
   }
   if (threads <= 1) {
+    // The serial pass's stack and scratch. The tree-parallel passes have
+    // their own (TreeParallelBuffers::Thread), and resize() writes zeros to
+    // every page, so these are sized only where they are used: on a large 3D
+    // problem the stack alone is a fifth of the factor.
+    reserve_plan(ws.cb_values, cb_values_peak);
+    reserve_plan(ws.cb_rows, cb_rows_peak);
+    reserve_plan(ws.front_rows, max_f);
+    reserve_plan(ws.child_map, max_f);
+    reserve_plan(ws.pivot_tags, max_f);
+    reserve_plan(ws.kernel_work, max_work);
     if (det_tc != nullptr) {
       if (!ws.tree_par) ws.tree_par = std::make_shared<TreeParallelBuffers>();
       main.tiles = &ws.tree_par->serial_tiles;
