@@ -111,6 +111,18 @@ namespace smf
     // matching's fixed cost would dominate (optim20: n <= 4000).
     static constexpr Int kAutoMatchingMinN = 10000;
 
+    // From this many expected factorizations (Control::expected_refactors) on,
+    // the base AMD ordering keeps the library's dense-row threshold on small
+    // matrices (AmdDenseRows::BySize). The lower one of WholeMatrix saves
+    // ordering time once, but where it costs fill every factorization and
+    // solve pays. On 66 runs whose ordering it changes (n < 10000, two pivot
+    // thresholds), factor + solve got slower in 26; the ordering time saved
+    // pays for fewer than 2 factorizations in 5 of them, 2-4 in 2, 5-10 in 5
+    // and more than 10 in 14. Up to 3 factorizations 60 of the 66 gain and
+    // the worst loses 5% in total; at 5 the worst loses 16%, at 25 (the IPOPT
+    // plugin's value) 20 lose, up to 58%.
+    static constexpr int kKeepDenseRowsRefactors = 4;
+
     // The auto matching trial's searches and exact matching ordering on a
     // worker thread (Control::num_threads > 1), overlapping the base
     // ordering, its counts and the initial matching's ordering on the
@@ -781,7 +793,9 @@ namespace smf
             }
             if (!matching_ordered && amd_backend)
                 amd_ordered = amd_order_adjacency(n, xadj, adj, perm.data(), amd_work,
-                                                  AmdDenseRows::WholeMatrix);
+                                                  control.expected_refactors < kKeepDenseRowsRefactors
+                                                      ? AmdDenseRows::WholeMatrix
+                                                      : AmdDenseRows::BySize);
             if (!matching_ordered && !amd_ordered)
             {
                 auto backend = make_ordering_backend(control.ordering, n, info);

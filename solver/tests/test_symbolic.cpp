@@ -3,6 +3,7 @@
 #include "smf/csc_matrix.hpp"
 #include "smf/control.hpp"
 #include "smf/info.hpp"
+#include "smf/ipopt_plugin_control.hpp"
 #include "smf/types.hpp"
 #include "smf/check_matrix.hpp"
 #include "smf/etree.hpp"
@@ -239,8 +240,8 @@ struct RefSymbolic {
 // The reference pipeline (analyse before the fast path) for the auto/AMD
 // orderings: identity for banded matrices, else AMD on the lower CSC; etree
 // and counts from the row form; postorder relabel; relaxed amalgamation
-// with `rule`.
-RefSymbolic reference_symbolic(const CscLower &C, Int nemin, Amalgamation rule) {
+// with `rule`. `dense`: AMD's dense rows.
+RefSymbolic reference_symbolic(const CscLower &C, Int nemin, Amalgamation rule, AmdDenseRows dense) {
     const Int n = C.n;
     Int bw = 0;
     for (Int j = 0; j < n; ++j)
@@ -252,7 +253,7 @@ RefSymbolic reference_symbolic(const CscLower &C, Int nemin, Amalgamation rule) 
     if (bw <= 64 && (dense_band || n <= 2048))
         std::iota(perm.begin(), perm.end(), 0);
     else
-        EXPECT_TRUE(amd_order_lower_csc(n, C.col_ptr, C.row_idx, perm, work, AmdDenseRows::WholeMatrix));
+        EXPECT_TRUE(amd_order_lower_csc(n, C.col_ptr, C.row_idx, perm, work, dense));
     std::vector<Int> iperm(perm.size()), rp, rc;
     for (Int k = 0; k < n; ++k) iperm[perm[k]] = k;
     row_form(C, iperm, rp, rc);
@@ -281,7 +282,8 @@ RefSymbolic reference_symbolic(const CscLower &C, Int nemin, Amalgamation rule) 
     return ref;
 }
 
-void expect_fast_path_matches(const CscLower &A, MatrixType type) {
+void expect_fast_path_matches(const CscLower &A, MatrixType type, int refactors = 1,
+                              AmdDenseRows dense = AmdDenseRows::WholeMatrix) {
     Info cinfo;
     const CscLower C = clean_lower_csc(A, cinfo).clean;
     const Int n = C.n;
@@ -294,10 +296,9 @@ void expect_fast_path_matches(const CscLower &A, MatrixType type) {
     lower_csc_adjacency(n, C.col_ptr.data(), C.row_idx.data(), xadj.data(), adj.data());
     ASSERT_EQ(static_cast<std::size_t>(xadj[sn]), adj.size());
     std::vector<Int> p_ref(sn), p_new(sn), amd_work;
-    ASSERT_TRUE(amd_order_lower_csc(n, C.col_ptr, C.row_idx, p_ref, amd_work, AmdDenseRows::WholeMatrix));
+    ASSERT_TRUE(amd_order_lower_csc(n, C.col_ptr, C.row_idx, p_ref, amd_work, dense));
     std::vector<Int> work(amd_adjacency_work_size(n, adj.size()));
-    ASSERT_TRUE(amd_order_adjacency(n, xadj.data(), adj.data(), p_new.data(), work.data(),
-                                    AmdDenseRows::WholeMatrix));
+    ASSERT_TRUE(amd_order_adjacency(n, xadj.data(), adj.data(), p_new.data(), work.data(), dense));
     EXPECT_EQ(p_new, p_ref);
 
     // Etree, postorder and column counts from the adjacency, for that
@@ -321,11 +322,12 @@ void expect_fast_path_matches(const CscLower &A, MatrixType type) {
     // End to end: analyse's permutation, etree and supernode partition.
     Control ctrl;
     ctrl.matrix_type = type;
+    ctrl.expected_refactors = refactors;
     Info info;
     Solver solver;
     auto ak = solver.analyse(A, ctrl, info);
     ASSERT_NE(ak, nullptr);
-    const RefSymbolic ref = reference_symbolic(C, static_cast<Int>(ctrl.nemin), ctrl.amalgamation);
+    const RefSymbolic ref = reference_symbolic(C, static_cast<Int>(ctrl.nemin), ctrl.amalgamation, dense);
     EXPECT_EQ(ak->perm, ref.perm);
     EXPECT_EQ(ak->etree.parent, ref.parent);
     ASSERT_EQ(ak->supernodes.size(), ref.snodes.size());
@@ -446,6 +448,27 @@ TEST(Symbolic, AmdSetsFewLongRowsAside) {
     EXPECT_NE(perm, amd_perm(A, AmdDenseRows::BySize));
     // analyse() orders the whole matrix that way.
     expect_fast_path_matches(A, MatrixType::RealSymmetricPositiveDefinite);
+}
+
+// Setting long rows aside can cost fill, which every factorization pays:
+// analyse() does it for a few expected factorizations only, not for the
+// IPOPT plugin's.
+TEST(Symbolic, AmdKeepsTheDefaultThresholdForManyRefactors) {
+    const CscLower A = long_row_kkt(3000, 40, 200);
+    const auto type = MatrixType::RealSymmetricPositiveDefinite;
+    ASSERT_NE(amd_perm(A, AmdDenseRows::WholeMatrix), amd_perm(A, AmdDenseRows::BySize));
+    expect_fast_path_matches(A, type, 1, AmdDenseRows::WholeMatrix);
+    expect_fast_path_matches(A, type, kIpoptExpectedRefactors, AmdDenseRows::BySize);
+    const auto analysed_perm = [&](int refactors) {
+        Control ctrl;
+        ctrl.matrix_type = type;
+        ctrl.expected_refactors = refactors;
+        Info info;
+        Solver solver;
+        const auto ak = solver.analyse(A, ctrl, info);
+        return ak ? ak->perm : std::vector<Int>{};
+    };
+    EXPECT_NE(analysed_perm(1), analysed_perm(kIpoptExpectedRefactors));
 }
 
 TEST(Symbolic, AmdKeepsTheDefaultThresholdElsewhere) {

@@ -39,7 +39,8 @@ public:
 ///                 below. For parts of a graph: nested dissection leaves.
 ///   WholeMatrix - the same from 10000 up; below, a lower alpha where the
 ///                 matrix has few rows of high degree that dominate AMD's
-///                 time (ordering_amd.cpp), else the library default.
+///                 time (ordering_amd.cpp), else the library default. Can
+///                 cost fill: analyse() uses it for a few factorizations.
 enum class AmdDenseRows { BySize, WholeMatrix };
 
 /// AMD ordering of a lower-CSC pattern via amd_2, using `work` (grown as
