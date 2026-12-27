@@ -99,7 +99,7 @@ double residual(const CscLower &A, const std::vector<double> &x, const std::vect
     return rn / (an * xn + bn);
 }
 
-struct Run {
+struct FactorRun {
     FactorStatus status = FactorStatus::Success;
     Info info;
     std::vector<double> x;
@@ -116,8 +116,8 @@ Control posdef_control(PosdefFrontKernel kernel, int threads) {
     return ctrl;
 }
 
-Run run(const CscLower &A, const Control &ctrl) {
-    Run r;
+FactorRun run(const CscLower &A, const Control &ctrl) {
+    FactorRun r;
     Solver solver;
     auto ak = solver.analyse(A, ctrl, r.info);
     EXPECT_NE(ak.get(), nullptr);
@@ -137,7 +137,7 @@ Run run(const CscLower &A, const Control &ctrl) {
 }
 
 // Runs the matrix in its own order.
-Run run_in_order(const CscLower &A, Control ctrl) {
+FactorRun run_in_order(const CscLower &A, Control ctrl) {
     std::vector<Int> perm(static_cast<std::size_t>(A.n));
     std::iota(perm.begin(), perm.end(), Int{0});
     ctrl.ordering = OrderingMethod::UserSupplied;
@@ -163,14 +163,14 @@ TEST(PosdefSemidefinite, ZeroPivotsAreRaised) {
                 SCOPED_TRACE("n=" + std::to_string(n) + " kernel=" + std::to_string(static_cast<int>(kernel)) +
                              " threads=" + std::to_string(threads));
                 Control ctrl = posdef_control(kernel, threads);
-                const Run r = run_in_order(A, ctrl);
+                const FactorRun r = run_in_order(A, ctrl);
                 ASSERT_EQ(r.status, FactorStatus::Success);
                 EXPECT_EQ(r.info.static_pivots, static_cast<int>(zeros.size()));
                 EXPECT_FALSE(r.info.inertia_exact);
                 EXPECT_LT(r.resid, 1e-13);
 
                 ctrl.posdef_pivot_tol = 0.0;
-                const Run strict = run_in_order(A, ctrl);
+                const FactorRun strict = run_in_order(A, ctrl);
                 EXPECT_EQ(strict.status, FactorStatus::NotPositiveDefinite);
                 EXPECT_EQ(strict.info.status, ErrorCode::NotPositiveDefinite);
             }
@@ -187,7 +187,7 @@ TEST(PosdefSemidefinite, ScaledMatrix) {
         for (Int k = A.col_ptr[static_cast<std::size_t>(j)]; k < A.col_ptr[static_cast<std::size_t>(j) + 1]; ++k)
             A.values[static_cast<std::size_t>(k)] *= s(j) * s(A.row_idx[static_cast<std::size_t>(k)]);
     for (const PosdefFrontKernel kernel : kKernels) {
-        const Run r = run_in_order(A, posdef_control(kernel, 1));
+        const FactorRun r = run_in_order(A, posdef_control(kernel, 1));
         ASSERT_EQ(r.status, FactorStatus::Success);
         EXPECT_EQ(r.info.static_pivots, 2);
         EXPECT_LT(r.resid, 1e-13);
@@ -243,10 +243,12 @@ TEST(PosdefSemidefinite, GraphLaplacians) {
                                  std::to_string(threads) + (legacy ? " tree_parallel" : ""));
                     Control ctrl = posdef_control(kernel, threads);
                     ctrl.tree_parallel = legacy;
-                    const Run r = run(A, ctrl);
+                    const FactorRun r = run(A, ctrl);
                     ASSERT_EQ(r.status, FactorStatus::Success);
                     EXPECT_LE(r.info.static_pivots, 1);
-                    if (seed == 0) EXPECT_EQ(r.info.static_pivots, 1);
+                    if (seed == 0) {
+                        EXPECT_EQ(r.info.static_pivots, 1);
+                    }
                     EXPECT_LT(r.resid, 1e-11);
                     raised += r.info.static_pivots;
                 }
@@ -260,7 +262,7 @@ TEST(PosdefSemidefinite, TreeParallelEngine) {
     steps[99] = 0.0;
     Control ctrl = posdef_control(PosdefFrontKernel::Lapack, 4);
     ctrl.tree_parallel = true;
-    const Run r = run_in_order(staircase(steps), ctrl);
+    const FactorRun r = run_in_order(staircase(steps), ctrl);
     ASSERT_EQ(r.status, FactorStatus::Success);
     EXPECT_EQ(r.info.static_pivots, 1);
     EXPECT_LT(r.resid, 1e-13);
@@ -271,9 +273,9 @@ TEST(PosdefSemidefinite, Deterministic) {
     const CscLower A = grid_laplacian(12, 0);
     Control ctrl = posdef_control(PosdefFrontKernel::Lapack, 1);
     ctrl.deterministic = true;
-    const Run a = run(A, ctrl);
+    const FactorRun a = run(A, ctrl);
     ctrl.num_threads = 8;
-    const Run b = run(A, ctrl);
+    const FactorRun b = run(A, ctrl);
     ASSERT_EQ(a.status, FactorStatus::Success);
     ASSERT_EQ(b.status, FactorStatus::Success);
     EXPECT_EQ(a.info.static_pivots, b.info.static_pivots);
