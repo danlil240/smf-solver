@@ -446,7 +446,7 @@ public:
         const bool do_refine = refinement_advised(fk_) || refine_always_;
         // Any other solve is checked, and refined on a miss, as the library's
         // own full solves are (Control::check_solution).
-        const bool do_check = !do_refine && ctrl_.check_solution && ak_->input_clean;
+        const bool do_check = !do_refine && !correction_ && ctrl_.check_solution && ak_->input_clean;
         if (do_refine || do_check) rhs_copy_.assign(b_and_x.begin(), b_and_x.begin() + static_cast<std::ptrdiff_t>(n) * nrhs);
         int rc = solver_.solve(fk_, ctrl_, info, b_and_x.data(), n, nrhs, sws_);
         stats_.refine_iterations = -1;
@@ -483,6 +483,7 @@ public:
             stats_.refine_iterations = rr.iterations;
             stats_.refine_fgmres = rr.method_used == RefineMethod::Fgmres;
             stats_.refine_omega_start = rr.omega_start;
+            needed_fgmres_ = stats_.refine_fgmres;
         }
         const auto t1 = Clock::now();
         stats_.solve_ms = ms_since(t0, t1);
@@ -495,9 +496,25 @@ public:
         return Outcome::Success;
     }
 
+    // Not checked, as the IPOPT plugin's solves are not: a correction only has
+    // to reduce the error. Refining each one to the accuracy of a full solve
+    // took kineticBatchReactor_6 11 more steps (whole solve 8.5 -> 12.9 ms).
+    // After a solve that needed FGMRES they are checked: plain corrections
+    // with such a factor diverge (kkt_nsct: omega 1e-9 -> 2e-5).
+    Outcome solve_correction(std::span<double> r) override {
+        const bool weak_factor = needed_fgmres_;
+        correction_ = !weak_factor;
+        const Outcome out = solve(r, 1);
+        correction_ = false;
+        needed_fgmres_ = weak_factor;
+        return out;
+    }
+
     AdapterStats stats() const override { return stats_; }
 
 private:
+    bool correction_ = false;     // this solve is an unchecked correction
+    bool needed_fgmres_ = false;  // the last full solve's check fell back to FGMRES
     Control ctrl_{};
     std::string track_ = "recommended";
     Solver solver_;

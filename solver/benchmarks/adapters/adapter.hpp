@@ -106,6 +106,9 @@ public:
     virtual Outcome analyse(const CscLower &A) = 0;
     virtual Outcome factor(std::span<const double> values) = 0;
     virtual Outcome solve(std::span<double> b_and_x, int nrhs = 1) = 0;
+    // A correction for the harness' own refinement (one right-hand side),
+    // whose loop checks every iterate itself.
+    virtual Outcome solve_correction(std::span<double> r) { return solve(r, 1); }
     virtual AdapterStats stats() const = 0;
 };
 

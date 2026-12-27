@@ -1018,7 +1018,7 @@ int main(int argc, char **argv) {
                     const auto tr0 = std::chrono::steady_clock::now();
                     smf::bench::refine_solution(
                         [&adapter](std::vector<double> &r) {
-                            return adapter->solve(r, 1) == smf::bench::Outcome::Success;
+                            return adapter->solve_correction(r) == smf::bench::Outcome::Success;
                         },
                         A, seq_values[static_cast<std::size_t>(step)], b,
                         step_solutions[static_cast<std::size_t>(step)], refine_steps);
@@ -1168,7 +1168,7 @@ int main(int argc, char **argv) {
             sum_r += smf::bench::refine_timed(
                 track, nrhs,
                 [&](std::vector<double> &r) {
-                    const bool solved = adapter->solve(r, 1) == smf::bench::Outcome::Success;
+                    const bool solved = adapter->solve_correction(r) == smf::bench::Outcome::Success;
                     count_own_steps();
                     return solved;
                 },
