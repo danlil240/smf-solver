@@ -111,6 +111,9 @@ namespace smf
     // matching's fixed cost would dominate (optim20: n <= 4000).
     static constexpr Int kAutoMatchingMinN = 10000;
 
+    // Widest band the identity ordering is considered for (step 2).
+    static constexpr Int kIdentityMaxBandwidth = 64;
+
     // The auto matching trial's searches and exact matching ordering on a
     // worker thread (Control::num_threads > 1), overlapping the base
     // ordering, its counts and the initial matching's ordering on the
@@ -378,11 +381,12 @@ namespace smf
     }
 
     // Rows are sorted within each cleaned column, so the last one is the
-    // farthest from the diagonal.
-    static Int max_lower_bandwidth(const CscLower &A)
+    // farthest from the diagonal. Stops at the first column past `limit`
+    // (the result is then only known to exceed it).
+    static Int max_lower_bandwidth(const CscLower &A, Int limit)
     {
         Int bw = 0;
-        for (Int j = 0; j < A.n; ++j)
+        for (Int j = 0; j < A.n && bw <= limit; ++j)
         {
             const Int p1 = A.col_ptr[static_cast<std::size_t>(j) + 1];
             if (p1 > A.col_ptr[static_cast<std::size_t>(j)])
@@ -568,13 +572,13 @@ namespace smf
         // like 2D Poisson has a *sparse* band (bw~63 but only ~5 nnz/col), so
         // it falls through to the fill-reducing backend on large n.
         const bool auto_order = is_auto_ordering(control.ordering);
-        const Int half_bw = max_lower_bandwidth(cleaned.clean);
+        const Int half_bw = max_lower_bandwidth(cleaned.clean, kIdentityMaxBandwidth);
         const LongInt nnz_lower = cleaned.clean.col_ptr[static_cast<std::size_t>(n)];
         const bool dense_band =
             static_cast<LongInt>(half_bw + 1) * static_cast<LongInt>(n) <=
             2 * nnz_lower;
         const bool use_identity_ordering =
-            auto_order && (half_bw <= 64) && (dense_band || n <= 2048);
+            auto_order && (half_bw <= kIdentityMaxBandwidth) && (dense_band || n <= 2048);
 
         std::vector<Int> perm(static_cast<std::size_t>(n));
         bool amd_ordered = false;
@@ -596,7 +600,8 @@ namespace smf
         // directly, so no permuted copy of A is formed for them.
         const auto sn_sz = static_cast<std::size_t>(n);
         const std::size_t nnz_c = C.row_idx.size();
-        const std::size_t nz_adj = lower_csc_adjacency_size(n, C.col_ptr.data(), C.row_idx.data());
+        const std::size_t nz_adj =
+            2 * (nnz_c - (sn_sz - static_cast<std::size_t>(cleaned.missing_diag))); // lower_csc_adjacency_size
         // Layout: a fixed head (adjacency, iperm, two etree/count blocks),
         // then a region that holds AMD's arrays during the ordering and the
         // later temporaries afterwards, so the pages AMD touched are reused:
@@ -842,7 +847,7 @@ namespace smf
             }
             if (perm.empty())
             {
-                // Ordering failed — fall back to identity permutation.
+                // Ordering failed â€” fall back to identity permutation.
                 info.status = ErrorCode::Success;
                 perm.resize(static_cast<std::size_t>(n));
                 std::iota(perm.begin(), perm.end(), 0);
@@ -1342,12 +1347,16 @@ namespace smf
         keep->orig_row_idx = A.row_idx;
         keep->input_clean = cleaned.was_clean;
         keep->orig_to_clean_idx = std::move(cleaned.original_to_clean);
-        keep->orig_to_perm_direct.resize(keep->orig_to_clean_idx.size(), -1);
-        for (std::size_t k = 0; k < keep->orig_to_clean_idx.size(); ++k) {
-            const Int c_idx = keep->orig_to_clean_idx[k];
-            if (c_idx >= 0) {
-                keep->orig_to_perm_direct[k] =
-                    identity_final ? c_idx : otp[static_cast<std::size_t>(c_idx)];
+        if (identity_final) {
+            keep->orig_to_perm_direct = keep->orig_to_clean_idx;
+        } else if (cleaned.was_clean) {
+            keep->orig_to_perm_direct = otp; // orig_to_clean_idx is the identity
+        } else {
+            keep->orig_to_perm_direct.resize(keep->orig_to_clean_idx.size(), -1);
+            for (std::size_t k = 0; k < keep->orig_to_clean_idx.size(); ++k) {
+                const Int c_idx = keep->orig_to_clean_idx[k];
+                if (c_idx >= 0)
+                    keep->orig_to_perm_direct[k] = otp[static_cast<std::size_t>(c_idx)];
             }
         }
         keep->cleaned = std::move(cleaned.clean);

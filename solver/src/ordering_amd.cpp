@@ -271,13 +271,15 @@ void lower_csc_adjacency(Int n, const Int *col_ptr, const Int *row_idx, Int *xad
         Int k = col_ptr[j];
         const Int k1 = col_ptr[j + 1];
         if (k < k1 && row_idx[k] == j) ++k;
+        Int own = xadj[j];  // no later column writes to j's list
         for (; k < k1; ++k) {
             const Int i = row_idx[k];
-            adj[xadj[j]++] = i;
+            adj[own++] = i;
             adj[xadj[i]++] = j;
         }
+        xadj[j] = own;
     }
-    for (Int v = n; v > 0; --v) xadj[v] = xadj[v - 1];
+    std::copy_backward(xadj, xadj + n, xadj + n + 1);
     xadj[0] = 0;
 }
 
