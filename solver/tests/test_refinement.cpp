@@ -106,6 +106,227 @@ TEST(Refinement, OriginalSystemAfterScaling) {
     EXPECT_TRUE(smf::bench::is_qualified_validation(val));
 }
 
+namespace {
+
+// n x n symmetric matrix with a full diagonal and about `per_col` entries
+// below it in each column, |a_ij| = 10^U(-span, span).
+CscLower random_symmetric(int n, int per_col, double span, std::mt19937 &rng) {
+    std::uniform_real_distribution<double> exponent(-span, span);
+    std::uniform_int_distribution<int> coin(0, 1);
+    CscLower A;
+    A.n = n;
+    A.col_ptr = {0};
+    for (int j = 0; j < n; ++j) {
+        std::vector<int> rows{j};
+        for (int k = 0; k < per_col && j + 1 < n; ++k)
+            rows.push_back(std::uniform_int_distribution<int>(j + 1, n - 1)(rng));
+        std::sort(rows.begin(), rows.end());
+        rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+        for (int i : rows) {
+            A.row_idx.push_back(i);
+            A.values.push_back((coin(rng) ? 1.0 : -1.0) * std::pow(10.0, exponent(rng)));
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
+// The definitions on the dense matrix, in extended precision.
+BackwardError dense_backward_error(const CscLower &A, const std::vector<double> &b,
+                                   const std::vector<double> &x) {
+    const int n = static_cast<int>(A.n);
+    std::vector<long double> D(static_cast<std::size_t>(n) * n, 0.0L);
+    for (int j = 0; j < n; ++j)
+        for (Int p = A.col_ptr[j]; p < A.col_ptr[j + 1]; ++p)
+            D[static_cast<std::size_t>(j) * n + A.row_idx[p]] = D[static_cast<std::size_t>(A.row_idx[p]) * n + j] =
+                A.values[p];
+    long double r_inf = 0, a_inf = 0, x_inf = 0, b_inf = 0, omega = 0;
+    for (int i = 0; i < n; ++i) {
+        long double r = b[i], den = std::fabs(static_cast<long double>(b[i])), row = 0;
+        for (int j = 0; j < n; ++j) {
+            const long double a = D[static_cast<std::size_t>(i) * n + j];
+            r -= a * x[j];
+            den += std::fabs(a * x[j]);
+            row += std::fabs(a);
+        }
+        r_inf = std::max(r_inf, std::fabs(r));
+        a_inf = std::max(a_inf, row);
+        x_inf = std::max(x_inf, std::fabs(static_cast<long double>(x[i])));
+        b_inf = std::max(b_inf, std::fabs(static_cast<long double>(b[i])));
+        if (den > 0) omega = std::max(omega, std::fabs(r) / den);
+    }
+    const long double den = a_inf * x_inf + b_inf;
+    return {static_cast<double>(den > 0 ? r_inf / den : 0.0L), static_cast<double>(omega)};
+}
+
+} // namespace
+
+// The one-pass FP64 backward errors against the definitions on the dense
+// matrix, for solutions perturbed by 1e-12 ... 1e-2.
+TEST(Refinement, BackwardErrorMatchesDenseReference) {
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> unit(-1.0, 1.0);
+    SolveWorkspace ws;
+    for (int n : {1, 2, 7, 40}) {
+        for (double noise : {1e-12, 1e-9, 1e-6, 1e-2}) {
+            SCOPED_TRACE("n " + std::to_string(n) + ", noise " + std::to_string(noise));
+            const CscLower A = random_symmetric(n, 4, 4.0, rng);
+            std::vector<double> x(static_cast<std::size_t>(n)), b(static_cast<std::size_t>(n));
+            for (double &v : x) v = unit(rng) * std::pow(10.0, 3.0 * unit(rng));
+            smf::bench::sym_matvec(A, A.values, x.data(), b.data());
+            for (double &v : x) v *= 1.0 + noise * unit(rng);
+            const BackwardError ref = dense_backward_error(A, b, x);
+            const BackwardError got = backward_error(A, A.values, b, x, ws);
+            EXPECT_NEAR(got.omega, ref.omega, 1e-14 + 1e-10 * ref.omega);
+            EXPECT_NEAR(got.eta_inf, ref.eta_inf, 1e-14 + 1e-10 * ref.eta_inf);
+            EXPECT_LE(got.eta_inf, got.omega * (1.0 + 1e-10));
+            const auto val = smf::bench::validate(A, b, x, 1);
+            EXPECT_NEAR(got.omega, val.omega, 1e-14 + 1e-10 * val.omega);
+            EXPECT_NEAR(got.eta_inf, val.eta_inf, 1e-14 + 1e-10 * val.eta_inf);
+        }
+    }
+}
+
+TEST(Refinement, BackwardErrorSpecialCases) {
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    SolveWorkspace ws;
+    // Row and column 2 are empty.
+    CscLower A;
+    A.n = 3;
+    A.col_ptr = {0, 2, 3, 3};
+    A.row_idx = {0, 1, 1};
+    A.values = {2.0, 1.0, 3.0};
+    // Zero right-hand side, zero solution: no error, not 0 / 0.
+    BackwardError e = backward_error(A, A.values, std::vector<double>(3, 0.0), std::vector<double>(3, 0.0), ws);
+    EXPECT_EQ(e.omega, 0.0);
+    EXPECT_EQ(e.eta_inf, 0.0);
+    // Zero right-hand side, wrong solution: row 0 is off by its whole size.
+    e = backward_error(A, A.values, std::vector<double>(3, 0.0), std::vector<double>{1.0, 0.0, 0.0}, ws);
+    EXPECT_EQ(e.omega, 1.0);
+    // A right-hand side that the empty row cannot produce.
+    e = backward_error(A, A.values, std::vector<double>{2.0, 1.0, 5.0}, std::vector<double>{1.0, 0.0, 0.0}, ws);
+    EXPECT_EQ(e.omega, 1.0);
+    // Not finite anywhere, the empty column included.
+    const std::vector<double> good{2.0, 1.0, 0.0};
+    for (double bad : {nan, inf, -inf}) {
+        for (int i = 0; i < 3; ++i) {
+            std::vector<double> x{1.0, 0.0, 0.0};
+            x[static_cast<std::size_t>(i)] = bad;
+            EXPECT_EQ(backward_error(A, A.values, good, x, ws).omega, inf);
+        }
+        std::vector<double> v = A.values;
+        v[0] = bad;
+        EXPECT_EQ(backward_error(A, v, good, std::vector<double>{1.0, 0.0, 0.0}, ws).omega, inf);
+    }
+}
+
+namespace {
+
+struct Factored {
+    CscLower A;
+    Control ctrl;
+    std::unique_ptr<AnalysisKeep> ak;
+    FactorKeep fk;
+};
+
+void factor_indefinite(const CscLower &A, Factored &f) {
+    f.A = A;
+    f.ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+    Solver solver;
+    Info info;
+    NumericWorkspace nws;
+    f.ak = solver.analyse(f.A, f.ctrl, info);
+    ASSERT_NE(f.ak.get(), nullptr);
+    ASSERT_EQ(solver.factor(*f.ak, f.A, f.ctrl, info, f.fk, nws), FactorStatus::Success);
+}
+
+} // namespace
+
+// Several right-hand sides: each column is judged on its own. Columns that
+// pass keep their solution bit for bit, a zero right-hand side included; the
+// one that misses is refined.
+TEST(Refinement, CheckRefinesOnlyTheColumnsThatMiss) {
+    std::mt19937 rng(11);
+    Factored f;
+    ASSERT_NO_FATAL_FAILURE(factor_indefinite(random_symmetric(60, 3, 1.0, rng), f));
+    const std::size_t n = 60;
+    std::uniform_real_distribution<double> unit(-1.0, 1.0);
+    std::vector<double> b(4 * n);
+    for (double &v : b) v = unit(rng);
+    std::fill(b.begin() + n, b.begin() + 2 * n, 0.0);
+    std::vector<double> x = b;
+    Solver solver;
+    Info info;
+    SolveWorkspace ws;
+    ASSERT_EQ(solver.solve(f.fk, f.ctrl, info, x.data(), 60, 4, ws), 0);
+    const std::vector<double> solved = x;
+
+    RefinementResult rr = check_and_refine(f.A, f.A.values, f.fk, f.ctrl, b, x, 4, ws);
+    EXPECT_EQ(rr.status, ErrorCode::Success);
+    EXPECT_EQ(rr.iterations, 0);
+    EXPECT_EQ(x, solved);
+    EXPECT_LE(rr.omega, 1e-8);
+    EXPECT_EQ(rr.omega, rr.omega_start);
+
+    for (std::size_t i = 2 * n; i < 3 * n; ++i) x[i] *= 1.0 + 1e-4 * unit(rng);
+    // Checked only: the miss is reported and x left alone.
+    Control only = f.ctrl;
+    only.refinement_max_iters = 0;
+    const std::vector<double> corrupted = x;
+    rr = check_and_refine(f.A, f.A.values, f.fk, only, b, x, 4, ws);
+    EXPECT_EQ(rr.status, ErrorCode::MaxIterations);
+    EXPECT_EQ(rr.iterations, 0);
+    EXPECT_GT(rr.omega, 1e-8);
+    EXPECT_EQ(x, corrupted);
+
+    for (RefineMethod method : {RefineMethod::Auto, RefineMethod::Classical, RefineMethod::Fgmres}) {
+        Control c = f.ctrl;
+        c.refine_method = method;
+        x = corrupted;
+        rr = check_and_refine(f.A, f.A.values, f.fk, c, b, x, 4, ws);
+        EXPECT_EQ(rr.status, ErrorCode::Success);
+        EXPECT_GE(rr.iterations, 1);
+        EXPECT_GT(rr.omega_start, 1e-8);
+        for (std::size_t c2 : {0, 1, 3})
+            EXPECT_TRUE(std::equal(x.begin() + c2 * n, x.begin() + (c2 + 1) * n, solved.begin() + c2 * n));
+        EXPECT_TRUE(smf::bench::is_qualified_validation(smf::bench::validate(f.A, b, x, 4)));
+    }
+}
+
+// A factor of another matrix, so bad that plain steps contract slowly or not
+// at all: the check goes on with FGMRES, stays within the step budget and
+// never leaves x worse than it was.
+TEST(Refinement, CheckFallsBackToFgmres) {
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<double> unit(-1.0, 1.0);
+    bool fgmres = false;
+    for (double change : {1e-3, 0.3, 3.0}) {
+        SCOPED_TRACE(change);
+        const CscLower A = random_symmetric(80, 3, 0.5, rng);
+        CscLower E = A;
+        for (double &v : E.values) v *= 1.0 + change * unit(rng);
+        Factored f;
+        ASSERT_NO_FATAL_FAILURE(factor_indefinite(E, f));
+        std::vector<double> b(80);
+        for (double &v : b) v = unit(rng);
+        std::vector<double> x = b;
+        Solver solver;
+        Info info;
+        SolveWorkspace ws;
+        ASSERT_EQ(solver.solve(f.fk, f.ctrl, info, x.data(), 80, 1, ws), 0);
+        const RefinementResult rr = check_and_refine(A, A.values, f.fk, f.ctrl, b, x, 1, ws);
+        const auto val = smf::bench::validate(A, b, x, 1);
+        EXPECT_GE(rr.iterations, 1);
+        EXPECT_LE(rr.iterations, f.ctrl.refine_max_steps);
+        EXPECT_LE(val.omega, rr.omega_start * (1.0 + 1e-10));
+        EXPECT_EQ(rr.status == ErrorCode::Success, smf::bench::is_qualified_validation(val));
+        if (change == 1e-3) EXPECT_EQ(rr.status, ErrorCode::Success);
+        fgmres = fgmres || rr.method_used == RefineMethod::Fgmres;
+    }
+    EXPECT_TRUE(fgmres) << "the test needs a factor that plain steps cannot use";
+}
+
 TEST(Refinement, StagnationIsNotSuccess) {
     CscLower A = make_badly_scaled_indef(1.0);
     Control ctrl;

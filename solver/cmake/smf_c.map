@@ -5,6 +5,7 @@ SMF_1.0 {
     smf_blas_backend;
     smf_analyse;
     smf_set_pivoting;
+    smf_set_solve_check;
     smf_factor;
     smf_solve;
     smf_inertia;

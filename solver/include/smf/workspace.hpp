@@ -28,6 +28,7 @@ struct SolveWorkspace {
     std::vector<double> refine_r;
     std::vector<double> refine_dx;
     std::vector<double> refine_best_x;
+    std::vector<double> check_rd;  ///< backward_error(): (residual, denominator) of every row
     // solve_full_interleaved: the right-hand sides, row-interleaved.
     std::vector<double> ilv;
 

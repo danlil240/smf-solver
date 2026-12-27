@@ -111,4 +111,46 @@ RefinementResult refine(const RefineMatrix &original,
                         int nrhs,
                         SolveWorkspace &ws);
 
+/// Both backward errors of one computed solution (definitions: refine()).
+struct BackwardError {
+    double eta_inf = 0.0;  ///< normwise
+    double omega = 0.0;    ///< componentwise
+};
+
+/// The backward errors of x (one right-hand side) in FP64, from one pass over
+/// the matrix as stored: pattern A (its values are ignored), `values` in its
+/// entry order, every position at most once (duplicates would be taken as
+/// separate entries of |A|: pass AnalysisKeep::cleaned for such input). FP64
+/// moves omega by at most about 1e-16 times the entries of a row, far below
+/// the 1e-8 it is compared with. Infinite when x, b or a product is not
+/// finite. Leaves b - A x in ws.check_rd (residual, denominator pairs).
+BackwardError backward_error(const CscLower &A,
+                             std::span<const double> values,
+                             std::span<const double> b,
+                             std::span<const double> x,
+                             SolveWorkspace &ws);
+
+/// The accuracy check of a full solve (Control::check_solution): x (n x nrhs)
+/// solves A x = b with fkeep, b the right-hand sides from before the solve; A
+/// and `values` as for backward_error(). Every column is checked on its own
+/// against refine()'s accuracy gate, and one that meets it is left as it is,
+/// bit for bit, at the cost of one pass over the matrix. A column that misses
+/// takes classical steps on the residual the check just computed, each checked
+/// the same way, while they at least halve the error, then FGMRES on the same
+/// one-pass residuals (Control::refine_method: Auto; Classical stops there,
+/// and Fgmres starts with it). FP64 residuals reach omega near 1e-15, enough
+/// for the gate, so the matrix is never copied or sorted. The step budget is
+/// refine()'s; Control::refinement_max_iters = 0 checks only.
+/// The result holds the worst column's values; iterations is the most steps a
+/// column took (0: every column passed, or nothing could be done), eta_inf an
+/// upper bound when x passed. x is left at the best iterate found.
+RefinementResult check_and_refine(const CscLower &A,
+                                  std::span<const double> values,
+                                  const FactorKeep &fkeep,
+                                  const Control &ctrl,
+                                  std::span<const double> b,
+                                  std::span<double> x,
+                                  int nrhs,
+                                  SolveWorkspace &ws);
+
 } // namespace smf
