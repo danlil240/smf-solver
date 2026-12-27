@@ -391,44 +391,94 @@ namespace smf
         return bw;
     }
 
-    // Lower triangle of P A P^T by rows (ip = inverse permutation): row r
-    // lists the columns c <= r with an entry, and with `src` also the cleaned
-    // entry it came from. With `col_count`, the entries per permuted column
-    // are counted in the same sweep.
-    static void build_row_form(const CscLower &C, const Int *ip, Int *row_ptr,
-                               Int *row_col, Int *src, Int *col_count, Int *head)
+    // Steps 7-8: a column of the final numbering (its next free slot in the
+    // permuted pattern and its supernode), an entry of a row of the permuted
+    // strict lower triangle (its column and the cleaned entry it came from),
+    // and a supernode's front (the last row added, the next free slot in
+    // front_row_idx, the parent supernode).
+    struct ColumnSlot
     {
-        const Int n = C.n;
-        const Int *cp = C.col_ptr.data();
-        const Int *ri = C.row_idx.data();
-        std::fill(row_ptr, row_ptr + n + 1, 0);
-        if (col_count != nullptr)
-            std::fill(col_count, col_count + n, 0);
-        for (Int j = 0; j < n; ++j)
+        Int next;
+        Int snode;
+    };
+    struct RowEntry
+    {
+        Int col;
+        Int src;
+    };
+    struct FrontFill
+    {
+        Int last_row;
+        Int next;
+        Int parent;
+        Int depth;
+    };
+
+    // Lays out every front in front_row_idx: a front holds its columns plus
+    // the rows below its last column, whose count that column's exact column
+    // count gives (last_count(s)). Writes the columns, leaves the rows below
+    // to add_front_row, and sets the prediction fields of info.
+    template <class LastCount>
+    static void lay_out_fronts(const std::vector<Supernode> &snodes, LastCount &&last_count,
+                               std::vector<Int> &front_row_ptr, std::vector<Int> &front_row_idx,
+                               ColumnSlot *cols, FrontFill *fronts, Info &info)
+    {
+        const std::size_t nsn = snodes.size();
+        front_row_ptr.resize(nsn + 1);
+        front_row_ptr[0] = 0;
+        LongInt total_entries = 0;
+        double total_flops = 0.0;
+        Int max_front = 0;
+        Int max_width = 0;
+        Int max_depth = 0;
+        for (std::size_t s = 0; s < nsn; ++s)
+            fronts[s].depth = 0;
+        for (std::size_t s = 0; s < nsn; ++s)
         {
-            const Int pj = ip[j];
-            for (Int k = cp[j]; k < cp[j + 1]; ++k)
+            const Supernode &sn = snodes[s];
+            const Int width = sn.width();
+            const Int rows = width + last_count(s) - 1;
+            fronts[s].last_row = -1;
+            fronts[s].next = front_row_ptr[s] + width;
+            fronts[s].parent = sn.parent;
+            const Int depth = fronts[s].depth; // children have smaller indices
+            if (sn.parent >= 0)
+                fronts[sn.parent].depth = std::max(fronts[sn.parent].depth, depth + 1);
+            front_row_ptr[s + 1] = front_row_ptr[s] + rows;
+            total_entries += rows;
+            total_flops += static_cast<double>(width) * static_cast<double>(rows) * static_cast<double>(rows);
+            max_front = std::max(max_front, rows);
+            max_width = std::max(max_width, width);
+            max_depth = std::max(max_depth, depth);
+        }
+        front_row_idx.resize(static_cast<std::size_t>(front_row_ptr[nsn]));
+        for (std::size_t s = 0; s < nsn; ++s)
+        {
+            Int *out = front_row_idx.data() + front_row_ptr[s];
+            for (Int j = snodes[s].col_start; j < snodes[s].col_end; ++j)
             {
-                const Int pi = ip[ri[k]];
-                ++row_ptr[std::max(pi, pj) + 1];
-                if (col_count != nullptr)
-                    ++col_count[std::min(pi, pj)];
+                *out++ = j;
+                cols[j].snode = static_cast<Int>(s);
             }
         }
-        for (Int r = 0; r < n; ++r)
-            row_ptr[r + 1] += row_ptr[r];
-        std::copy(row_ptr, row_ptr + n, head);
-        for (Int j = 0; j < n; ++j)
+        info.predicted_factor_entries = total_entries;
+        info.predicted_flops = total_flops;
+        info.max_front_size = max_front;
+        info.max_supernode_size = max_width;
+        info.max_tree_depth = max_depth;
+    }
+
+    // Row r has an entry in a column of supernode s: r belongs to the front
+    // of s and of every ancestor up to the one that owns column r (marked
+    // with last_row = r beforehand) or one that has it already. With the
+    // rows taken in increasing order every front comes out sorted.
+    static inline void add_front_row(FrontFill *fronts, Int *rows, Int s, Int r)
+    {
+        while (fronts[s].last_row != r)
         {
-            const Int pj = ip[j];
-            for (Int k = cp[j]; k < cp[j + 1]; ++k)
-            {
-                const Int pi = ip[ri[k]];
-                const Int slot = head[std::max(pi, pj)]++;
-                row_col[slot] = std::min(pi, pj);
-                if (src != nullptr)
-                    src[slot] = k;
-            }
+            fronts[s].last_row = r;
+            rows[fronts[s].next++] = r;
+            s = fronts[s].parent;
         }
     }
 
@@ -558,7 +608,7 @@ namespace smf
         const std::size_t amd_need = amd_adjacency_work_size(n, nz_adj);
         const std::size_t scratch_need =
             std::max({symbolic_tree_counts_work_size(n, nz_adj), amalgamate_relaxed_work_size(n),
-                      5 * sn_sz + 1 + 2 * nnz_c});
+                      7 * sn_sz + 1 + 2 * nnz_c});
         const std::size_t late_need = 4 * sn_sz + scratch_need;
         const std::size_t work_need = head_need + std::max(amd_need, late_need);
         if (analyse_arena_size_ < work_need)
@@ -572,6 +622,7 @@ namespace smf
         Int *sym_a = iperm_w + sn_sz;            // 4n: parent, postorder, counts, above
         Int *sym_b = sym_a + 4 * sn_sz;          // 4n: a candidate ordering's
         Int *region = sym_b + 4 * sn_sz;         // max(amd_need, late_need)
+        sym_b[3 * sn_sz] = -1;                   // no `above` counts (see step 6)
         Int *amd_work = region;
         Int *inv_po = region;                    // n
         Int *parent1 = inv_po + sn_sz;           // n
@@ -580,12 +631,10 @@ namespace smf
         Int *scratch = inv_order + sn_sz;        // scratch_need
         Int *sym_work = scratch;                 // step 5
         Int *amal_work = scratch;                // step 6
-        Int *row_ptr = scratch;                  // n + 1 (steps 7-8)
-        Int *head = row_ptr + sn_sz + 1;         // n
-        Int *col_count = head + sn_sz;           // n
-        Int *tree_work = col_count + sn_sz;      // 2n
-        Int *row_col = tree_work + 2 * sn_sz;    // nnz
-        Int *row_src = row_col + nnz_c;          // nnz
+        Int *row_ptr = scratch;                  // n + 1 (steps 6-8)
+        auto *cols = reinterpret_cast<ColumnSlot *>(row_ptr + sn_sz + 1);  // n
+        auto *fronts = reinterpret_cast<FrontFill *>(cols + sn_sz);        // nsn
+        auto *row_entry = reinterpret_cast<RowEntry *>(fronts + sn_sz);    // nnz
         lower_csc_adjacency(n, C.col_ptr.data(), C.row_idx.data(), xadj, adj);
 
         bool auto_matching = false;
@@ -793,7 +842,7 @@ namespace smf
             }
             if (perm.empty())
             {
-                // Ordering failed â€” fall back to identity permutation.
+                // Ordering failed — fall back to identity permutation.
                 info.status = ErrorCode::Success;
                 perm.resize(static_cast<std::size_t>(n));
                 std::iota(perm.begin(), perm.end(), 0);
@@ -1133,25 +1182,69 @@ namespace smf
                            keep_with_parent.empty() ? nullptr : keep_with_parent.data(),
                            amal_work, control.amalgamation);
 
-        // Final permutation and its elimination tree (relabelled, not rebuilt).
-        for (Int k = 0; k < n; ++k)
-            inv_order[order[static_cast<std::size_t>(k)]] = k;
+        // Entries below the diagonal per column of the ordering: step 5
+        // counted them, unless the matching ordering brought its own etree.
+        Int *above0 = sym0 + 3 * sn_sz;
+        if (above0[0] < 0)
+        {
+            for (Int i = 0; i < n; ++i)
+                iperm_w[perm[static_cast<std::size_t>(i)]] = i;
+            std::fill(above0, above0 + n, 0);
+            for (Int j = 0; j < n; ++j)
+            {
+                const Int pj = iperm_w[j];
+                for (Int k = C.col_ptr[static_cast<std::size_t>(j)]; k < C.col_ptr[static_cast<std::size_t>(j) + 1]; ++k)
+                {
+                    const Int i = C.row_idx[static_cast<std::size_t>(k)];
+                    if (i != j)
+                        ++above0[std::min(iperm_w[i], pj)];
+                }
+            }
+        }
+
+        // Final permutation and its elimination tree (relabelled, not
+        // rebuilt), from the last column down, so that a column's parent has
+        // its final label already. Relabelling keeps every entry on its side
+        // of the diagonal (ancestors stay behind their descendants), so the
+        // counts of the ordering's columns and rows also give the final
+        // column pointers and row starts here.
         bool identity_final = true;
+        CscLower A_perm;
+        A_perm.n = n;
+        A_perm.col_ptr.resize(sn_sz + 1);
         {
             std::vector<Int> perm_final(sn_sz);
-            for (Int k = 0; k < n; ++k)
+            Int col_end = static_cast<Int>(nnz_c);
+            Int row_end = static_cast<Int>(nz_adj / 2);
+            A_perm.col_ptr[sn_sz] = col_end;
+            for (Int k = n - 1; k >= 0; --k)
             {
-                const Int k1 = order[static_cast<std::size_t>(k)];
+                const auto ks = static_cast<std::size_t>(k);
+                const Int k1 = order[ks];
+                inv_order[k1] = k;
                 const Int p1 = parent1[k1];
-                parentf[static_cast<std::size_t>(k)] = (p1 >= 0) ? inv_order[p1] : -1;
-                const Int old = perm[static_cast<std::size_t>(post0[k1])];
-                perm_final[static_cast<std::size_t>(k)] = old;
+                parentf[ks] = (p1 >= 0) ? inv_order[p1] : -1;
+                const Int k0 = post0[k1];
+                const Int old = perm[static_cast<std::size_t>(k0)];
+                perm_final[ks] = old;
+                iperm[static_cast<std::size_t>(old)] = k;
                 identity_final = identity_final && (old == k);
+                Int diag = 1;
+                if (cleaned.missing_diag != 0)
+                {
+                    const Int c0 = C.col_ptr[static_cast<std::size_t>(old)];
+                    diag = (C.col_ptr[static_cast<std::size_t>(old) + 1] > c0 &&
+                            C.row_idx[static_cast<std::size_t>(c0)] == old) ? 1 : 0;
+                }
+                const Int above = above0[k0];
+                col_end -= above + diag;
+                A_perm.col_ptr[ks] = col_end;
+                cols[k].next = col_end;
+                row_end -= xadj[old + 1] - xadj[old] - above;
+                row_ptr[k] = row_end;
             }
             perm = std::move(perm_final);
         }
-        for (Int i = 0; i < n; ++i)
-            iperm[static_cast<std::size_t>(perm[static_cast<std::size_t>(i)])] = i;
 
         // Relabelling preserves the tree: numbering 1 *is* the postorder of
         // the ordering's etree, so k -> inv_order[k] lists the final labels in postorder.
@@ -1162,49 +1255,80 @@ namespace smf
 
         lap(phases.amalgamate);
 
-        // Step 7: permuted pattern by double transpose. Walking the final
-        // row form in increasing row order emits every permuted column
-        // already sorted and records where each cleaned entry lands (otp).
-        // When the final order is the identity the cleaned matrix is used.
-        CscLower A_perm;
-        std::vector<Int> otp;
-        if (!identity_final)
-        {
-            build_row_form(C, iperm.data(), row_ptr, row_col, row_src, col_count, head);
-            A_perm.n = n;
-            A_perm.col_ptr.resize(sn_sz + 1);
-            A_perm.col_ptr[0] = 0;
-            for (std::size_t c = 0; c < sn_sz; ++c)
-                A_perm.col_ptr[c + 1] = A_perm.col_ptr[c] + col_count[c];
-            A_perm.row_idx.resize(nnz_c);
-            otp.resize(nnz_c);
-            std::copy(A_perm.col_ptr.begin(), A_perm.col_ptr.end() - 1, head);
-            for (Int r = 0; r < n; ++r)
-            {
-                for (Int t = row_ptr[r]; t < row_ptr[r + 1]; ++t)
-                {
-                    const Int slot = head[row_col[t]]++;
-                    A_perm.row_idx[static_cast<std::size_t>(slot)] = r;
-                    otp[static_cast<std::size_t>(row_src[t])] = slot;
-                }
-            }
-        }
-
-        // Step 8: supernode tree and front rows in flat CSR form. Children
+        // Steps 7-8: supernode tree, permuted pattern and front rows. Children
         // come out in descending postorder (the factor's LIFO contribution
-        // stack consumes them that way). A front holds its columns plus the
-        // rows below its last column, so the column counts give the exact
-        // total and front_row_idx is allocated once.
+        // stack consumes them that way).
         const Int nsn = static_cast<Int>(snodes.size());
         std::vector<Int> child_ptr, child_idx, front_row_ptr, front_row_idx;
         build_children_csr(snodes, child_ptr, child_idx);
-        std::size_t rows_total = 0;
-        for (const Supernode &sn : snodes)
-            rows_total += static_cast<std::size_t>(sn.width()) +
-                          static_cast<std::size_t>(
-                              colcount1[order[static_cast<std::size_t>(sn.col_end) - 1]]) - 1;
-        build_assembly_tree(identity_final ? C : A_perm, snodes, child_ptr, child_idx,
-                            front_row_ptr, front_row_idx, info, rows_total, tree_work);
+        lay_out_fronts(
+            snodes,
+            [&](std::size_t s) {
+                return colcount1[order[static_cast<std::size_t>(snodes[s].col_end) - 1]];
+            },
+            front_row_ptr, front_row_idx, cols, fronts, info);
+        Int *front_rows = front_row_idx.data();
+
+        // The permuted pattern by double transpose: the entries are gathered
+        // by final row, then the rows taken in increasing order, which emits
+        // every permuted column (and every front, add_front_row) already
+        // sorted and records where each cleaned entry lands (otp). A
+        // diagonal entry is its column's first. When the final order is the
+        // identity the cleaned matrix is used, and its rows are the
+        // adjacency lists up to the diagonal.
+        std::vector<Int> otp;
+        if (!identity_final)
+        {
+            A_perm.row_idx.resize(nnz_c);
+            otp.resize(nnz_c);
+            const Int *cp = C.col_ptr.data();
+            const Int *ri = C.row_idx.data();
+            Int *out_row = A_perm.row_idx.data();
+            Int *out_slot = otp.data();
+            for (Int j = 0; j < n; ++j)
+            {
+                const Int pj = iperm[static_cast<std::size_t>(j)];
+                Int k = cp[j];
+                const Int k_end = cp[j + 1];
+                if (k < k_end && ri[k] == j)
+                {
+                    const Int slot = cols[pj].next++;
+                    out_row[slot] = pj;
+                    out_slot[k] = slot;
+                    ++k;
+                }
+                for (; k < k_end; ++k)
+                {
+                    const Int pi = iperm[static_cast<std::size_t>(ri[k])];
+                    row_entry[row_ptr[std::max(pi, pj)]++] = {std::min(pi, pj), k};
+                }
+            }
+            // Each row's cursor now stands at its end, the next row's start.
+            Int t = 0;
+            for (Int r = 0; r < n; ++r)
+            {
+                const Int t_end = row_ptr[r];
+                fronts[cols[r].snode].last_row = r;
+                for (; t < t_end; ++t)
+                {
+                    const RowEntry e = row_entry[t];
+                    ColumnSlot &c = cols[e.col];
+                    const Int slot = c.next++;
+                    out_row[slot] = r;
+                    out_slot[e.src] = slot;
+                    add_front_row(fronts, front_rows, c.snode, r);
+                }
+            }
+        }
+        else
+        {
+            for (Int r = 0; r < n; ++r)
+            {
+                fronts[cols[r].snode].last_row = r;
+                for (Int p = xadj[r]; p < xadj[r + 1] && adj[p] < r; ++p)
+                    add_front_row(fronts, front_rows, cols[adj[p]].snode, r);
+            }
+        }
 
         std::vector<Int> sn_postorder(static_cast<std::size_t>(nsn));
         std::iota(sn_postorder.begin(), sn_postorder.end(), 0);
