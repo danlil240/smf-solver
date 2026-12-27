@@ -165,6 +165,19 @@ private:
     std::unique_ptr<State> s_;
 };
 
+/// Whether SymmetricMatcher(C).diagonal() is false for certain, without
+/// building the matcher. Its initial phase matches along tight edges only,
+/// so column j can end on its own diagonal only if that entry is one: no
+/// sparse row i of the column has |a_ij| / r_i above |a_jj| / r_j, r_i the
+/// row's largest entry after every column is divided by its own largest
+/// one (the matcher's initial duals, without the logarithms). One sparse
+/// column that fails it, or that has a zero or missing diagonal, proves
+/// the point. Sparse: at most max(16, 10 sqrt(n)) entries in both
+/// triangles, or n <= 50 (the matcher leaves the other columns out).
+/// C: cleaned lower CSC. O(nnz), against the cost graph's one log per
+/// entry and the matching itself.
+bool provably_not_diagonal(const CscLower &C);
+
 ErrorCode compute_matching_scale(const CscLower &A,
                                  std::vector<double> &scale,
                                  int print_level = 0);

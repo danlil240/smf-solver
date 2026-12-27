@@ -502,6 +502,87 @@ SymmetricMatcher::SymmetricMatcher(const CscLower &A, MatchingSearchOrder order,
     }
 }
 
+bool provably_not_diagonal(const CscLower &C)
+{
+    const Int n = C.n;
+    if (n <= 0)
+        return false;
+    const auto sz = static_cast<std::size_t>(n);
+    const Int *const cp = C.col_ptr.data();
+    const Int *const ri = C.row_idx.data();
+    const double *const val = C.values.data();
+    std::vector<Int> deg(sz, 0);
+    std::vector<double> diag(sz, 0.0), inv_max(sz, 0.0);
+    for (Int j = 0; j < n; ++j)
+        for (Int p = cp[j]; p < cp[j + 1]; ++p)
+        {
+            const Int i = ri[p];
+            const double a = std::abs(val[p]);
+            ++deg[static_cast<std::size_t>(j)];
+            inv_max[static_cast<std::size_t>(j)] = std::max(inv_max[static_cast<std::size_t>(j)], a);
+            if (i == j)
+            {
+                diag[static_cast<std::size_t>(j)] = a;
+                continue;
+            }
+            ++deg[static_cast<std::size_t>(i)];
+            inv_max[static_cast<std::size_t>(i)] = std::max(inv_max[static_cast<std::size_t>(i)], a);
+        }
+    const double threshold = std::max(16.0, 10.0 * std::sqrt(static_cast<double>(n)));
+    const auto sparse = [&](Int j) {
+        return n <= 50 || static_cast<double>(deg[static_cast<std::size_t>(j)]) <= threshold;
+    };
+    for (Int j = 0; j < n; ++j)
+        if (diag[static_cast<std::size_t>(j)] == 0.0 && sparse(j))
+            return true;
+    for (double &m : inv_max)
+    {
+        m = 1.0 / m;
+        if (!std::isfinite(m) || m == 0.0)
+            return false; // an empty column, or values the test cannot scale
+    }
+    std::vector<double> row_max(sz, 0.0);
+    for (Int j = 0; j < n; ++j)
+    {
+        if (!sparse(j))
+            continue;
+        for (Int p = cp[j]; p < cp[j + 1]; ++p)
+        {
+            const Int i = ri[p];
+            if (!sparse(i))
+                continue;
+            const double a = std::abs(val[p]);
+            double &rj = row_max[static_cast<std::size_t>(j)];
+            double &rr = row_max[static_cast<std::size_t>(i)];
+            rj = std::max(rj, a * inv_max[static_cast<std::size_t>(i)]);
+            rr = std::max(rr, a * inv_max[static_cast<std::size_t>(j)]);
+        }
+    }
+    // a_ij beats column c's diagonal by more than the rounding of the
+    // matcher's logarithms; products that may have lost digits to
+    // underflow prove nothing.
+    const auto beats = [&](double a, Int i, Int c) {
+        const auto ic = static_cast<std::size_t>(c);
+        const double off = a * inv_max[ic] * row_max[ic];
+        return off > 1e-280 && off > (1.0 + 1e-9) * diag[ic] * inv_max[ic] * row_max[static_cast<std::size_t>(i)];
+    };
+    for (Int j = 0; j < n; ++j)
+    {
+        if (!sparse(j))
+            continue;
+        for (Int p = cp[j]; p < cp[j + 1]; ++p)
+        {
+            const Int i = ri[p];
+            if (i == j || !sparse(i))
+                continue;
+            const double a = std::abs(val[p]);
+            if (beats(a, i, j) || beats(a, j, i))
+                return true;
+        }
+    }
+    return false;
+}
+
 SymmetricMatcher::~SymmetricMatcher() = default;
 
 ErrorCode SymmetricMatcher::status() const { return s_->status; }

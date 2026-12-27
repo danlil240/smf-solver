@@ -9,6 +9,7 @@
 #include "smf/control.hpp"
 #include "smf/factor_indef.hpp"
 #include "smf/info.hpp"
+#include "smf/scaling_matching.hpp"
 #include "smf/solver.hpp"
 #include "smf/types.hpp"
 #include "kkt_test_matrices.hpp"
@@ -420,6 +421,46 @@ TEST(SkipTrialGate, DeterministicAcrossThreadCounts) {
             }
         }
     }
+}
+
+// provably_not_diagonal() only ever claims what the matcher finds: random
+// matrices from diagonally dominant to not, with dense columns, zero
+// diagonals and wide ranges.
+TEST(SkipTrialGate, NotDiagonalProofAgreesWithTheMatcher) {
+    std::mt19937 rng(11);
+    const auto unit = [&rng] { return std::ldexp(static_cast<double>(rng() >> 5), -27); };
+    int diagonal = 0, proven = 0, missed = 0;
+    for (int k = 0; k < 3000; ++k) {
+        const int n = 2 + static_cast<int>(rng() % 200);
+        const double dom = std::pow(10.0, 4.0 * unit() - 2.0), spread = k % 3 == 0 ? 0.0 : 12.0 * unit();
+        const bool exact_ties = k % 4 == 0;
+        std::vector<double> d(static_cast<std::size_t>(n));
+        for (double &v : d) v = std::pow(10.0, spread * (unit() - 0.5));
+        const int zero_diag = k % 5 == 0 ? static_cast<int>(rng() % static_cast<unsigned>(n)) : -1;
+        const bool dense_col = k % 7 == 0;
+        CscLower A;
+        A.n = n;
+        A.col_ptr.push_back(0);
+        for (int j = 0; j < n; ++j) {
+            A.row_idx.push_back(j);
+            A.values.push_back(j == zero_diag ? 0.0 : dom * d[static_cast<std::size_t>(j)] * d[static_cast<std::size_t>(j)]);
+            for (int i = j + 1; i < n; ++i) {
+                if (!(dense_col && j == 0) && rng() % static_cast<unsigned>(n) >= 2) continue;
+                A.row_idx.push_back(i);
+                A.values.push_back((exact_ties ? 1.0 : 0.1 + unit()) * d[static_cast<std::size_t>(i)] * d[static_cast<std::size_t>(j)]);
+            }
+            A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+        }
+        const bool diag = SymmetricMatcher(A).diagonal();
+        const bool proof = provably_not_diagonal(A);
+        EXPECT_FALSE(diag && proof) << "matrix " << k;
+        diagonal += diag;
+        proven += proof;
+        missed += !diag && !proof;
+    }
+    std::printf("[SkipTrialGate] %d diagonal, %d proven not, %d not proven\n", diagonal, proven, missed);
+    EXPECT_GT(diagonal, 100);
+    EXPECT_GT(proven, 100);
 }
 
 } // namespace smf

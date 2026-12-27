@@ -129,38 +129,6 @@ namespace smf
     // Stop-check slices per pass of the concurrent trial's gated searches.
     constexpr long long kTrialSlicesPerPass = 16;
 
-    // Whether SymmetricMatcher(C).diagonal() is false for certain, without
-    // building the matcher: some column has a zero or missing diagonal and
-    // cannot be one of the matcher's dense columns (its pattern, both
-    // triangles, has at most max(16, 10 sqrt(n)) entries, or n <= 50). The
-    // matcher's cost graph has no edge for a zero entry, so its initial
-    // phase never matches that column to itself. C: cleaned lower CSC.
-    // O(nnz), against the cost graph's one log per entry.
-    bool provably_not_diagonal(const CscLower &C)
-    {
-        const Int n = C.n;
-        if (n <= 0)
-            return false;
-        std::vector<Int> deg(static_cast<std::size_t>(n), 0);
-        std::vector<char> zero_diag(static_cast<std::size_t>(n), 1);
-        for (Int j = 0; j < n; ++j)
-            for (Int p = C.col_ptr[j]; p < C.col_ptr[j + 1]; ++p)
-            {
-                const Int i = C.row_idx[static_cast<std::size_t>(p)];
-                ++deg[static_cast<std::size_t>(j)];
-                if (i != j)
-                    ++deg[static_cast<std::size_t>(i)];
-                else if (C.values[static_cast<std::size_t>(p)] != 0.0)
-                    zero_diag[static_cast<std::size_t>(j)] = 0;
-            }
-        const double threshold = std::max(16.0, 10.0 * std::sqrt(static_cast<double>(n)));
-        for (Int j = 0; j < n; ++j)
-            if (zero_diag[static_cast<std::size_t>(j)] &&
-                (n <= 50 || static_cast<double>(deg[static_cast<std::size_t>(j)]) <= threshold))
-                return true;
-        return false;
-    }
-
     class ConcurrentTrial
     {
     public:
@@ -793,7 +761,7 @@ namespace smf
             }
             if (perm.empty())
             {
-                // Ordering failed â€” fall back to identity permutation.
+                // Ordering failed — fall back to identity permutation.
                 info.status = ErrorCode::Success;
                 perm.resize(static_cast<std::size_t>(n));
                 std::iota(perm.begin(), perm.end(), 0);
