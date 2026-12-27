@@ -26,7 +26,7 @@ The library itself reads no environment variables. Only the plugin and the harne
 
 ## Accuracy check of full solves
 
-A full solve through `Solver::factor_solve` or the C API's `smf_solve(SMF_SOLVE_FULL)` is checked: one pass over the matrix gives the normwise and componentwise backward errors of every right-hand side's solution. A solution that misses normwise 1e-10 or componentwise 1e-8 is refined with the same factor; one that meets them is returned bit for bit as the solve left it. With several right-hand sides each is checked and refined on its own. The C API keeps a copy of the values in the factor for this.
+A full solve through `Solver::factor_solve` or the C API's `smf_solve(SMF_SOLVE_FULL)` is checked: one pass over the matrix gives the normwise and componentwise backward errors of every right-hand side's solution. A solution that misses normwise 1e-10 or componentwise 1e-8 is refined with the same factor; one that meets them is returned bit for bit as the solve left it. With several right-hand sides each is judged on its own, and the ones that miss are refined together. The check costs about one product with the matrix per right-hand side: about 1% of a whole solve with one right-hand side on average, up to 7% on a few matrices. It can double the time of the solve phase itself, which shows with many right-hand sides. The C API keeps a copy of the values in the factor for this.
 
 `Solver::solve` has no matrix, so it does not check: call `smf::check_and_refine()` after it. The IPOPT plugin does not check either, because IPOPT refines its solves itself.
 

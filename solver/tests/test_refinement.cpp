@@ -294,6 +294,56 @@ TEST(Refinement, CheckRefinesOnlyTheColumnsThatMiss) {
     }
 }
 
+// Groups of columns, on one thread and on several, against one column at a
+// time: the same columns pass and stay untouched, the same ones are refined,
+// and a column that is not finite does not disturb its group.
+TEST(Refinement, CheckGroupsColumns) {
+    constexpr int n = 3000;
+    std::mt19937 rng(23);
+    std::uniform_real_distribution<double> unit(-1.0, 1.0);
+    Factored f;
+    ASSERT_NO_FATAL_FAILURE(factor_indefinite(random_symmetric(n, 2, 2.0, rng), f));
+    for (int nrhs : {2, 3, 7, 15, 40}) {
+        SCOPED_TRACE(nrhs);
+        std::vector<double> b(static_cast<std::size_t>(n) * nrhs);
+        for (double &v : b) v = unit(rng);
+        std::vector<double> x = b;
+        Solver solver;
+        Info info;
+        SolveWorkspace ws;
+        ASSERT_EQ(solver.solve(f.fk, f.ctrl, info, x.data(), n, nrhs, ws), 0);
+        const auto corrupted = [&](int c) { return c % 3 == 1; };
+        const int broken = nrhs > 7 ? 5 : -1;
+        for (int c = 0; c < nrhs; ++c)
+            for (std::size_t i = 0; i < n; ++i) {
+                double &v = x[static_cast<std::size_t>(c) * n + i];
+                if (corrupted(c)) v *= 1.0 + 1e-3 * unit(rng);
+                if (c == broken && i == 17) v = std::numeric_limits<double>::quiet_NaN();
+            }
+        const std::vector<double> start = x;
+        for (int threads : {1, 4}) {
+            SCOPED_TRACE(threads);
+            Control c4 = f.ctrl;
+            c4.num_threads = threads;
+            x = start;
+            const RefinementResult rr = check_and_refine(f.A, f.A.values, f.fk, c4, b, x, nrhs, ws);
+            EXPECT_EQ(rr.status, broken < 0 ? ErrorCode::Success : ErrorCode::MaxIterations);
+            EXPECT_GE(rr.iterations, 1);
+            for (int c = 0; c < nrhs; ++c) {
+                const std::size_t off = static_cast<std::size_t>(c) * n;
+                const std::vector<double> xc(x.begin() + off, x.begin() + off + n);
+                const std::vector<double> bc(b.begin() + off, b.begin() + off + n);
+                if (c == broken) {
+                    EXPECT_TRUE(std::isnan(xc[17]));
+                    continue;
+                }
+                EXPECT_EQ(std::equal(xc.begin(), xc.end(), start.begin() + off), !corrupted(c)) << c;
+                EXPECT_TRUE(smf::bench::is_qualified_validation(smf::bench::validate(f.A, bc, xc, 1))) << c;
+            }
+        }
+    }
+}
+
 // A factor of another matrix, so bad that plain steps contract slowly or not
 // at all: the check goes on with FGMRES, stays within the step budget and
 // never leaves x worse than it was.

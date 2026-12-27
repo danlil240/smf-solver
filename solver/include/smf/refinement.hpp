@@ -138,7 +138,9 @@ BackwardError backward_error(const CscLower &A,
 /// takes classical steps on the residual the check just computed, each checked
 /// the same way, while they at least halve the error, then FGMRES on the same
 /// one-pass residuals (Control::refine_method: Auto; Classical stops there,
-/// and Fgmres starts with it). FP64 residuals reach omega near 1e-15, enough
+/// and Fgmres starts with it). Several columns are checked in groups of up to
+/// eight, on ctrl.num_threads threads, and the ones that miss take their
+/// classical steps in one solve. FP64 residuals reach omega near 1e-15, enough
 /// for the gate, so the matrix is never copied or sorted. The step budget is
 /// refine()'s; Control::refinement_max_iters = 0 checks only.
 /// The result holds the worst column's values; iterations is the most steps a
