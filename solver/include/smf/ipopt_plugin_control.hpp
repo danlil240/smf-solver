@@ -304,6 +304,7 @@ inline bool apply_ma97_options(Control &out_ctrl, const Ma97Options &opt, int de
         out_ctrl.pivot_u = opt.u;
     if (opt.small > 0.0)
         out_ctrl.small_pivot = opt.small;
+    out_ctrl.zero_pivot_tol = 0.0; // MA97's rule: `small` alone
     if (opt.multiplier > 0.0)
         out_ctrl.factor_memory_multiplier = opt.multiplier;
     out_ctrl.solve_use_blas3_single_rhs = (opt.solve_blas3 != 0);
