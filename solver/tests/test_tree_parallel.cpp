@@ -645,6 +645,31 @@ TEST(TreeParallel, PoolPersistsAcrossFactorizations) {
     EXPECT_EQ(SolvePool::threads_started() - t0, 3);  // one pool of 4: three workers, once
 }
 
+// The serial pass's contribution stack is sized only when the serial pass
+// runs: a tree-parallel factorization never reads it. A one-thread
+// factorization in the same workspace still gets it, without growing.
+TEST(TreeParallel, SerialStackOnlyWhenSerial) {
+    const CscLower A = laplacian_2d(120);
+    Control ctrl;
+    ctrl.num_threads = 4;
+    ctrl.auto_threads = false;
+    Solver solver;
+    Info info;
+    auto ak = solver.analyse(A, ctrl, info);
+    ASSERT_NE(ak.get(), nullptr);
+    NumericWorkspace ws;
+    FactorKeep fk;
+    ASSERT_EQ(solver.factor(*ak, A, ctrl, info, fk, ws), FactorStatus::Success);
+    ASSERT_GE(info.threads_used, 2) << "premise: tree-parallel";
+    EXPECT_EQ(ws.cb_values.capacity(), 0u);
+    EXPECT_EQ(ws.kernel_work.capacity(), 0u);
+
+    ctrl.num_threads = 1;
+    ASSERT_EQ(solver.factor(*ak, A, ctrl, info, fk, ws), FactorStatus::Success);
+    EXPECT_EQ(info.threads_used, 1);
+    EXPECT_GT(ws.cb_values.capacity(), 0u);
+}
+
 // Idle workers count no BLAS threads.
 TEST(TreeParallel, IdlePoolHoldsNoBlasThreads) {
     const CscLower A = laplacian_2d(120);
