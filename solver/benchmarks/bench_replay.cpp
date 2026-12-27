@@ -736,6 +736,9 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+    // SMF_BENCH_SOLVE_CHECK = 0 | 1: Control::check_solution (the accuracy
+    // check of every solve; the smf adapter runs it as smf_solve does).
+    if (const char *e = std::getenv("SMF_BENCH_SOLVE_CHECK")) ctrl.check_solution = std::atoi(e) != 0;
     // SMF_BENCH_REFINE_OMEGA_TARGET, SMF_BENCH_REFINE_GROWTH (double):
     // Control::refine_omega_target / refine_growth_threshold.
     if (const char *e = std::getenv("SMF_BENCH_REFINE_OMEGA_TARGET")) ctrl.refine_omega_target = std::atof(e);
@@ -1131,6 +1134,13 @@ int main(int argc, char **argv) {
         const int batch_count = (A.n <= 64) ? 10 : 1;
         rec.batch_count = batch_count;
         double sum_a = 0.0, sum_f = 0.0, sum_s = 0.0, sum_r = 0.0;
+        // smf's own refinement steps, over the solve and the harness'
+        // correction solves (last repetition), and the first solve's omega.
+        int own_steps = -1;
+        double own_omega_start = -1.0;
+        const auto count_own_steps = [&] {
+            if (const int it = adapter->stats().refine_iterations; it >= 0) own_steps = std::max(own_steps, 0) + it;
+        };
 
         const auto t0 = std::chrono::steady_clock::now();
         for (int b_it = 0; b_it < batch_count; ++b_it) {
@@ -1150,12 +1160,17 @@ int main(int argc, char **argv) {
                         : out_f;
             sum_s += adapter->stats().solve_ms;
             if (out_s != smf::bench::Outcome::Success) break;
+            own_steps = -1;
+            count_own_steps();
+            own_omega_start = adapter->stats().refine_omega_start;
             // IPOPT-style refinement on the ipopt track, identical for every
             // solver and to the warm_sequence path (R29). Not part of solve_ms.
             sum_r += smf::bench::refine_timed(
                 track, nrhs,
-                [&adapter](std::vector<double> &r) {
-                    return adapter->solve(r, 1) == smf::bench::Outcome::Success;
+                [&](std::vector<double> &r) {
+                    const bool solved = adapter->solve(r, 1) == smf::bench::Outcome::Success;
+                    count_own_steps();
+                    return solved;
                 },
                 A, A.values, b, x, refine_steps);
         }
@@ -1191,6 +1206,8 @@ int main(int argc, char **argv) {
             rec.slack_fallbacks = st.slack_fallbacks;
             rec.refine_iterations = st.refine_iterations;
             if (st.refine_iterations >= 0) rec.refine_method = st.refine_fgmres ? "fgmres" : "classical";
+            rec.refine_steps_total = own_steps;
+            rec.omega_unrefined = own_omega_start;
         }
         rec.factor_entries = st.factor_entries;
         rec.flops = st.flops;

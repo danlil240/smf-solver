@@ -444,7 +444,10 @@ public:
         // static-path one has unbounded growth: refine against the true
         // matrix (refinement_advised), as PARDISO does after perturbations.
         const bool do_refine = refinement_advised(fk_) || refine_always_;
-        if (do_refine) rhs_copy_.assign(b_and_x.begin(), b_and_x.begin() + static_cast<std::ptrdiff_t>(n) * nrhs);
+        // Any other solve is checked, and refined on a miss, as the library's
+        // own full solves are (Control::check_solution).
+        const bool do_check = !do_refine && ctrl_.check_solution && ak_->input_clean;
+        if (do_refine || do_check) rhs_copy_.assign(b_and_x.begin(), b_and_x.begin() + static_cast<std::ptrdiff_t>(n) * nrhs);
         int rc = solver_.solve(fk_, ctrl_, info, b_and_x.data(), n, nrhs, sws_);
         stats_.refine_iterations = -1;
         stats_.refine_fgmres = false;
@@ -471,6 +474,12 @@ public:
                          b_and_x.first(static_cast<std::size_t>(n) * nrhs), nrhs, sws_)
                 : refine(current, fk_, ctrl_, rhs_copy_,
                          b_and_x.first(static_cast<std::size_t>(n) * nrhs), nrhs, sws_);
+            stats_.refine_iterations = rr.iterations;
+            stats_.refine_fgmres = rr.method_used == RefineMethod::Fgmres;
+            stats_.refine_omega_start = rr.omega_start;
+        } else if (rc == 0 && do_check) {
+            const RefinementResult rr = check_and_refine(*pattern_, values_, fk_, ctrl_, rhs_copy_,
+                                                         b_and_x.first(static_cast<std::size_t>(n) * nrhs), nrhs, sws_);
             stats_.refine_iterations = rr.iterations;
             stats_.refine_fgmres = rr.method_used == RefineMethod::Fgmres;
             stats_.refine_omega_start = rr.omega_start;
