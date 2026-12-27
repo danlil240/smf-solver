@@ -39,14 +39,15 @@ constexpr Int kAmdDenseMinN = 10000;
 // thresholds is taken whose rows
 //  - cost AMD much: an elimination next to a row reads its list, about
 //    degree^2 over the ordering; their sum is at least kSmallDenseMinWork
-//    per adjacency entry (otherwise the ordering is cheap as it is),
+//    per adjacency entry (otherwise the ordering is cheap as it is). Rows
+//    above the library's threshold do not count, it sets them aside too,
 //  - are few: the trailing block they form, k^2 entries, is at most
 //    kSmallDenseMaxBlock of the adjacency,
 //  - stand out: the threshold is at least kSmallDenseContrast times the
 //    median degree;
 // the library default if none passes. Measured on 221 matrices with
-// n < 10000: 44 orderings change, AMD's summed time drops from 194 to 108
-// ms, factor flops of the changed ones by 3% (geometric mean; worst +15%).
+// n < 10000: 33 orderings change, AMD's summed time drops from 194 to 109
+// ms, factor flops of the changed ones by 4% (geometric mean; worst +15%).
 constexpr std::array<double, 3> kSmallDenseAlphas{1.5, 3.0, 5.0};
 constexpr double kSmallDenseMinWork = 15.0;
 constexpr double kSmallDenseMaxBlock = 0.6;
@@ -55,16 +56,18 @@ constexpr double kSmallDenseContrast = 4.0;
 double small_matrix_dense_alpha(Int n, const Int *degree, std::size_t nz)
 {
     const double entries = static_cast<double>(nz);
+    const double root = std::sqrt(static_cast<double>(n));
+    const double default_cut = std::max(16.0, AMD_DEFAULT_DENSE * root);
     for (const double alpha : kSmallDenseAlphas) {
         // AMD's own threshold.
-        const double cut = std::max(16.0, alpha * std::sqrt(static_cast<double>(n)));
+        const double cut = std::max(16.0, alpha * root);
         double rows = 0.0, work = 0.0;
         Int bulk = 0;  // vertices the threshold stands out from
         for (Int i = 0; i < n; ++i) {
             const double d = static_cast<double>(degree[i]);
             if (d > cut) {
                 rows += 1.0;
-                work += d * d;
+                work += d <= default_cut ? d * d : 0.0;
             }
             bulk += (kSmallDenseContrast * d <= cut) ? 1 : 0;
         }
