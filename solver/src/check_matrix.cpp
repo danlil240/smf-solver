@@ -88,10 +88,6 @@ CleanedPattern clean_lower_csc(const CscLower& A, Info& info, bool check) {
         result.clean.col_ptr = A.col_ptr;
         result.clean.row_idx = A.row_idx;
         result.clean.values = A.values;
-        result.original_to_clean.resize(nnz_sz);
-        for (Int k = 0; k < nnz; ++k) {
-            result.original_to_clean[static_cast<std::size_t>(k)] = k;
-        }
         result.missing_diag = missing_diag;
         result.was_clean = true;
         info.matrix_duplicates = 0;

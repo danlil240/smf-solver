@@ -1343,21 +1343,19 @@ namespace smf
         // Step 10: assemble AnalysisKeep
         auto keep = std::make_unique<AnalysisKeep>();
         keep->n = n;
-        keep->orig_col_ptr = A.col_ptr;
-        keep->orig_row_idx = A.row_idx;
         keep->input_clean = cleaned.was_clean;
-        keep->orig_to_clean_idx = std::move(cleaned.original_to_clean);
-        if (identity_final) {
+        // A clean input has the cleaned pattern's layout: its orig_* arrays
+        // would repeat cleaned and orig_to_perm_idx, at the price of fresh
+        // memory, and stay empty.
+        if (!cleaned.was_clean) {
+            keep->orig_col_ptr = A.col_ptr;
+            keep->orig_row_idx = A.row_idx;
+            keep->orig_to_clean_idx = std::move(cleaned.original_to_clean);
             keep->orig_to_perm_direct = keep->orig_to_clean_idx;
-        } else if (cleaned.was_clean) {
-            keep->orig_to_perm_direct = otp; // orig_to_clean_idx is the identity
-        } else {
-            keep->orig_to_perm_direct.resize(keep->orig_to_clean_idx.size(), -1);
-            for (std::size_t k = 0; k < keep->orig_to_clean_idx.size(); ++k) {
-                const Int c_idx = keep->orig_to_clean_idx[k];
-                if (c_idx >= 0)
-                    keep->orig_to_perm_direct[k] = otp[static_cast<std::size_t>(c_idx)];
-            }
+            if (!identity_final)
+                for (Int &slot : keep->orig_to_perm_direct)
+                    if (slot >= 0)
+                        slot = otp[static_cast<std::size_t>(slot)];
         }
         keep->cleaned = std::move(cleaned.clean);
         // Store permuted pattern for fast value-only permutation in factor.

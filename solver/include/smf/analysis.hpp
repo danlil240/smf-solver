@@ -29,6 +29,8 @@ struct AnalysisKeep {
     /// never an address that a later analysis could reuse.
     std::uint64_t            serial = next_analysis_serial();
     CscLower                 cleaned;           ///< cleaned input (from check_matrix)
+    // The orig_* arrays are empty when input_clean: the input then has the
+    // layout of cleaned, and orig_to_perm_idx maps its entries.
     std::vector<Int>         orig_col_ptr;      ///< original input col_ptr for pattern validation
     std::vector<Int>         orig_row_idx;      ///< original input row_idx for pattern validation
     std::vector<Int>         orig_to_clean_idx; ///< map: original entry k -> slot in cleaned (-1 if out of range)

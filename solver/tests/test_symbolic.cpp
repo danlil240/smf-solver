@@ -308,10 +308,20 @@ void expect_pattern_and_fronts(const CscLower &A, const CscLower &C, const Analy
         EXPECT_EQ(ak.perm_row_idx, P.row_idx);
         EXPECT_EQ(ak.orig_to_perm_idx, to_perm);
     }
-    ASSERT_EQ(ak.orig_to_perm_direct.size(), A.row_idx.size());
-    for (std::size_t k = 0; k < A.row_idx.size(); ++k) {
-        const Int c = ak.orig_to_clean_idx[k];
-        ASSERT_EQ(ak.orig_to_perm_direct[k], c >= 0 ? to_perm[c] : -1) << "k=" << k;
+    if (ak.input_clean) {
+        // The input has the cleaned layout: no maps of its own.
+        EXPECT_EQ(ak.cleaned.col_ptr, A.col_ptr);
+        EXPECT_EQ(ak.cleaned.row_idx, A.row_idx);
+        EXPECT_TRUE(ak.orig_col_ptr.empty() && ak.orig_row_idx.empty());
+        EXPECT_TRUE(ak.orig_to_clean_idx.empty() && ak.orig_to_perm_direct.empty());
+    } else {
+        EXPECT_EQ(ak.orig_col_ptr, A.col_ptr);
+        EXPECT_EQ(ak.orig_row_idx, A.row_idx);
+        ASSERT_EQ(ak.orig_to_perm_direct.size(), A.row_idx.size());
+        for (std::size_t k = 0; k < A.row_idx.size(); ++k) {
+            const Int c = ak.orig_to_clean_idx[k];
+            ASSERT_EQ(ak.orig_to_perm_direct[k], c >= 0 ? to_perm[c] : -1) << "k=" << k;
+        }
     }
     std::vector<Int> child_ptr, child_idx, row_ptr, row_idx;
     build_children_csr(ak.supernodes, child_ptr, child_idx);

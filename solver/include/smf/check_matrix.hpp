@@ -8,7 +8,7 @@ namespace smf {
 /// Result of cleaning a lower-CSC matrix.
 struct CleanedPattern {
     CscLower          clean;             ///< Deduplicated, sorted lower CSC
-    std::vector<Int>  original_to_clean; ///< Maps original entry index -> clean entry index (-1 = removed)
+    std::vector<Int>  original_to_clean; ///< Maps original entry index -> clean entry index (-1 = removed); empty when was_clean (identity)
     int               duplicates    = 0; ///< Number of duplicate (i,j) pairs summed
     int               out_of_range  = 0; ///< Entries discarded (j<0, i<j, i>=n, j>=n)
     int               missing_diag  = 0; ///< Number of columns without a diagonal entry
