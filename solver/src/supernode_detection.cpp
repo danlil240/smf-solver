@@ -499,9 +499,29 @@ namespace smf
         return result;
     }
 
+    namespace
+    {
+        // A supernode during amalgamate_relaxed. fill: true factor entries of
+        // the columns merged so far. parent: fundamental parent. below: rows
+        // below its last column, which no merge changes. group: the survivor
+        // it ends up in, itself for a survivor (-1 until known). groups,
+        // subtree_cols: survivors and columns of its subtree.
+        struct MergeNode
+        {
+            LongInt fill;
+            Int parent;
+            Int nelim;
+            Int below;
+            Int group;
+            Int groups;
+            Int subtree_cols;
+        };
+        static_assert(sizeof(MergeNode) == 8 * sizeof(Int));
+    } // namespace
+
     std::size_t amalgamate_relaxed_work_size(Int n)
     {
-        return 16 * static_cast<std::size_t>(n) + 6;
+        return 11 * static_cast<std::size_t>(n) + 2;
     }
 
     void amalgamate_relaxed(Int n, const Int *parent, const Int *colcount, Int nemin,
@@ -515,9 +535,7 @@ namespace smf
             return;
         const auto sn = static_cast<std::size_t>(n);
 
-        // Every size-n / size-nsn temporary lives in one block (two-phase:
-        // nsn is only known after the fundamental pass): the caller's, or
-        // an own one. Only the counters below are zeroed.
+        // Every temporary lives in one block: the caller's, or an own one.
         std::vector<Int> own;
         if (work == nullptr)
         {
@@ -525,59 +543,50 @@ namespace smf
             work = own.data();
         }
         Int *nchildren = work;                 // n
-        Int *snode_of = nchildren + sn;        // n
-        Int *first = snode_of + sn;            // nsn + 1 <= n + 1
-        std::fill(nchildren, nchildren + n, 0);
+        Int *snode_at = nchildren + sn;        // n: supernode that starts at a column
+        Int *first = snode_at + sn;            // nsn + 1 <= n + 1
+        // Supernodes (nsn <= n of 8 ints), 8-byte aligned past first.
+        Int *node_base = first + sn + 1;
+        if ((reinterpret_cast<std::uintptr_t>(node_base) % alignof(MergeNode)) != 0)
+            ++node_base;
+        MergeNode *node = reinterpret_cast<MergeNode *>(node_base);
 
-        // Fundamental supernodes of the postordered numbering.
-        for (Int j = 0; j < n; ++j)
-            if (parent[static_cast<std::size_t>(j)] >= 0)
-                ++nchildren[static_cast<std::size_t>(parent[static_cast<std::size_t>(j)])];
+        // Fundamental supernodes of the postordered numbering. A column's
+        // children all precede it, so its child count is final on arrival.
+        std::fill(nchildren, nchildren + n, 0);
         Int nsn = 0;
         for (Int j = 0; j < n; ++j)
         {
-            const bool new_snode =
-                (j == 0) || (parent[static_cast<std::size_t>(j) - 1] != j) ||
-                (nchildren[static_cast<std::size_t>(j)] != 1) ||
-                (colcount[static_cast<std::size_t>(j) - 1] !=
-                 colcount[static_cast<std::size_t>(j)] + 1);
+            const bool new_snode = (j == 0) || (parent[j - 1] != j) || (nchildren[j] != 1) ||
+                                   (colcount[j - 1] != colcount[j] + 1);
             if (new_snode)
+            {
+                snode_at[j] = nsn;
                 first[nsn++] = j;
-            snode_of[static_cast<std::size_t>(j)] = nsn - 1;
+            }
+            if (parent[j] >= 0)
+                ++nchildren[parent[j]];
         }
         first[nsn] = n;
-        const auto nsz = static_cast<std::size_t>(nsn);
-        Int *swork = first + sn + 1;           // 11 nsn + 2
-        Int *sparent = swork;                  // nsn
-        Int *nelim = sparent + nsz;            // nsn
-        Int *group = nelim + nsz;              // nsn
-        Int *gparent = group + nsz;            // nsn
-        Int *ch_ptr = gparent + nsz;           // nsn + 1
-        Int *ch = ch_ptr + nsz + 1;            // nsn
-        Int *gcol_ptr = ch + nsz;              // nsn + 1
-        Int *new_id = gcol_ptr + nsz + 1;      // nsn
-        Int *post = new_id + nsz;              // nsn
-        Int *stk_node = post + nsz;            // nsn
-        Int *stk_ci = stk_node + nsz;          // nsn
-        // Per-group fill (LongInt, nsn), 8-byte aligned past stk_ci.
-        Int *fill_base = stk_ci + nsz;
-        if ((reinterpret_cast<std::uintptr_t>(fill_base) % alignof(LongInt)) != 0)
-            ++fill_base;
-        LongInt *fill = reinterpret_cast<LongInt *>(fill_base);
-        std::fill(ch_ptr, ch_ptr + nsn + 1, 0);
-        std::fill(gcol_ptr, gcol_ptr + nsn + 1, 0);
-        std::fill(sparent, sparent + nsn, -1);
         for (Int s = 0; s < nsn; ++s)
         {
-            const auto si = static_cast<std::size_t>(s);
-            nelim[si] = first[si + 1] - first[si];
-            const Int pc = parent[static_cast<std::size_t>(first[si + 1]) - 1];
-            if (pc >= 0)
-                sparent[si] = snode_of[static_cast<std::size_t>(pc)];
+            // The parent of a last column starts a supernode: were it
+            // inside one, the column before it, its only child, would be in
+            // the same supernode. Counts fall by one per column inside a
+            // supernode, which sums them in closed form.
+            const Int last = first[s + 1] - 1;
+            const Int pc = parent[last];
+            const LongInt width = first[s + 1] - first[s];
+            node[s].fill = width * colcount[last] + width * (width - 1) / 2;
+            node[s].parent = pc >= 0 ? snode_at[pc] : -1;
+            node[s].nelim = static_cast<Int>(width);
+            node[s].below = colcount[last] - 1;
+            node[s].group = s;
+            node[s].groups = 0;
+            node[s].subtree_cols = static_cast<Int>(width);
         }
 
-        // Merge bottom-up (children have smaller indices). group[s] is the
-        // supernode s was merged into; survivors point to themselves.
+        // Merge bottom-up (children have smaller indices).
         //
         // Both must have fewer than nemin columns (MA97's rule), and, as in
         // CHOLMOD's relaxed supernodes, the merged node may carry only a
@@ -589,171 +598,104 @@ namespace smf
         // bound, KKT trees of tiny supernodes doubled the factor with zeros
         // (pde_control_120: 2.46M stored values vs 1.27M), which every solve
         // then streams through.
-        for (Int s = 0; s < nsn; ++s)
-            group[static_cast<std::size_t>(s)] = s;
-        // Forced merges (keep_with_parent): a flagged column whose parent
-        // lies in another fundamental supernode is that supernode's last
-        // column (inside one, parent[j] == j + 1), so the supernode's own
-        // parent is the column's parent's supernode.
-        std::vector<std::uint8_t> forced;
-        if (keep_with_parent != nullptr)
-        {
-            forced.assign(nsz, 0);
-            for (Int j = 0; j < n; ++j)
+        const auto merges = [&](Int s, const MergeNode &c, const MergeNode &p) {
+            // Forced merges (keep_with_parent): a flagged column whose parent
+            // lies in another fundamental supernode is its supernode's last
+            // column (inside one, parent[j] == j + 1).
+            if (keep_with_parent != nullptr && keep_with_parent[first[s + 1] - 1] != 0)
+                return true;
+            if (nemin <= 1)
+                return false;
+            const bool small = c.nelim < nemin && p.nelim < nemin;
+            if (small || rule == Amalgamation::SmfPlusCholmod)
             {
-                const Int pj = parent[static_cast<std::size_t>(j)];
-                const Int sj = snode_of[static_cast<std::size_t>(j)];
-                if (keep_with_parent[static_cast<std::size_t>(j)] != 0 && pj >= 0 &&
-                    snode_of[static_cast<std::size_t>(pj)] != sj)
-                    forced[static_cast<std::size_t>(sj)] = 1;
-            }
-        }
-        if (nemin > 1 || !forced.empty())
-        {
-            std::fill(fill, fill + nsn, LongInt{0});
-            for (Int j = 0; j < n; ++j)
-                fill[static_cast<std::size_t>(snode_of[static_cast<std::size_t>(j)])] +=
-                    colcount[static_cast<std::size_t>(j)];
-            for (Int s = 0; s < nsn; ++s)
-            {
-                const auto si = static_cast<std::size_t>(s);
-                const Int p = sparent[si];
-                if (p < 0)
-                    continue;
-                const auto pi = static_cast<std::size_t>(p);
-                if (forced.empty() || forced[si] == 0)
+                const auto stored = [](LongInt cols, LongInt below) { return cols * (cols + below); };
+                const LongInt k = static_cast<LongInt>(c.nelim) + p.nelim;
+                const LongInt entries = stored(k, p.below);
+                const LongInt zeros = entries - c.fill - p.fill;
+                const LongInt added = entries - stored(c.nelim, c.below) - stored(p.nelim, p.below);
+                if (small && !(added > kAmalgamateFreeZeros &&
+                               static_cast<double>(zeros) >
+                                   kAmalgamateMaxZeroShare * static_cast<double>(entries)))
+                    return true;
+                if (rule == Amalgamation::SmfPlusCholmod)
                 {
-                    const auto stored = [&](std::size_t g, LongInt cols) {
-                        const LongInt q = colcount[static_cast<std::size_t>(first[g + 1]) - 1] - 1;
-                        return cols * (cols + q);
-                    };
-                    const LongInt k = nelim[si] + nelim[pi];
-                    const LongInt entries = stored(pi, k);
-                    const LongInt zeros = entries - fill[si] - fill[pi];
-                    const LongInt added = entries - stored(si, nelim[si]) - stored(pi, nelim[pi]);
-                    bool take = false;
-                    if (nelim[si] < nemin && nelim[pi] < nemin)
-                        take = !(added > kAmalgamateFreeZeros &&
-                                 static_cast<double>(zeros) >
-                                     kAmalgamateMaxZeroShare * static_cast<double>(entries));
-                    if (!take && rule == Amalgamation::CostModel && nemin > 1)
-                    {
-                        const LongInt qc = colcount[static_cast<std::size_t>(first[si + 1]) - 1] - 1;
-                        const LongInt qp = colcount[static_cast<std::size_t>(first[pi + 1]) - 1] - 1;
-                        take = cb_merge_pays(nelim[si], qc, nelim[pi] + qp);
-                    }
-                    if (!take && rule == Amalgamation::SmfPlusCholmod && nemin > 1)
-                    {
-                        // CHOLMOD's default relaxation (nrelax 4/16/48, zrelax
-                        // 0.8/0.1/0.05), independent of the nemin gate (nemin 1 still means
-                        // no amalgamation).
-                        const double z = static_cast<double>(zeros) / static_cast<double>(entries);
-                        take = k <= 4 || added <= 0 || (k <= 16 && z < 0.8) ||
-                               (k <= 48 && z < 0.1) || z < 0.05;
-                    }
-                    if (!take)
-                        continue;
+                    // CHOLMOD's default relaxation (nrelax 4/16/48, zrelax
+                    // 0.8/0.1/0.05), independent of the nemin gate (nemin 1 still means
+                    // no amalgamation).
+                    const double z = static_cast<double>(zeros) / static_cast<double>(entries);
+                    return k <= 4 || added <= 0 || (k <= 16 && z < 0.8) || (k <= 48 && z < 0.1) ||
+                           z < 0.05;
                 }
-                group[si] = p;
-                nelim[pi] += nelim[si];
-                fill[pi] += fill[si];
             }
-        }
-        // Resolve to survivors: a target always has a larger index than the
-        // merged node, so a descending sweep sees every target resolved.
-        for (Int s = nsn - 1; s >= 0; --s)
+            return rule == Amalgamation::CostModel &&
+                   cb_merge_pays(c.nelim, c.below, static_cast<LongInt>(p.nelim) + p.below);
+        };
+        Int ng = 0;
+        for (Int s = 0; s < nsn; ++s)
         {
-            const auto si = static_cast<std::size_t>(s);
-            group[si] = group[static_cast<std::size_t>(group[si])];
+            MergeNode &c = node[s];
+            if (c.parent < 0)
+            {
+                ng += ++c.groups;
+                continue;
+            }
+            MergeNode &p = node[c.parent];
+            if (merges(s, c, p))
+            {
+                c.group = -1;
+                p.nelim += c.nelim;
+                p.fill += c.fill;
+            }
+            else
+                ++c.groups;
+            p.groups += c.groups;
+            p.subtree_cols += c.subtree_cols;
         }
 
-        // Group tree and its children (in increasing survivor index).
-        std::fill(gparent, gparent + nsn, -1);
-        for (Int g = 0; g < nsn; ++g)
+        // Number the survivors in the postorder of their tree, roots and
+        // children in increasing index, without a search: from the last one
+        // down, each takes its place from the back of its parent's range (as
+        // etree_postorder), in groups and in columns. A merged node's parent
+        // has a larger index, so its group is known on arrival.
+        snodes.resize(static_cast<std::size_t>(ng));
+        Int *new_id = nchildren;               // nsn (nchildren is done)
+        Int *col_next = snode_at;              // nsn (snode_at is done)
+        Int root_id = ng;
+        Int root_col = n;
+        for (Int s = nsn - 1; s >= 0; --s)
         {
-            if (group[static_cast<std::size_t>(g)] != g)
-                continue;
-            const Int p = sparent[static_cast<std::size_t>(g)];
-            if (p >= 0)
+            MergeNode &x = node[s];
+            const Int g = x.parent >= 0 ? node[x.parent].group : -1; // parent group
+            if (x.group < 0)
             {
-                gparent[static_cast<std::size_t>(g)] = group[static_cast<std::size_t>(p)];
-                ++ch_ptr[static_cast<std::size_t>(gparent[static_cast<std::size_t>(g)]) + 1];
+                x.group = g;
+                continue;
             }
-        }
-        for (Int g = 0; g < nsn; ++g)
-            ch_ptr[static_cast<std::size_t>(g) + 1] += ch_ptr[static_cast<std::size_t>(g)];
-        {
-            Int *head = new_id; // free until the DFS below
-            std::copy(ch_ptr, ch_ptr + nsn, head);
-            for (Int g = 0; g < nsn; ++g)
-                if (group[static_cast<std::size_t>(g)] == g && gparent[static_cast<std::size_t>(g)] >= 0)
-                    ch[head[gparent[static_cast<std::size_t>(g)]]++] = g;
+            // In a placed group, groups and subtree_cols are the ends of the
+            // ranges still free for its children.
+            Int &id_end = g >= 0 ? node[g].groups : root_id;
+            Int &col_end = g >= 0 ? node[g].subtree_cols : root_col;
+            const Int id = id_end - 1;
+            const Int end = col_end;
+            const Int start = end - x.nelim;
+            id_end -= x.groups;
+            col_end -= x.subtree_cols;
+            snodes[static_cast<std::size_t>(id)] = {start, end, g >= 0 ? new_id[g] : -1};
+            new_id[s] = id;
+            col_next[s] = start;
+            x.groups = id;
+            x.subtree_cols = start;
         }
 
         // Columns of each group in increasing input index.
         for (Int s = 0; s < nsn; ++s)
-            gcol_ptr[static_cast<std::size_t>(group[static_cast<std::size_t>(s)]) + 1] +=
-                first[static_cast<std::size_t>(s) + 1] - first[static_cast<std::size_t>(s)];
-        for (Int g = 0; g < nsn; ++g)
-            gcol_ptr[static_cast<std::size_t>(g) + 1] += gcol_ptr[static_cast<std::size_t>(g)];
-        Int *gcols = nchildren; // nchildren is dead; reuse its n slots
         {
-            Int *head = new_id; // free until the DFS below
-            std::copy(gcol_ptr, gcol_ptr + nsn, head);
-            for (Int j = 0; j < n; ++j)
-            {
-                const Int g = group[static_cast<std::size_t>(snode_of[static_cast<std::size_t>(j)])];
-                gcols[head[g]++] = j;
-            }
-        }
-
-        // Postorder DFS of the group tree; each group's columns are emitted
-        // contiguously, which keeps the order topological.
-        std::fill(new_id, new_id + nsn, -1);
-        Int ng = 0;
-        {
-            Int top = 0;
-            for (Int g = nsn - 1; g >= 0; --g)
-                if (group[static_cast<std::size_t>(g)] == g && gparent[static_cast<std::size_t>(g)] < 0)
-                {
-                    stk_node[top] = g;
-                    stk_ci[top] = 0;
-                    ++top;
-                }
-            while (top > 0)
-            {
-                const Int g = stk_node[top - 1];
-                const Int c0 = ch_ptr[g];
-                const Int c1 = ch_ptr[g + 1];
-                const Int ci = stk_ci[top - 1];
-                if (c0 + ci < c1)
-                {
-                    stk_ci[top - 1] = ci + 1;
-                    stk_node[top] = ch[c0 + ci];
-                    stk_ci[top] = 0;
-                    ++top;
-                }
-                else
-                {
-                    new_id[g] = ng;
-                    post[ng++] = g;
-                    --top;
-                }
-            }
-        }
-
-        snodes.resize(static_cast<std::size_t>(ng));
-        Int pos = 0;
-        for (Int i = 0; i < ng; ++i)
-        {
-            const Int g = post[static_cast<std::size_t>(i)];
-            Supernode &out = snodes[static_cast<std::size_t>(i)];
-            out.col_start = pos;
-            for (Int t = gcol_ptr[static_cast<std::size_t>(g)]; t < gcol_ptr[static_cast<std::size_t>(g) + 1]; ++t)
-                order[static_cast<std::size_t>(pos++)] = gcols[static_cast<std::size_t>(t)];
-            out.col_end = pos;
-            const Int gp = gparent[static_cast<std::size_t>(g)];
-            out.parent = (gp >= 0) ? new_id[static_cast<std::size_t>(gp)] : -1;
+            const Int g = node[s].group;
+            Int pos = col_next[g];
+            for (Int j = first[s]; j < first[s + 1]; ++j)
+                order[static_cast<std::size_t>(pos++)] = j;
+            col_next[g] = pos;
         }
     }
 
