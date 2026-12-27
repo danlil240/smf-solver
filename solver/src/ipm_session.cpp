@@ -28,7 +28,9 @@ ErrorCode IpmSession::analyse(const CscLower& pattern, std::span<const double> v
   // IpmSession does its own re-analysis and checks fk_.analysis == ak_
   // identity; Solver::factor's RealizedDelays re-analysis would swap the
   // analysis behind its back, so the session always runs Predicted.
+  // Control::skip_trial_fallback would do the same.
   ctrl_.matching_trigger = MatchingTrigger::Predicted;
+  ctrl_.skip_trial_fallback = false;
   ipm_ = ipm;
   factor_ctrl_ = ctrl_;
   factor_scale_.clear();
@@ -142,6 +144,7 @@ bool IpmSession::restart(const Control& ctrl) {
   stats_ = IpmStats{};
   ctrl_ = ctrl;
   ctrl_.matching_trigger = MatchingTrigger::Predicted;  // see analyse()
+  ctrl_.skip_trial_fallback = false;
   factor_ctrl_ = ctrl_;
   factor_scale_.clear();
   expected_neg_.reset();
@@ -767,6 +770,7 @@ bool IpmSession::row_is_constraint(Int i) const {
 void IpmSession::set_control(const Control& ctrl) {
   ctrl_ = ctrl;
   ctrl_.matching_trigger = MatchingTrigger::Predicted;  // see analyse()
+  ctrl_.skip_trial_fallback = false;
   user_scale_once_ = false;
 }
 

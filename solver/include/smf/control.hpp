@@ -140,6 +140,32 @@ struct Control {
     // after a trial that rejected the matching (the plugin has no other
     // safety net for a skip).
     double         skip_trial_rescue_ratio = 16.0;
+    // Fallback of a skipped trial. With it the gate is armed at every
+    // pivot_u and for every base ordering of at most
+    // skip_trial_max_flops_per_row (no lower limit), wherever factor() can
+    // run it (skip_trial_fallback_possible). A factorization after a skip
+    // first goes through the scale-on-delay rescue (its first try stopped on
+    // its front work, then the matching scaling of its values, on the base
+    // ordering), and also takes that rescue when it ends with zero pivots.
+    // Once per analysis, when the rescaled factorization's front work passes
+    // skip_trial_fallback_ratio times the delay-free one (it stops there; or
+    // past skip_trial_fallback_early_ratio times it, when its inflation so
+    // far projects past that limit, EarlyWorkStop), or when zero pivots
+    // remain also under the scaling of an exact matching, the factored values
+    // are analysed again with the trial. If the trial adopts its matching
+    // ordering, this and every later factorization of the AnalysisKeep use
+    // that analysis (kept inside it, under a lock); if not, the base
+    // ordering stands. Negative ratio: only
+    // zero pivots lead to a new analysis. analyse() decides by its own
+    // Control: a factor() with one that cannot run the fallback, on a skip
+    // that only the fallback allowed, runs the trial first (once).
+    // The ratio separates two groups at u = 0.01: at most 5.8 on 38 rescued
+    // problems (PGLib OPF, lowThrust, ncvxqp9, c-*), where the base ordering
+    // is still the faster one, and 9.6 to 10.9 on CONT-100, CONT-101 and
+    // pde_control_120, where the matching ordering has next to no delays.
+    bool           skip_trial_fallback = false;
+    double         skip_trial_fallback_ratio = 7.0;
+    double         skip_trial_fallback_early_ratio = 1.0;
 
     // Scaling
     ScalingMethod  scaling       = ScalingMethod::Auto;
@@ -767,5 +793,13 @@ struct Control {
     // Diagnostics / logging
     int            print_level   = 0;
 };
+
+/// Whether factor() under `ctrl` can run the rescue and the new analysis that
+/// Control::skip_trial_fallback relies on: ScalingMethod::Auto, threshold
+/// pivoting with no static pivoting, delay budget or max_negative_pivots, the
+/// rescue for that pivot_u not switched off, not the legacy tree_parallel
+/// engine. False with the switch off. The IPOPT plugin scales itself (None or
+/// UserSupplied), so it never applies there.
+bool skip_trial_fallback_possible(const Control &ctrl);
 
 } // namespace smf

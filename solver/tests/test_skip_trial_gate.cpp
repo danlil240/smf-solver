@@ -9,6 +9,7 @@
 #include "smf/control.hpp"
 #include "smf/factor_indef.hpp"
 #include "smf/info.hpp"
+#include "smf/ipm_session.hpp"
 #include "smf/scaling_matching.hpp"
 #include "smf/solver.hpp"
 #include "smf/types.hpp"
@@ -16,10 +17,13 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <limits>
 #include <random>
+#include <span>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -418,6 +422,473 @@ TEST(SkipTrialGate, DeterministicAcrossThreadCounts) {
                 EXPECT_EQ(r.ifac.delayed_pivots, first.ifac.delayed_pivots) << "threads " << threads;
                 EXPECT_EQ(r.ifac.num_negative, first.ifac.num_negative);
                 EXPECT_EQ(r.x, first.x) << "threads " << threads;
+            }
+        }
+    }
+}
+
+// ---- Control::skip_trial_fallback ----
+
+namespace {
+
+// The default track (u = 0.01) with the fallback on.
+Control fallback_control(int threads) {
+    Control c = ipopt_control(threads);
+    c.pivot_u = 0.01;
+    c.skip_trial_gate = true;
+    c.skip_trial_max_flops_per_row = kInf;
+    c.skip_trial_fallback = true;
+    return c;
+}
+
+// KKT of a control problem on a g x g grid, [M K; K 0]: a state and a
+// constraint per grid point, K the 5-point operator (diagonal kdiag), M the
+// weight h of the states. With h tiny neither block can be pivoted alone: a
+// state and its constraint must be eliminated together, whatever the scaling.
+CscLower control_kkt(int g, double kdiag, double h) {
+    const Int nx = g * g;
+    CscLower A;
+    A.n = 2 * nx;
+    A.col_ptr.push_back(0);
+    for (Int j = 0; j < nx; ++j) {
+        const Int x = j % g, y = j / g;
+        const auto put = [&](Int i, double v) {
+            A.row_idx.push_back(i);
+            A.values.push_back(v);
+        };
+        put(j, h);
+        if (y > 0) put(nx + j - g, -1.0);
+        if (x > 0) put(nx + j - 1, -1.0);
+        put(nx + j, kdiag);
+        if (x + 1 < g) put(nx + j + 1, -1.0);
+        if (y + 1 < g) put(nx + j + g, -1.0);
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    for (Int j = 0; j < nx; ++j) {
+        A.row_idx.push_back(nx + j);
+        A.values.push_back(0.0);
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
+// A with rows and columns `first`, first + step, ... scaled by d.
+CscLower with_scaled_rows(CscLower A, Int first, Int step, double d) {
+    const auto f = [&](Int i) { return i >= first && (i - first) % step == 0 ? d : 1.0; };
+    for (Int j = 0; j < A.n; ++j)
+        for (Int q = A.col_ptr[j]; q < A.col_ptr[j + 1]; ++q) A.values[q] *= f(A.row_idx[q]) * f(j);
+    return A;
+}
+
+// opf_like_kkt with constraint row n_x + 1 made a copy of row n_x: singular.
+CscLower repeated_constraint_kkt(int n_x, int m) {
+    const CscLower K = opf_like_kkt(n_x, m, 7);
+    CscLower A;
+    A.n = K.n;
+    A.col_ptr.push_back(0);
+    for (Int j = 0; j < K.n; ++j) {
+        for (Int q = K.col_ptr[j]; q < K.col_ptr[j + 1]; ++q) {
+            const Int i = K.row_idx[q];
+            if (i == n_x + 1 && j < n_x) continue;
+            A.row_idx.push_back(i);
+            A.values.push_back(K.values[q]);
+            if (i == n_x && j < n_x) {
+                A.row_idx.push_back(n_x + 1);
+                A.values.push_back(K.values[q]);
+            }
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
+double omega_of(const CscLower &A, const std::vector<double> &x) {
+    return smf::bench::validate(A, rhs_ones(A), x, 1).omega;
+}
+
+} // namespace
+
+TEST(SkipTrialFallback, OffByDefaultAndOnlyWhereItCanRun) {
+    Control c;
+    EXPECT_FALSE(c.skip_trial_fallback);
+    EXPECT_FALSE(skip_trial_fallback_possible(c));
+    c = fallback_control(1);
+    EXPECT_TRUE(skip_trial_fallback_possible(c));
+    const CscLower A = opf_like_kkt(10000, 1000, 7);
+    EXPECT_TRUE(run(A, c).ia.matching_trial_skipped);
+
+    std::vector<Control> no(6, c);
+    no[0].scaling = ScalingMethod::None;  // the IPOPT plugin's
+    no[1].pivoting = Pivoting::Static;
+    no[2].static_pivot_tol = 1e-8;
+    no[3].max_negative_pivots = 5000;
+    no[4].scale_on_delay_ratio = -1.0;
+    no[5].skip_trial_fallback = false;
+    for (std::size_t k = 0; k < no.size(); ++k) {
+        EXPECT_FALSE(skip_trial_fallback_possible(no[k])) << k;
+        Info ia;
+        Solver s;
+        const auto ak = s.analyse(A, no[k], ia);
+        ASSERT_NE(ak, nullptr);
+        EXPECT_FALSE(ia.matching_trial_skipped) << k;
+        EXPECT_NE(ia.matching_trial, MatchingTrial::None) << k;
+    }
+    // IpmSession keeps its own analysis: never there.
+    IpmSession ses;
+    ASSERT_EQ(ses.analyse(A, A.values, c, IpmControl{}), ErrorCode::Success);
+    (void)ses.factor(A.values);
+    ASSERT_NE(ses.analysis_keep(), nullptr);
+    EXPECT_FALSE(ses.analysis_keep()->matching_trial_skipped);
+}
+
+// A factorization under a Control that cannot run the fallback, on a skip
+// that only the fallback allowed: the trial runs first, and the result is
+// that of an analysis that had not skipped it.
+TEST(SkipTrialFallback, AFactorizationThatCannotFallBackGetsTheTrial) {
+    const CscLower cascade = control_kkt(80, 4.1, 1e-9);
+    const CscLower zeros = with_scaled_rows(opf_like_kkt(10000, 1000, 7), 0, 500, 1e-11);
+    for (const CscLower *A : {&cascade, &zeros}) {
+        const Control on = fallback_control(1);
+        Control gate_off = on;
+        gate_off.skip_trial_gate = false;
+        std::vector<Control> no(6, on);
+        no[0].scaling = ScalingMethod::Matching;
+        no[1].pivoting = Pivoting::Static;
+        no[2].static_pivot_tol = 1e-8;
+        no[3].max_negative_pivots = A->n;
+        no[4].scale_on_delay_ratio = -1.0;
+        no[5].skip_trial_fallback = false;
+        Solver s;
+        Info ir;
+        const auto ref = s.analyse(*A, gate_off, ir);
+        ASSERT_NE(ref, nullptr);
+        for (std::size_t k = 0; k < no.size(); ++k) {
+            Info ia, i1, i2, j1;
+            const auto ak = s.analyse(*A, on, ia);
+            ASSERT_NE(ak, nullptr);
+            ASSERT_TRUE(ia.matching_trial_skipped);
+            EXPECT_TRUE(ak->skip_fallback->owed);
+            FactorKeep f1, f2, g1;
+            const FactorStatus want = s.factor(*ref, no[k], j1, g1);
+            EXPECT_EQ(s.factor(*ak, no[k], i1, f1), want) << k;
+            EXPECT_EQ(i1.skip_trial_fallbacks, 1) << k;
+            EXPECT_EQ(i1.ordering_used, ir.ordering_used) << k;
+            EXPECT_EQ(i1.num_negative, j1.num_negative) << k;
+            EXPECT_EQ(i1.num_zero, j1.num_zero) << k;
+            EXPECT_EQ(i1.delayed_pivots, j1.delayed_pivots) << k;
+            EXPECT_EQ(factor_by_steps(f1), factor_by_steps(g1)) << k;
+            // Once per analysis; a factorization that can fall back takes it too.
+            EXPECT_EQ(s.factor(*ak, on, i2, f2), FactorStatus::Success) << k;
+            EXPECT_EQ(i2.skip_trial_fallbacks, 0) << k;
+            EXPECT_EQ(i2.num_zero, 0) << k;
+        }
+    }
+    // A skip the plain gate makes too: nothing is owed.
+    Control ipopt = fallback_control(1);
+    ipopt.pivot_u = 1e-8;
+    ipopt.skip_trial_min_flops_per_row = 0.0;
+    Solver s;
+    Info ia, i1;
+    const auto ak = s.analyse(cascade, ipopt, ia);
+    ASSERT_NE(ak, nullptr);
+    ASSERT_TRUE(ia.matching_trial_skipped);
+    EXPECT_FALSE(ak->skip_fallback->owed);
+    ipopt.skip_trial_fallback = false;
+    FactorKeep f1;
+    (void)s.factor(*ak, ipopt, i1, f1);
+    EXPECT_EQ(i1.skip_trial_fallbacks, 0);
+}
+
+// A skip that stands: no rescue, no new analysis, the trial's inertia.
+TEST(SkipTrialFallback, ASkipThatNeedsNothingStands) {
+    const CscLower A = opf_like_kkt(10000, 1000, 7);
+    for (int threads : {1, 4}) {
+        const Control on = fallback_control(threads);
+        Control off = on;
+        off.skip_trial_gate = false;
+        const RunResult ref = run(A, off), r = run(A, on);
+        ASSERT_TRUE(r.ia.matching_trial_skipped);
+        EXPECT_EQ(r.st, FactorStatus::Success);
+        EXPECT_EQ(r.ifac.skip_trial_fallbacks, 0);
+        EXPECT_EQ(r.ifac.delay_rescales, 0);
+        EXPECT_EQ(r.fk.analysis, r.ak.get());
+        EXPECT_FALSE(r.ak->skip_fallback->decided);
+        EXPECT_EQ(r.ifac.num_negative, ref.ifac.num_negative);
+        EXPECT_LE(omega_of(A, r.x), 1e-10);
+    }
+}
+
+// A delay cascade that the matching scaling does not cure: the first try and
+// the rescaled factorization stop on their front work, the values are
+// analysed again and the trial's ordering is used from then on, also by a
+// factorization of other values into another FactorKeep.
+TEST(SkipTrialFallback, CascadeFallsBackToTheTrialsOrdering) {
+    const CscLower A = control_kkt(80, 4.1, 1e-9);
+    for (int threads : {1, 4}) {
+        const Control on = fallback_control(threads);
+        Control off = on, bare = on;
+        off.skip_trial_gate = false;
+        bare.skip_trial_fallback_ratio = -1.0;
+        const RunResult ref = run(A, off), b = run(A, bare);
+        std::printf("[SkipTrialFallback] trial: %d delays, work %.3g; rescaled only: %d delays, work %.3g (%.1fx)\n",
+                    ref.ifac.delayed_pivots, ref.ifac.front_work, b.ifac.delayed_pivots, b.ifac.front_work,
+                    b.ifac.front_work / delay_free_front_work(*b.ak));
+        ASSERT_EQ(ref.ia.ordering_used, static_cast<int>(OrderingMethod::Matching));
+        ASSERT_GT(b.ifac.front_work, on.skip_trial_fallback_ratio * delay_free_front_work(*b.ak));
+
+        const RunResult r = run(A, on);
+        ASSERT_TRUE(r.ia.matching_trial_skipped);
+        EXPECT_EQ(r.st, FactorStatus::Success);
+        EXPECT_EQ(r.ifac.skip_trial_fallbacks, 1);
+        EXPECT_EQ(r.ifac.ordering_used, static_cast<int>(OrderingMethod::Matching));
+        ASSERT_NE(r.ak->skip_fallback->analysis, nullptr);
+        EXPECT_EQ(r.fk.analysis, r.ak->skip_fallback->analysis.get());
+        EXPECT_EQ(r.fk.analysis->perm, ref.ak->perm);
+        EXPECT_EQ(r.ifac.delayed_pivots, ref.ifac.delayed_pivots);
+        EXPECT_EQ(r.ifac.num_negative, ref.ifac.num_negative);
+        EXPECT_EQ(r.ifac.num_zero, 0);
+        EXPECT_EQ(factor_by_steps(r.fk), factor_by_steps(ref.fk));
+        EXPECT_EQ(r.x, ref.x);
+        EXPECT_GE(r.ifac.factor_seconds, r.ifac.delay_try_seconds + r.ifac.delay_matching_seconds);
+
+        CscLower A2 = A;
+        for (double &v : A2.values) v *= 1.5;
+        Solver s;
+        Info i2, si;
+        FactorKeep fk2;
+        NumericWorkspace ws;
+        ASSERT_EQ(s.factor(*r.ak, std::span<const double>(A2.values), on, i2, fk2, ws), FactorStatus::Success);
+        EXPECT_EQ(i2.skip_trial_fallbacks, 0);
+        EXPECT_EQ(fk2.analysis, r.fk.analysis);
+        EXPECT_EQ(i2.num_negative, ref.ifac.num_negative);
+        std::vector<double> x = rhs_ones(A2);
+        ASSERT_EQ(s.solve(fk2, on, si, x.data(), static_cast<int>(A.n)), 0);
+        EXPECT_LE(omega_of(A2, x), 1e-8);
+    }
+}
+
+// The new analysis is of the factored values when they are not the analysed
+// ones; its scale is then not taken for the analysed values' own.
+TEST(SkipTrialFallback, FallsBackOnLaterValues) {
+    const CscLower A = control_kkt(80, 4.1, 1e-9);
+    CscLower easy = A;
+    for (Int j = 0; j < A.n; ++j) easy.values[easy.col_ptr[j]] = j < A.n / 2 ? 10.0 : -1e-9;
+    const Control on = fallback_control(1);
+    Solver s;
+    Info ia, i1, i2, si;
+    const auto ak = s.analyse(easy, on, ia);
+    ASSERT_NE(ak, nullptr);
+    ASSERT_TRUE(ia.matching_trial_skipped);
+    FactorKeep fk;
+    NumericWorkspace ws;
+    ASSERT_EQ(s.factor(*ak, std::span<const double>(A.values), on, i1, fk, ws), FactorStatus::Success);
+    EXPECT_EQ(i1.skip_trial_fallbacks, 1);
+    ASSERT_NE(ak->skip_fallback->analysis, nullptr);
+    EXPECT_TRUE(ak->skip_fallback->analysis->matching_scale_partial);
+    EXPECT_EQ(i1.num_negative, A.n / 2);
+    std::vector<double> x = rhs_ones(A);
+    ASSERT_EQ(s.solve(fk, on, si, x.data(), static_cast<int>(A.n)), 0);
+    EXPECT_LE(omega_of(A, x), 1e-8);
+    // The analysed values, through the overload that reads them from the keep.
+    ASSERT_EQ(s.factor(*ak, on, i2, fk), FactorStatus::Success);
+    x = rhs_ones(easy);
+    ASSERT_EQ(s.solve(fk, on, si, x.data(), static_cast<int>(A.n)), 0);
+    EXPECT_LE(omega_of(easy, x), 1e-8);
+}
+
+// Zero pivots that only the missing scaling makes: rows small enough that
+// their pivots fall below Control::small_pivot.
+TEST(SkipTrialFallback, FalseZeroPivotsAreRedone) {
+    const CscLower A = with_scaled_rows(opf_like_kkt(10000, 1000, 7), 0, 500, 1e-11);
+    const Int m = 1000;
+    for (double u : {0.01, 1e-8}) {
+        Control on = fallback_control(1);
+        on.pivot_u = u;
+        Control bare = on;
+        bare.skip_trial_fallback = false;
+        bare.skip_trial_max_pivot_u = 1.0;
+        bare.skip_trial_min_flops_per_row = 0.0;
+        const RunResult b = run(A, bare);
+        ASSERT_TRUE(b.ia.matching_trial_skipped);
+        ASSERT_EQ(b.st, FactorStatus::Singular) << "premise: zero pivots without the fallback, u = " << u;
+        ASSERT_EQ(b.ifac.delay_rescales, 0);
+        const RunResult r = run(A, on);
+        ASSERT_TRUE(r.ia.matching_trial_skipped);
+        EXPECT_EQ(r.st, FactorStatus::Success) << u;
+        EXPECT_EQ(r.ifac.num_zero, 0);
+        EXPECT_EQ(r.ifac.num_negative, m);
+        EXPECT_EQ(r.ifac.delay_rescales, 1);
+        EXPECT_EQ(r.ifac.skip_trial_fallbacks, 0);
+        // Another FactorKeep of the same analysis gets the check too.
+        Solver s;
+        Info i2;
+        FactorKeep fk2;
+        EXPECT_EQ(s.factor(*r.ak, on, i2, fk2), FactorStatus::Success) << u;
+        EXPECT_EQ(i2.num_negative, m);
+        EXPECT_LE(smf::bench::validate(A, rhs_ones(A), r.x, 1).eta_inf, 1e-10);
+    }
+}
+
+// A singular matrix stays singular, with the trial's inertia, and pays for
+// the check once: also where the trial has already kept the base ordering.
+TEST(SkipTrialFallback, ASingularMatrixIsCheckedOnce) {
+    const CscLower A = repeated_constraint_kkt(10000, 1000);
+    const Control on = fallback_control(1);
+    Control off = on;
+    off.skip_trial_gate = false;
+    const RunResult ref = run(A, off);
+    ASSERT_EQ(ref.st, FactorStatus::Singular);
+    RunResult r = run(A, on);
+    ASSERT_TRUE(r.ia.matching_trial_skipped);
+    EXPECT_EQ(r.st, FactorStatus::Singular);
+    EXPECT_EQ(r.ifac.num_zero, ref.ifac.num_zero);
+    EXPECT_EQ(r.ifac.num_negative, ref.ifac.num_negative);
+    EXPECT_EQ(r.ifac.skip_trial_fallbacks, 1);
+    EXPECT_TRUE(r.ak->skip_fallback->decided);
+
+    Solver s;
+    Info ia;
+    const auto ak = s.analyse(A, on, ia);
+    ASSERT_NE(ak, nullptr);
+    ASSERT_TRUE(ia.matching_trial_skipped);
+    ak->skip_fallback->decided = true;
+    for (int k = 0; k < 2; ++k) {
+        Info i;
+        FactorKeep fk;
+        EXPECT_EQ(s.factor(*ak, on, i, fk), FactorStatus::Singular) << k;
+        EXPECT_EQ(i.num_zero, ref.ifac.num_zero) << k;
+        EXPECT_EQ(i.num_negative, ref.ifac.num_negative) << k;
+        EXPECT_EQ(i.skip_trial_fallbacks, 0) << k;
+        EXPECT_EQ(i.delay_rescales, k == 0 ? 1 : 0) << k;
+        EXPECT_EQ(ak->skip_fallback->confirmed_zeros, ref.ifac.num_zero) << k;
+    }
+}
+
+// Confirmed zero pivots are those of the confirmed values: other values of
+// the same analysis with as many false ones are checked again.
+TEST(SkipTrialFallback, ConfirmedZerosBelongToTheirValues) {
+    const CscLower A = repeated_constraint_kkt(10000, 1000);
+    const Control on = fallback_control(1);
+    Solver s;
+    Info ia, i1, i2;
+    const auto ak = s.analyse(A, on, ia);
+    ASSERT_NE(ak, nullptr);
+    ASSERT_TRUE(ia.matching_trial_skipped);
+    ak->skip_fallback->decided = true;
+    NumericWorkspace ws;
+    FactorKeep f1, f2;
+    ASSERT_EQ(s.factor(*ak, on, i1, f1), FactorStatus::Singular);
+    ASSERT_EQ(i1.num_zero, 1);
+    ASSERT_EQ(ak->skip_fallback->confirmed_zeros, 1);
+
+    // The repeated constraint made independent, and row 0 scaled down.
+    CscLower B = A;
+    bool changed = false;
+    for (Int j = 0; j < 10000 && !changed; ++j)
+        for (Int q = B.col_ptr[j]; q < B.col_ptr[j + 1]; ++q)
+            if (B.row_idx[q] == 10001) {
+                B.values[q] *= 3.0;
+                changed = true;
+                break;
+            }
+    ASSERT_TRUE(changed);
+    B = with_scaled_rows(std::move(B), 0, B.n, 1e-11);
+    Control bare = on;
+    bare.skip_trial_fallback = false;  // decided: goes without the check
+    Info ib;
+    FactorKeep fb;
+    ASSERT_EQ(s.factor(*ak, std::span<const double>(B.values), bare, ib, fb, ws), FactorStatus::Singular);
+    ASSERT_EQ(ib.num_zero, 1) << "premise: as many false zero pivots as confirmed ones";
+    EXPECT_EQ(s.factor(*ak, std::span<const double>(B.values), on, i2, f2, ws), FactorStatus::Success);
+    EXPECT_EQ(i2.num_zero, 0);
+    EXPECT_EQ(i2.num_negative, 1000);
+}
+
+// A trial that keeps the base ordering: the stopped factorization is run to
+// the end, with the exact matching's scale if the trial has one (search
+// budget -1), else the rescue's (budget 0: rejected on the initial matching).
+TEST(SkipTrialFallback, ARejectingTrialKeepsTheBaseOrdering) {
+    const CscLower A = opf_like_kkt(6000, 5000, 7);
+    for (double budget : {-1.0, 0.0}) {
+        std::vector<double> x1;
+        for (int threads : {1, 2, 4}) {
+            Control on = fallback_control(threads);
+            on.deterministic = true;
+            on.matching_search_budget = budget;
+            Control off = on;
+            off.skip_trial_gate = false;
+            const RunResult ref = run(A, off);
+            ASSERT_EQ(ref.ia.matching_trial, budget < 0.0 ? MatchingTrial::Exact : MatchingTrial::RejectedInitial);
+            ASSERT_TRUE(ref.ak->matching_rejected);
+            on.scale_on_delay_ratio = 1e-3;  // both limits trip at once
+            on.skip_trial_fallback_ratio = 1e-3;
+            const RunResult r = run(A, on);
+            ASSERT_TRUE(r.ia.matching_trial_skipped);
+            EXPECT_EQ(r.st, FactorStatus::Success);
+            EXPECT_EQ(r.ifac.skip_trial_fallbacks, 1);
+            EXPECT_TRUE(r.ak->skip_fallback->decided);
+            EXPECT_EQ(r.ak->skip_fallback->analysis, nullptr);
+            EXPECT_EQ(r.fk.analysis, r.ak.get());
+            EXPECT_EQ(r.ifac.scaling_used, static_cast<int>(ScalingMethod::Matching));
+            EXPECT_EQ(r.ifac.num_negative, ref.ifac.num_negative);
+            EXPECT_EQ(r.ifac.num_zero, 0);
+            EXPECT_GE(r.ifac.factor_seconds, r.ifac.delay_try_seconds + r.ifac.delay_matching_seconds);
+            EXPECT_LE(omega_of(A, r.x), 1e-8);
+            if (threads == 1)
+                x1 = r.x;
+            else
+                EXPECT_EQ(r.x, x1) << threads;
+        }
+    }
+}
+
+// Two threads that factor one analysis share what the first fallback finds.
+TEST(SkipTrialFallback, ConcurrentFactorizationsOfOneAnalysis) {
+    const CscLower A = control_kkt(80, 4.1, 1e-9);
+    const Control on = fallback_control(1);
+    Solver s;
+    Info ia;
+    const auto ak = s.analyse(A, on, ia);
+    ASSERT_NE(ak, nullptr);
+    Info inf[2];
+    FactorKeep fk[2];
+    FactorStatus st[2];
+    {
+        std::vector<std::thread> th;
+        for (int t = 0; t < 2; ++t)
+            th.emplace_back([&, t] { st[t] = Solver().factor(*ak, on, inf[t], fk[t]); });
+        for (auto &t : th) t.join();
+    }
+    EXPECT_EQ(inf[0].skip_trial_fallbacks + inf[1].skip_trial_fallbacks, 1);
+    for (int t = 0; t < 2; ++t) {
+        EXPECT_EQ(st[t], FactorStatus::Success);
+        EXPECT_EQ(fk[t].analysis, ak->skip_fallback->analysis.get());
+        EXPECT_EQ(inf[t].num_negative, A.n / 2);
+    }
+}
+
+// In deterministic mode the stops, the new analysis and the solution do not
+// depend on the thread count.
+TEST(SkipTrialFallback, DeterministicAcrossThreadCounts) {
+    for (const CscLower &A : {control_kkt(80, 4.1, 1e-9), scaled_kkt(100, 1500, 4.0, 6.0, -0.1)}) {
+        for (double u : {0.01, 1e-8}) {
+            RunResult first;
+            for (int threads : {1, 2, 4}) {
+                Control c = fallback_control(threads);
+                c.pivot_u = u;
+                c.deterministic = true;
+                RunResult r = run(A, c);
+                ASSERT_EQ(r.st, FactorStatus::Success);
+                if (threads == 1) {
+                    first = std::move(r);
+                    continue;
+                }
+                EXPECT_EQ(r.ifac.skip_trial_fallbacks, first.ifac.skip_trial_fallbacks) << threads;
+                EXPECT_EQ(r.ifac.delay_rescales, first.ifac.delay_rescales) << threads;
+                EXPECT_EQ(r.ifac.delay_early_stops, first.ifac.delay_early_stops) << threads;
+                EXPECT_EQ(r.ifac.delayed_pivots, first.ifac.delayed_pivots) << threads;
+                EXPECT_EQ(r.fk.analysis->perm, first.fk.analysis->perm) << threads;
+                EXPECT_EQ(r.x, first.x) << threads;
             }
         }
     }
