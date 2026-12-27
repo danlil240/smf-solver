@@ -380,6 +380,9 @@ public:
         stats_.delay_try_ms = info.delay_try_seconds * 1e3;
         stats_.delay_matching_ms = info.delay_matching_seconds * 1e3;
         stats_.skip_trial_rescues = info.skip_trial_rescues;
+        stats_.skip_trial_fallbacks = info.skip_trial_fallbacks;
+        const double free_work = fk_.analysis != nullptr ? delay_free_front_work(*fk_.analysis) : 0.0;
+        stats_.work_ratio = free_work > 0.0 ? info.front_work / free_work : 0.0;
         stats_.slack_armed = info.slack_pairs > 0 ? 1 : 0;
         stats_.slack_fallbacks = info.slack_fallbacks;
         stats_.threads_used = info.threads_used;

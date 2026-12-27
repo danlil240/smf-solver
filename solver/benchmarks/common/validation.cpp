@@ -180,6 +180,8 @@ std::string RunRecord::to_json_line() const {
     if (trial_skipped >= 0) oss << "\"trial_skipped\":" << trial_skipped << ",";
     if (gate_flops_per_row >= 0) oss << "\"gate_flops_per_row\":" << gate_flops_per_row << ",";
     if (skip_trial_rescues >= 0) oss << "\"skip_trial_rescues\":" << skip_trial_rescues << ",";
+    if (skip_trial_fallbacks >= 0) oss << "\"skip_trial_fallbacks\":" << skip_trial_fallbacks << ",";
+    if (work_ratio >= 0) oss << "\"work_ratio\":" << work_ratio << ",";
     if (mc64_cascade_scales >= 0) oss << "\"mc64_cascade_scales\":" << mc64_cascade_scales << ",";
     if (slack_armed >= 0) oss << "\"slack_armed\":" << slack_armed << ",";
     if (slack_fallbacks >= 0) oss << "\"slack_fallbacks\":" << slack_fallbacks << ",";

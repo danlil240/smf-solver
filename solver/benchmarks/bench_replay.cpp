@@ -852,6 +852,11 @@ int main(int argc, char **argv) {
     if (const char *e = std::getenv("SMF_BENCH_SKIP_TRIAL_FLR_MIN")) ctrl.skip_trial_min_flops_per_row = std::atof(e);
     if (const char *e = std::getenv("SMF_BENCH_SKIP_TRIAL_FLR_MAX")) ctrl.skip_trial_max_flops_per_row = std::atof(e);
     if (const char *e = std::getenv("SMF_BENCH_SKIP_TRIAL_RESCUE")) ctrl.skip_trial_rescue_ratio = std::atof(e);
+    // SMF_BENCH_SKIP_FALLBACK = 0 | 1 (Control::skip_trial_fallback) and
+    // SMF_BENCH_SKIP_FALLBACK_RATIO, _EARLY (double): its limits.
+    if (const char *e = std::getenv("SMF_BENCH_SKIP_FALLBACK")) ctrl.skip_trial_fallback = std::atoi(e) != 0;
+    if (const char *e = std::getenv("SMF_BENCH_SKIP_FALLBACK_RATIO")) ctrl.skip_trial_fallback_ratio = std::atof(e);
+    if (const char *e = std::getenv("SMF_BENCH_SKIP_FALLBACK_EARLY")) ctrl.skip_trial_fallback_early_ratio = std::atof(e);
     // SMF_BENCH_CACHE_INVERSE_DIAG = 0 | 1 (Control::cache_inverse_diag).
     if (const char *e = std::getenv("SMF_BENCH_CACHE_INVERSE_DIAG")) ctrl.cache_inverse_diag = std::atoi(e) != 0;
     // SMF_BENCH_SMALL_SOLVE = 0 | 1 (Control::small_solve_kernels).
@@ -942,6 +947,8 @@ int main(int argc, char **argv) {
         double seq_delay_try_ms = 0.0;       // summed over the steps, like seq_delay_rescales
         double seq_delay_matching_ms = 0.0;
         int seq_skip_trial_rescues = 0;
+        int seq_skip_trial_fallbacks = 0;
+        double seq_work_ratio = 0.0;
         int seq_mc64_cascade_scales = -1;  // ipopt-plugin track only
         int seq_slack_armed = 0;
         int seq_slack_fallbacks = 0;
@@ -973,6 +980,8 @@ int main(int argc, char **argv) {
                 seq_delay_try_ms += adapter->stats().delay_try_ms;
                 seq_delay_matching_ms += adapter->stats().delay_matching_ms;
                 seq_skip_trial_rescues += adapter->stats().skip_trial_rescues;
+                seq_skip_trial_fallbacks += adapter->stats().skip_trial_fallbacks;
+                seq_work_ratio = std::max(seq_work_ratio, adapter->stats().work_ratio);
                 if (adapter->stats().mc64_answer >= 0)
                     seq_mc64_cascade_scales =
                         std::max(seq_mc64_cascade_scales, 0) + (adapter->stats().mc64_answer == 3 ? 1 : 0);
@@ -1080,6 +1089,8 @@ int main(int argc, char **argv) {
             rec.trial_skipped = st.trial_skipped;
             rec.gate_flops_per_row = st.trial_skipped >= 0 ? st.gate_flops_per_row : -1.0;
             rec.skip_trial_rescues = seq_skip_trial_rescues;
+            rec.skip_trial_fallbacks = seq_skip_trial_fallbacks;
+            rec.work_ratio = seq_work_ratio;
             rec.mc64_cascade_scales = seq_mc64_cascade_scales;
             rec.slack_armed = seq_slack_armed;
             rec.slack_fallbacks = seq_slack_fallbacks;
@@ -1187,6 +1198,8 @@ int main(int argc, char **argv) {
             rec.trial_skipped = st.trial_skipped;
             rec.gate_flops_per_row = st.trial_skipped >= 0 ? st.gate_flops_per_row : -1.0;
             rec.skip_trial_rescues = st.skip_trial_rescues;
+            rec.skip_trial_fallbacks = st.skip_trial_fallbacks;
+            rec.work_ratio = st.work_ratio;
             rec.slack_armed = st.slack_armed;
             rec.slack_fallbacks = st.slack_fallbacks;
             rec.refine_iterations = st.refine_iterations;
