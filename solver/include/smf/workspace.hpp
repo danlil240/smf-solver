@@ -60,9 +60,8 @@ struct NumericWorkspace {
     std::vector<double> clean_values;
     std::vector<double> perm_values;
     /// Control::zero_pivot_tol: the factorization counts the pivots that are
-    /// tiny_pivot() by these in SerialFactorStats::tiny_pivots; 0: off.
+    /// vanishing_pivot() by this in SerialFactorStats::tiny_pivots; 0: off.
     double tiny_pivot_below = 0.0;
-    double tiny_pivot_tol = 0.0;
     /// Control::parallel_value_prep: whether the analysis' original-to-
     /// cleaned map hits every cleaned slot at most once (no duplicate input
     /// entries), so its scatter can run over ranges; checked once per analysis.

@@ -1025,7 +1025,7 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
     diag.resize(static_cast<std::size_t>(de - diag.data()));
     if (ws.tiny_pivot_below > 0.0)
       for (std::size_t i = diag0; i < diag.size(); ++i)
-        st.tiny_pivots += tiny_pivot(diag[i], ws.tiny_pivot_below, ws.tiny_pivot_tol) ? 1 : 0;
+        st.tiny_pivots += vanishing_pivot(diag[i], ws.tiny_pivot_below) ? 1 : 0;
     copy_tags(tags, fkeep.pivot_types[si], static_cast<std::size_t>(p_store));
   }
   fkeep.factor_col_ptr[si] = static_cast<LongInt>(P.fo);

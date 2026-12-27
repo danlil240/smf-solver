@@ -1344,6 +1344,40 @@ TEST(DelayedPivots, RoundoffPivotsWithoutContinueOnSingular) {
     }
 }
 
+// A rounding error inside a 2x2 pivot that stays regular without it is not
+// worth a second factorization: it would end with the same pivots, not with a
+// zero (kkt_nsct at u = 1e-8 took twice the factor time for that). Column 0
+// leaves 2^-10 of 2^40 in a_11, below the tolerance, and the 2x2 pivot of
+// columns 1 and 2 has a determinant of 1e-16 relative to its largest entry;
+// but eliminating that entry leaves 3e-3, far above the zero threshold.
+TEST(DelayedPivots, RoundoffInsideRegularPivotIsNotFactoredAgain) {
+    CscLower A;
+    A.n = 3;
+    A.col_ptr = {0, 2, 4, 5};
+    A.row_idx = {0, 1, 1, 2, 2};
+    A.values = {1.0, std::ldexp(1.0, 20), std::ldexp(1.0, 40) + std::ldexp(1.0, -10), std::ldexp(1.0, 17),
+                -std::ldexp(1.0, 43)};
+    const Int order[] = {0, 1, 2};
+    Control ctrl;
+    ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+    ctrl.ordering = OrderingMethod::UserSupplied;
+    ctrl.user_perm = order;
+    ctrl.scaling = ScalingMethod::None;
+    ctrl.pivot_u = 1e-8;
+    ctrl.continue_on_singular = true;
+    Solver solver;
+    Info info;
+    auto ak = solver.analyse(A, ctrl, info);
+    ASSERT_NE(ak.get(), nullptr);
+    FactorKeep fk;
+    EXPECT_EQ(solver.factor(*ak, ctrl, info, fk), FactorStatus::Success);
+    EXPECT_EQ(info.roundoff_refactors, 0);
+    EXPECT_EQ(info.num_zero, 0);
+    ASSERT_EQ(fk.diag().size(), 2u);
+    EXPECT_EQ(fk.diag()[1].tag, 2);
+    EXPECT_EQ(fk.diag()[1].d00, std::ldexp(1.0, -10));
+}
+
 // The tolerance follows the smallest column, not the largest value: a column
 // of small values beside huge ones is not zero.
 TEST(DelayedPivots, SmallColumnsBesideHugeOnesAreNotZero) {

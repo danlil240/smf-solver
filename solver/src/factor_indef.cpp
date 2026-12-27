@@ -109,19 +109,24 @@ bool factor_solves(const FactorKeep &fkeep, const std::vector<const DiagSolveEnt
 
 // Control::zero_pivot_tol: the threshold below which a second factorization
 // takes values as zero, or 0 when the finished factor needs none: it has no
-// pivot that is a rounding error, or that threshold would also take pivots
-// that are not and the factor solves as it is. `zeros_fail`: a factor with
-// zero pivots is an error (Control::continue_on_singular off), so one that
-// solves as it is stays. (ptr, idx, val): the factored matrix, permuted and
-// scaled.
+// pivot that is a rounding error and that the threshold would take as zero, or
+// the threshold would also change other tiny pivots and the factor solves as
+// it is. `zeros_fail`: a factor with zero pivots is an error (Control::
+// continue_on_singular off), so one that solves as it is stays. (ptr, idx,
+// val): the factored matrix, permuted and scaled.
 double roundoff_pivot_threshold(const FactorKeep &fkeep, const std::vector<Int> &ptr,
                                 const std::vector<Int> &idx, const std::vector<double> &val,
                                 double tol, bool zeros_fail) {
-  // Pivots at or above the threshold would stay in a second factorization.
+  // Pivots at or above the threshold would stay in a second factorization. That
+  // includes a 2x2 pivot with a tiny determinant beside a huge entry, common in
+  // barrier KKT matrices: (6e-4 1e5; 1e5 -7e12) leaves 3e-3 once -7e12 is
+  // eliminated. Its 6e-4 may well be a rounding error, but at a threshold of
+  // 1e-13 no zero comes of it, only the same inertia after twice the time
+  // (kkt_nsct and hangGlider_3 at u = 1e-8).
   const double threshold = tol * smallest_column_max(ptr, idx, val);
   const std::vector<DiagSolveEntry> &diag = fkeep.diag();
   if (std::none_of(diag.begin(), diag.end(),
-                   [&](const DiagSolveEntry &e) { return tiny_pivot(e, threshold, tol); }))
+                   [&](const DiagSolveEntry &e) { return vanishing_pivot(e, threshold); }))
     return 0.0;
 
   // terms[i]: |a_ii| plus the magnitudes of all that was subtracted from it,
@@ -156,10 +161,10 @@ double roundoff_pivot_threshold(const FactorKeep &fkeep, const std::vector<Int> 
           roundoff = std::abs(e->d00 * e->d11 - e->d10 * e->d10) <
                      e0 * std::abs(e->d11) + e1 * std::abs(e->d00) + 2.0 * std::abs(e->d10) * std::sqrt(e0 * e1);
         }
-        if (roundoff)
-          found = true;
-        else
+        if (!roundoff)
           others = true;
+        else if (vanishing_pivot(*e, threshold))
+          found = true;
       }
       const double *l0 = L + c * f;
       const double *l1 = l0 + f;
@@ -808,7 +813,6 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
     const double budget_static_pivot =
         ctrl.delay_budget >= 0 ? kDelayBudgetStaticTol * matrix_max_abs : 0.0;
     phase_mark("fi_call");
-    ws.tiny_pivot_tol = ctrl.zero_pivot_tol;
     ws.tiny_pivot_below = next_zero_below != nullptr ? ctrl.zero_pivot_tol * matrix_max_abs : 0.0;
     const ErrorCode err = multifrontal_factor_serial(
         keep, ap_col_ptr.data(), ap_row_idx.data(), ws.perm_values.data(), ctrl,
@@ -1057,6 +1061,7 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
                           FactorKeep &fkeep, NumericWorkspace &ws, double work_limit,
                           const EarlyWorkStop &early) {
   double zero_below = 0.0;
+  info.roundoff_refactors = 0;
   const FactorStatus st =
       factor_indef_pass(keep, values, ctrl, info, fkeep, ws, work_limit, early, 0.0, &zero_below);
   if (!(zero_below > 0.0)) return st;
@@ -1066,6 +1071,7 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
   const FactorStatus st2 = factor_indef_pass(keep, values, again, info, fkeep, ws, work_limit, early,
                                              std::max(ctrl.small_pivot, zero_below), nullptr);
   info.factor_seconds += first_seconds;
+  info.roundoff_refactors = 1;
   return st2;
 }
 

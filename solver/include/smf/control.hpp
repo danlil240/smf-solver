@@ -358,7 +358,8 @@ struct Control {
     // zero_pivot_tol times the smallest column maximum of the scaled matrix),
     // each is compared with the terms it is the difference of: below
     // zero_pivot_tol times those it is a rounding error. If there are such
-    // pivots, the matrix is factored again with everything below that
+    // pivots (of a 2x2 pivot, what is left after eliminating its largest entry
+    // counts), the matrix is factored again with everything below that
     // threshold taken as zero (twice the factor time), unless that would also
     // take genuine tiny pivots (1e15 leaves a -1e-15 beside it), or make the
     // factorization fail (continue_on_singular off), and the first one solves

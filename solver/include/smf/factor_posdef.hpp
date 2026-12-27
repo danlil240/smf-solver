@@ -36,6 +36,21 @@ inline bool tiny_pivot(const DiagSolveEntry &e, double below, double tol) {
   return s < below || std::abs((e.d00 / s) * (e.d11 / s) - (e.d10 / s) * (e.d10 / s)) < tol;
 }
 
+/// |d00| of a 1x1 pivot; of a 2x2 pivot, what is left of it once its largest
+/// entry is eliminated: |determinant| / that entry.
+inline double pivot_remainder(const DiagSolveEntry &e) {
+  if (e.tag != 2) return std::abs(e.d00);
+  const double s = std::max(std::max(std::abs(e.d00), std::abs(e.d10)), std::abs(e.d11));
+  return std::abs((e.d00 / s) * (e.d11 / s) - (e.d10 / s) * (e.d10 / s)) * s;
+}
+
+/// Whether a factorization with the zero threshold `below` would take the
+/// pivot, or part of it, as zero; false for a pivot that is zero already.
+inline bool vanishing_pivot(const DiagSolveEntry &e, double below) {
+  if (e.tag != 2 && e.d00 == 0.0) return false;
+  return pivot_remainder(e) < below;
+}
+
 struct SolveStep {
   LongInt row_offset = 0;
   LongInt factor_offset = 0;
