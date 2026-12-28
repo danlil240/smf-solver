@@ -52,6 +52,15 @@ constexpr double kReuseOmegaMax = 1e-9;
 // different values can move it 10x), not a stale scale.
 constexpr double kReuseOmegaFloor = 1e-14;
 
+// A fresh scale's own probe can fail the cap: degenerate LP KKTs probe
+// 1e-7 to 5e-7 with the scale of their own matching. With a fresh error in
+// this range the cap is replaced by the relative test alone, or every
+// factorization would fail its probe and be redone with a new matching.
+// Errors just past the cap keep it: PGLib OPF reaches 2e-9 to 5e-9 on some
+// steps, and the matching of the next one probes 1e-10 again.
+constexpr double kReuseOmegaFreshMin = 1e-8;
+constexpr double kReuseOmegaFreshMax = 1e-6;
+
 // No new probe of a kept scale while every row's largest scaled entry stays
 // within this factor of what it was when a probe passed.
 constexpr double kReuseNoProbeFactor = 1.25;
@@ -261,7 +270,8 @@ bool skip_trial_fallback_possible(const Control &ctrl) {
 bool scale_on_delay_reuse_passes(double probe_omega, double fresh_omega) {
   const double base = fresh_omega >= 0.0 ? std::max(fresh_omega, kReuseOmegaFloor)
                                          : std::numeric_limits<double>::infinity();
-  return probe_omega <= kReuseOmegaFactor * base && probe_omega <= kReuseOmegaMax;
+  const bool fresh_past_cap = fresh_omega > kReuseOmegaFreshMin && fresh_omega <= kReuseOmegaFreshMax;
+  return probe_omega <= kReuseOmegaFactor * base && (probe_omega <= kReuseOmegaMax || fresh_past_cap);
 }
 
 double scale_on_delay_probe(const AnalysisKeep &ak, std::span<const double> cv,
@@ -406,6 +416,8 @@ FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, 
   std::vector<double> kept;
   double kept_omega = std::numeric_limits<double>::infinity();
   std::vector<double> kept_row_max;
+  // A factor with the kept scale failed its probe.
+  bool probe_failed = false;
   std::uint64_t no_matching_signature = 0;
   // Control::static_fallback_after_cascade: an earlier factorization of
   // this analysis into this FactorKeep cascaded, so this one takes the
@@ -530,8 +542,8 @@ FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, 
         // A factor with zero pivots (Singular) has no solve to probe: it
         // stands on the fit test and the work limit. Otherwise the probe's
         // error must stay within kReuseOmegaFactor of the fresh one (no
-        // fresh one recorded: only the cap applies) and under the cap.
-        // The scaled matrix a probe
+        // fresh one recorded: only the cap applies) and under the cap,
+        // unless the fresh one was above it. The scaled matrix a probe
         // passed on stands for the later ones close to it.
         bool pass = st == FactorStatus::Singular || rows_unchanged(row_max, kept_row_max);
         if (!pass) {
@@ -539,6 +551,7 @@ FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, 
           const double omega = scale_on_delay_probe(ak, cv, fkeep, ctrl);
           extra_seconds += secs(tp, now());
           pass = scale_on_delay_reuse_passes(omega, kept_omega);
+          probe_failed = !pass;
           if (pass) kept_row_max = std::move(row_max);
         }
         if (pass) {
@@ -681,6 +694,18 @@ rescale:
       fkeep.delay_analysis = ak.serial;
       fkeep.delay_scale = std::move(scale);
       fkeep.delay_omega = -1.0;
+      // After a failed probe the fresh scale is probed too. When it is well
+      // past the cap as well (kReuseOmegaFreshMin), the matrix is the cause
+      // and not the kept scale: later probes compare with this error.
+      if (probe_failed && st == FactorStatus::Success) {
+        const auto tp = now();
+        const double omega = scale_on_delay_probe(ak, cv, fkeep, ctrl);
+        extra_seconds += secs(tp, now());
+        if (omega > kReuseOmegaFreshMin && omega <= kReuseOmegaFreshMax) {
+          fkeep.delay_omega = omega;
+          fkeep.delay_row_max = scaled_row_max(ak, cv, fkeep.delay_scale);
+        }
+      }
     }
   }
   return finish(st);

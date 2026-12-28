@@ -315,7 +315,9 @@ struct Control {
     // error within 10x of the fresh scale's and at most 1e-9), else the
     // matching scaling is computed anew. The probe runs at the first reuse,
     // then only when some row's largest scaled entry has moved by more than
-    // 1.25x since a probe passed. Negative: a new matching scaling
+    // 1.25x since a probe passed. If the new scale's own factor
+    // probes in (1e-8, 1e-6] too, the matrix is the cause: later probes only
+    // compare with that error. Negative: a new matching scaling
     // for every factorization once the trigger has fired (no probes).
     double         scale_on_delay_reuse_tol = 0.1;
     // Static fallback after a cascade: where the scale-on-delay rescue is

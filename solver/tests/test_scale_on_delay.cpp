@@ -643,8 +643,9 @@ TEST(ScaleOnDelay, SingularMatrixKeepsStatusAndInertia) {
 }
 
 // The reuse decision on a probe error: at most 10x the fresh one (floored
-// at 1e-14) and at most 1e-9; no fresh error recorded: the cap only; a NaN
-// or infinite error fails.
+// at 1e-14) and at most 1e-9; no fresh error recorded: the cap only; a fresh
+// error in (1e-8, 1e-6]: the relative test only; a NaN or infinite
+// error fails.
 TEST(ScaleOnDelay, ReuseProbeRule) {
     const double inf = std::numeric_limits<double>::infinity();
     const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -660,6 +661,12 @@ TEST(ScaleOnDelay, ReuseProbeRule) {
     EXPECT_FALSE(scale_on_delay_reuse_passes(1.1e-9, -1.0));
     // No fresh error recorded (negative): the cap only.
     EXPECT_TRUE(scale_on_delay_reuse_passes(9e-10, -1.0));
+    // The fresh scale itself is well past the cap (but not past 1e-6).
+    EXPECT_FALSE(scale_on_delay_reuse_passes(1.1e-9, 9e-9));
+    EXPECT_TRUE(scale_on_delay_reuse_passes(1.9e-6, 2e-7));
+    EXPECT_FALSE(scale_on_delay_reuse_passes(2.1e-6, 2e-7));
+    EXPECT_FALSE(scale_on_delay_reuse_passes(1.1e-9, 1.1e-6));
+    EXPECT_FALSE(scale_on_delay_reuse_passes(nan, 2e-7));
     // Not finite.
     EXPECT_FALSE(scale_on_delay_reuse_passes(nan, 1.0));
     EXPECT_FALSE(scale_on_delay_reuse_passes(inf, -1.0));

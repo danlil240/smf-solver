@@ -245,10 +245,11 @@ struct FactorKeep {
   std::vector<double> delay_scale;
   /// The backward error of the accuracy probe (scale_on_delay_probe) when
   /// delay_scale was fresh; a later factor with it must stay close. -1:
-  /// none recorded (reuse off, or a factor with zero pivots).
+  /// none recorded (measured only when a kept scale failed its probe, and
+  /// kept only when the fresh one was well past the probe's cap too).
   double delay_omega = -1.0;
   /// Every row's largest entry under delay_scale in the factorization that
-  /// last passed its accuracy probe: no further probe
+  /// last passed its accuracy probe (or set delay_omega): no further probe
   /// while they stay close. Empty: none has passed yet.
   std::vector<double> delay_row_max;
   /// delay_scale empty: the zero pattern of the values that had no
