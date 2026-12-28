@@ -2,7 +2,7 @@
 
 Over 1,250 systems from 699 matrices, smf gives an accurate answer within twice the fastest solver's time on 93% of them, at 1 and at 8 threads. The next best solver, MA57, does so on 71% at 1 thread and 58% at 8.
 
-smf is also faster than the best of the seven others picked afterwards for each system: it takes 0.93 of that pick's time at 1 thread and 0.84 at 8. Only on systems under 1,000 unknowns does the pick win, as the table under [By size](#by-size) shows.
+smf is also faster than the best of the seven others picked afterwards for each system: it takes 0.93 of that pick's time at 1 thread and 0.84 at 8. The pick still wins on systems under 1,000 unknowns, as the table under [By size](#by-size) shows, and on the [QP systems](#where-smf-does-not-lead).
 
 These are times of the development version after release 0.3.5. The version before this change (`c1b1a50`) took 1.22 times as long at 1 thread and 1.25 times at 8 on the same systems, mostly because its analysis took longer.
 
@@ -79,8 +79,8 @@ The changes that shorten smf's analysis were tuned on 469 of these 699 matrices.
 - **QP and LP systems** use the real problem matrices with a made-up interior-point diagonal, because no solver run was recorded for them.
 - **Systems:** each indefinite matrix runs with two pivot tolerances, 0.01 and IPOPT's 1e-8. Positive definite matrices run once. That gives 1,250 systems.
 - **Time:** analysis, factorization, solve and refinement, median of three runs, or of one run if it took over 40 s. The 33 recorded systems time one analysis and five steps with new values.
-- **Refinement:** with IPOPT's tolerance every solver gets the same refinement of up to three steps. With 0.01 none is added, but two solvers refine by themselves: MKL PARDISO, and smf when its own check finds an answer that is not accurate enough (51 of 699 systems). That time is included.
-- **Accurate** means a normwise backward error of at most 1e-10 and a componentwise one of at most 1e-8 in every run. Runs over 120 s or 16 GB count as not solved; most smf runs had a lower limit of 14 GB.
+- **Refinement:** with IPOPT's tolerance the benchmark refines every solver's answer in the same way, with up to three steps. With 0.01 it does not refine. On top of that, smf checks each answer itself at both settings and refines the ones that are not accurate enough: 51 of 699 systems with 0.01 and 188 of 551 with IPOPT's tolerance, at 1 thread. MKL PARDISO keeps its own automatic steps. All of this time is included.
+- **Accurate** means a normwise backward error of at most 1e-10 and a componentwise one of at most 1e-8 in every run. Runs over 120 s or 16 GB count as not solved; for smf at 8 threads the limit was 14 GB on all but two matrices.
 - **Machine:** Core i9-12900K, Linux, one run at a time on its performance cores. The other solvers ran on 27 December 2026 and smf on 28 December. An older smf build that ran on both days took the same time within 0.5% on average.
 - **Versions:** smf from pull request [#148](https://github.com/danlil240/smf-solver/pull/148) at `39cd473` (after v0.3.5) with OpenBLAS; MA27, MA57 and MA97 from CoinHSL 2024.5.15, MKL PARDISO 2026.2, MUMPS 5.8.2 and CHOLMOD 5.4.0 with MKL; SSIDS 2025.09.18 with OpenBLAS. MA27 and MA57 have no threads of their own, so their 1-thread times count at 8 threads too.
 - **Singular matrices:** smf runs with `continue_on_singular` on and `exact_zero_pivots` off. 21 singular matrices were run again for MA27 and MUMPS with their answers checked, because the benchmark first counted the report "singular" as a failure for them.
