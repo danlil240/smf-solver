@@ -83,8 +83,10 @@ std::string hsl_unavailable_reason(const char *routine) {
 }
 
 // ---------------------------------------------------------------- MA97 --
-// C interface of HSL_MA97 (hsl_ma97d.h). `long` members are 32-bit on
-// Windows, matching an LLP64 build of the library.
+// C interface of HSL_MA97, after hsl_ma97d.h: Copyright (c) 2011 Science and
+// Technology Facilities Council (STFC), modified BSD licence (that header
+// only), solver/third_party/LICENSE-hsl_ma97d.txt. `long` members are 32-bit
+// on Windows, matching an LLP64 build of the library.
 struct Ma97Control {
     int f_arrays;
     int action;

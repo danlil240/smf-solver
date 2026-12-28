@@ -34,6 +34,10 @@
 #include <unistd.h>
 #endif
 
+// The control and info structs follow hsl_ma97d.h, the C header of HSL_MA97:
+// Copyright (c) 2011 Science and Technology Facilities Council (STFC), modified
+// BSD licence (that header only), solver/third_party/LICENSE-hsl_ma97d.txt.
+// No other part of HSL is used here.
 struct ma97_control_d {
     int f_arrays;
     int action;

@@ -7,7 +7,7 @@ name = "smf-solver"
 version = "0.3.5"
 description = "Fast sparse linear solver for IPOPT, CasADi and cyipopt: a free alternative to MUMPS and HSL"
 readme = "README.md"
-license = { text = "MIT AND Apache-2.0" }
+license = { text = "MIT AND Apache-2.0 AND BSD-3-Clause" }
 requires-python = ">=3.9"
 keywords = [
     "sparse",

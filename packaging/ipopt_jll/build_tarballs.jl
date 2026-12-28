@@ -39,6 +39,7 @@ cmake --install build
 
 install_license LICENSE
 install_license solver/third_party/LICENSE-Apache-2.0.txt
+install_license solver/third_party/LICENSE-hsl_ma97d.txt
 install_license solver/third_party/metis/LICENSE
 install_license solver/third_party/gklib/LICENSE.txt
 """

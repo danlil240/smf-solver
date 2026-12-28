@@ -936,6 +936,12 @@ if(TARGET smf_metis)
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/smf/third_party/gklib
         COMPONENT runtime)
 endif()
+if(SMF_BUILD_MA97_PLUGIN)
+    # The plugin's MA97 interface follows hsl_ma97d.h (BSD): ship its notice.
+    install(FILES third_party/LICENSE-hsl_ma97d.txt
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/smf/third_party
+        COMPONENT runtime)
+endif()
 install(EXPORT smfTargets
     FILE smfTargets.cmake
     NAMESPACE smf::
