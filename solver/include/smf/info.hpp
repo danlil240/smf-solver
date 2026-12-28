@@ -141,10 +141,12 @@ struct Info {
     /// (Control::scale_on_delay_ratio).
     double       front_work             = 0.0;
     int          delayed_pivots         = 0;
-    int          static_pivots          = 0;  ///< pivots perturbed by static pivoting
+    /// Pivots perturbed by static pivoting, or raised from rounding level in
+    /// a positive definite factorization (Control::posdef_pivot_tol).
+    int          static_pivots          = 0;
     /// False iff this factorization perturbed a pivot by static pivoting
     /// (static_pivots > 0: Control::delay_budget, static_pivot_tol,
-    /// fallback_static_pivot_tol): the inertia counts are then those of a
+    /// fallback_static_pivot_tol, posdef_pivot_tol): the inertia counts are then those of a
     /// perturbed matrix, not necessarily of A.
     bool         inertia_exact          = true;
     /// Control::delay_budget: fronts factored a second time, with the static

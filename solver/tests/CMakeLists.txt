@@ -518,6 +518,10 @@ add_executable(test_posdef_front_kernel test_posdef_front_kernel.cpp)
 target_link_libraries(test_posdef_front_kernel PRIVATE smf GTest::gtest_main)
 add_test(NAME PosdefFrontKernel COMMAND test_posdef_front_kernel)
 
+add_executable(test_posdef_semidefinite test_posdef_semidefinite.cpp)
+target_link_libraries(test_posdef_semidefinite PRIVATE smf GTest::gtest_main)
+add_test(NAME PosdefSemidefinite COMMAND test_posdef_semidefinite)
+
 # --- Scale on delay (Control::scale_on_delay_ratio) ---
 
 add_executable(test_scale_on_delay

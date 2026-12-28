@@ -331,7 +331,7 @@ FactorStatus factor_posdef(const AnalysisKeep &keep, const FactorValues &values,
                           FactorKeep &fkeep, NumericWorkspace &ws) {
   const auto t0 = std::chrono::steady_clock::now();
   info.factor_status = FactorStatus::Success;
-  info.static_pivots = 0;  // SPD: no pivoting, the inertia is always exact
+  info.static_pivots = 0;
   info.parallel_subtrees = 0;
   info.top_part_fronts = 0;
   info.top_part_queue_pops = 0;
@@ -450,14 +450,19 @@ FactorStatus factor_posdef(const AnalysisKeep &keep, const FactorValues &values,
     Ap.values = ws.perm_values;
     BlasSerialGuard blas_guard;
     const FactorStatus ps = factor_posdef_parallel(keep, ctrl, fkeep, Ap);
-    if (ps != FactorStatus::Success)
+    if (ps == FactorStatus::Success) {
+      info.actual_factor_entries =
+          static_cast<LongInt>(fkeep.factor_values.used());
+      build_solve_steps(keep, ctrl, fkeep);
+      const auto t1 = std::chrono::steady_clock::now();
+      info.factor_seconds = std::chrono::duration<double>(t1 - t0).count();
+      return FactorStatus::Success;
+    }
+    if (!(ctrl.posdef_pivot_tol > 0.0))
       return fail(ps, ErrorCode::NotPositiveDefinite);
-    info.actual_factor_entries =
-        static_cast<LongInt>(fkeep.factor_values.used());
-    build_solve_steps(keep, ctrl, fkeep);
-    const auto t1 = std::chrono::steady_clock::now();
-    info.factor_seconds = std::chrono::duration<double>(t1 - t0).count();
-    return FactorStatus::Success;
+    // This engine cannot raise a pivot: the one below decides whether the
+    // matrix is positive definite to working precision.
+    fkeep.factor_values.clear();
   }
 #endif // SMF_PARALLEL
 
@@ -478,6 +483,10 @@ FactorStatus factor_posdef(const AnalysisKeep &keep, const FactorValues &values,
   info.threads_used = st.threads_used;
   info.solve_layout_reused = st.solve_layout_reused;
   info.two_by_two_pivots = st.two_by_two_pivots;
+  // Pivots raised from rounding level (Control::posdef_pivot_tol).
+  info.static_pivots = st.static_pivots;
+  info.inertia_exact = st.static_pivots == 0;
+  fkeep.static_pivots = st.static_pivots;
   info.factor_store_regathers = st.factor_store_regathers;
   info.subtree_seconds = st.subtree_seconds;
   info.top_seconds = st.top_seconds;

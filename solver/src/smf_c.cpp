@@ -828,9 +828,11 @@ int smf_ipm_factor(smf_ipm_session_t        session,
 
         const bool pd = (smf_ctrl.matrix_type == smf::MatrixType::RealSymmetricPositiveDefinite) &&
                         (si.factor_status == smf::FactorStatus::Success);
-        const int num_pos  = pd ? session->n : si.num_positive;
+        // Pivots of a positive definite factor raised from rounding level
+        // (Control::posdef_pivot_tol) are zero eigenvalues.
+        const int num_pos  = pd ? session->n - si.static_pivots : si.num_positive;
         const int num_neg  = pd ? 0          : si.num_negative;
-        const int num_zero = pd ? 0          : si.num_zero;
+        const int num_zero = pd ? si.static_pivots : si.num_zero;
 
         int rc = SMF_OK;
         if (status == smf::IpmFactorStatus::WrongInertia) {

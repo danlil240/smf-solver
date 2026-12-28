@@ -374,6 +374,8 @@ struct FactorContext {
   // of at least this many rows (Control::posdef_lapack_min_front) go to
   // posdef_factor_front_lapack instead; 0 = off.
   int posdef_lapack = 0;
+  // Control::posdef_pivot_tol * n * eps (SPD; 0 = off): see raised_posdef_pivot.
+  double posdef_tol = 0.0;
   // Tiled fronts' minimum rows (top_tile_min_front).
   int tile_min = kTopTileMinFront;
   // deterministic_mode(ctrl).
@@ -395,6 +397,40 @@ struct FactorContext {
 // smaller ones stay on the stack (an arena block costs a lock, and trees
 // of tens of thousands of tiny subtrees exist).
 constexpr std::size_t kRootBlockMinEntries = std::size_t{1} << 12;
+
+// Control::posdef_pivot_tol: the value that replaces the rejected pivot
+// F(k, k) of an SPD front whose columns [0, k) are eliminated, or 0 when the
+// matrix is not positive definite. With tol = rel_tol * A(k, k), a pivot in
+// [-tol, 0] is rounding error if what is left of its column is too: in a
+// semidefinite matrix a zero pivot has a zero column. The new value is the
+// size of that error (the largest of |F(k, k)|, eps * A(k, k) and the
+// column's entries scaled as sqrt(A(k, k) / A(i, i))), so the entries of L
+// below it are at most 1 in the scaled matrix and the later pivots change by
+// no more than the error did. Scaling A symmetrically does not change the
+// decision.
+double raised_posdef_pivot(const FactorContext &cx, const double *F, int f, int k, const Int *rows,
+                           double rel_tol) {
+  const auto diagonal = [&cx](Int j) {
+    double d = 0.0;
+    for (Int t = cx.acp[j]; t < cx.acp[j + 1]; ++t)
+      if (cx.ari[t] == j) d += cx.av[t];
+    return d;
+  };
+  const double *const col = F + static_cast<std::size_t>(k) * static_cast<std::size_t>(f);
+  const double akk = diagonal(rows[k]);
+  const double tol = rel_tol * akk;
+  if (!(tol > 0.0) || !(col[k] >= -tol)) return 0.0;  // a NaN pivot too
+  double v = std::max(-col[k], std::numeric_limits<double>::epsilon() * akk);
+  for (int i = k + 1; i < f; ++i) {
+    if (col[i] == 0.0) continue;
+    const double aii = diagonal(rows[i]);
+    if (!(aii > 0.0)) return 0.0;
+    const double e = std::abs(col[i]) * std::sqrt(akk / aii);
+    if (!(e <= tol)) return 0.0;
+    v = std::max(v, e);
+  }
+  return v <= tol ? v : 0.0;
+}
 
 // Threads of a front at the top of the tree: its share of the BLAS-thread
 // budget, and the pool's idle threads to recruit for its tile tasks.
@@ -649,10 +685,10 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   // fronts of f >= Control::posdef_lapack_min_front (default 64; 96 is
   // where ldlt_factor_front would block); it leaves L L^T, not L and D. It takes
   // precedence over the small-front kernel.
-  const bool lapack_front = cx.posdef_lapack > 0 && aprm == nullptr &&
-                            f >= cx.posdef_lapack && cx.prm.nb > 1;
-  const bool small = !lapack_front && cx.small_fronts && f <= kSmallFrontMax &&
-                     f < cx.prm.blocked_min_front && cx.prm.nb > 1 && aprm == nullptr;
+  bool lapack_front = cx.posdef_lapack > 0 && aprm == nullptr &&
+                      f >= cx.posdef_lapack && cx.prm.nb > 1;
+  bool small = !lapack_front && cx.small_fronts && f <= kSmallFrontMax &&
+               f < cx.prm.blocked_min_front && cx.prm.nb > 1 && aprm == nullptr;
   int sb = -1;
   double *Fa = F;
   std::size_t lda = sf;
@@ -711,6 +747,8 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   int aptp_failed = 0;
   int zero_cols = 0;  // zero pivots among the columns the kernel left
   const int64_t tile_growths0 = P.tiles != nullptr ? P.tiles->growths : 0;
+  // SPD front assembled a second time to raise pivots (Control::posdef_pivot_tol).
+  bool raise_pivots = false;
   // Assemble and factor; at most twice. Children's contribution blocks (the
   // top of P's stack when P made them) are only read here, and nothing is
   // pushed or released before this front's own Schur complement, so a delay
@@ -873,6 +911,33 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
       kr = posdef_factor_front_lapack(F, f, num_elig, tags);
     } else {
       kr = ldlt_factor_front(F, f, num_elig, rows, *prm, tags, work, 0, P.work->size());
+    }
+    // Control::posdef_pivot_tol: the Lapack kernel leaves no usable state
+    // behind a rejected pivot (and the small-front buffer is not F), so the
+    // front is assembled again for the Ldlt kernel, which stops with the
+    // Schur complement current and continues behind the raised pivot.
+    if (cx.posdef_tol > 0.0 && kr.num_accepted < num_elig) {
+      if (!raise_pivots && (lapack_front || small)) {
+        raise_pivots = true;
+        lapack_front = false;
+        small = false;
+        Fa = F;
+        lda = sf;
+        continue;
+      }
+      while (kr.num_accepted < num_elig) {
+        const int k = kr.num_accepted;
+        const double d = raised_posdef_pivot(cx, F, f, k, rows, cx.posdef_tol);
+        if (!(d > 0.0)) break;
+        F[static_cast<std::size_t>(k) * sf + k] = d;
+        const LdltKernelResult r =
+            ldlt_factor_front(F, f, num_elig, rows, *prm, tags, work, k, P.work->size());
+        kr.num_accepted = r.num_accepted;
+        kr.inertia.positive += r.inertia.positive - 1;
+        ++kr.inertia.zero;
+        ++kr.static_pivots;
+        kr.flops += r.flops;
+      }
     }
     // A fully summed column that is zero now stays zero: it is a zero pivot
     // of this front. Delayed instead, each one would widen every front up to
@@ -1248,6 +1313,10 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       posdef && !det && ctrl.posdef_front_kernel == PosdefFrontKernel::Lapack
           ? std::max(1, ctrl.posdef_lapack_min_front)
           : 0;
+  const double posdef_tol =
+      posdef && ctrl.posdef_pivot_tol > 0.0
+          ? ctrl.posdef_pivot_tol * static_cast<double>(n) * std::numeric_limits<double>::epsilon()
+          : 0.0;
   AptpParams tile_aprm = aprm;
   tile_aprm.nb = std::max(1, ctrl.top_tile_nb);
   const bool tiles_on = top_tiles_on(ctrl, posdef, prm.static_pivot, prm.min_abs_pivot, det);
@@ -1659,7 +1728,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
                            budget_static, det_tc != nullptr ? &tile_aprm : nullptr,
                            ctrl.small_front_kernels, work_cap,
                            nullptr, nullptr, nullptr, nullptr, early_gate ? &*early_gate : nullptr,
-                           posdef_lapack, tile_min, det, parallel_asm_min};
+                           posdef_lapack, posdef_tol, tile_min, det, parallel_asm_min};
     // The budget regions in postorder: subtree ranges are contiguous.
     std::vector<std::size_t> region_end;  // per postorder index: its subtree's last, or npos
     constexpr std::size_t npos = static_cast<std::size_t>(-1);
@@ -1741,7 +1810,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
                            ctrl.small_front_kernels, work_cap, &work_done,
                            top.empty() ? nullptr : top.data(), &ws.tree_par->root_values,
                            &ws.tree_par->root_rows, early_gate ? &*early_gate : nullptr,
-                           posdef_lapack, tile_min, det, parallel_asm_min};
+                           posdef_lapack, posdef_tol, tile_min, det, parallel_asm_min};
     // `failed` doubles as the stop flag: every thread polls it before each
     // front. With the limit armed, the threads add each front's negative
     // pivots to one shared count; the add that takes it past the limit

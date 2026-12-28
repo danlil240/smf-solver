@@ -447,6 +447,27 @@ struct Control {
     // 2026-11-04, factor 0.996x at 1 thread (every case <= 1.010x), 0.946x
     // at 8 (Dubcova3 0.81x, oilpan 0.81x); 8T noise is about +-8%.
     int            posdef_lapack_min_front = 64;
+    // Positive definite matrices that are singular to working precision. Where
+    // the exact pivot is (nearly) zero, the sign of the computed one is an
+    // accident of rounding: the last pivot of uni_chimera_i2 (a connected
+    // graph's Laplacian, n = 100,000, A(k,k) = 2) comes out as -2.7e-13 with
+    // one front kernel and +2.9e-13 with the other. A pivot in [-tol, 0],
+    // tol = posdef_pivot_tol * n * eps * A(k,k), whose remaining column is at
+    // that level as well is therefore raised to a positive value of at most
+    // tol instead of failing the factorization. The backward error is about
+    // twice the size of the negative pivot (3e-14 on uni_chimera_i3), at most
+    // 2 tol. Raised pivots count in Info::static_pivots and clear
+    // Info::inertia_exact; a factorization without a failed pivot is not
+    // touched. 0: every pivot that is not positive gives NotPositiveDefinite.
+    //
+    // 2: grid and random graph Laplacians of 10 to 490,000 unknowns needed up
+    // to 0.4 with random weights and up to 1.6 with equal weights of 0.1,
+    // where the rounding of the diagonal sums adds up over all rows. With
+    // weights spread over 8 decades at most 6 of 204 factorizations needed
+    // more or failed at any value: the error in the pivot of a small A(k,k)
+    // comes from much larger diagonal entries then, and such a matrix is
+    // still rejected.
+    double         posdef_pivot_tol = 2.0;
 
     // Factorization behaviour
     bool           continue_on_singular = false;
