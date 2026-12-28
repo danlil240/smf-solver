@@ -313,7 +313,9 @@ struct Control {
     // stayed accurate 0.01-0.15. A factor with a kept scale also has to pass
     // an accuracy probe (one solve with a fixed right-hand side: backward
     // error within 10x of the fresh scale's and at most 1e-9), else the
-    // matching scaling is computed anew. Negative: a new matching scaling
+    // matching scaling is computed anew. The probe runs at the first reuse,
+    // then only when some row's largest scaled entry has moved by more than
+    // 1.25x since a probe passed. Negative: a new matching scaling
     // for every factorization once the trigger has fired (no probes).
     double         scale_on_delay_reuse_tol = 0.1;
     // Static fallback after a cascade: where the scale-on-delay rescue is

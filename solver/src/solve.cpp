@@ -52,6 +52,10 @@ constexpr double kReuseOmegaMax = 1e-9;
 // different values can move it 10x), not a stale scale.
 constexpr double kReuseOmegaFloor = 1e-14;
 
+// No new probe of a kept scale while every row's largest scaled entry stays
+// within this factor of what it was when a probe passed.
+constexpr double kReuseNoProbeFactor = 1.25;
+
 // `values` in the cleaned entry order of ak.
 std::vector<double> cleaned_values(const AnalysisKeep &ak, const FactorValues &values) {
   if (!values.original_layout || ak.orig_to_clean_idx.empty()) {
@@ -237,6 +241,16 @@ bool kept_scale_fits(const std::vector<double> &m, double tol) {
   return rows > 0 && off <= rows - 1 - (rows - 1) * 9 / 10;
 }
 
+// Whether every row's largest scaled entry is within kReuseNoProbeFactor of
+// what it was (`was` empty: nothing to compare with).
+bool rows_unchanged(const std::vector<double> &m, const std::vector<double> &was) {
+  if (m.size() != was.size()) return false;
+  bool same = true;
+  for (std::size_t i = 0; i < m.size(); ++i)
+    same &= m[i] <= kReuseNoProbeFactor * was[i] && was[i] <= kReuseNoProbeFactor * m[i];
+  return same;
+}
+
 } // namespace
 
 bool skip_trial_fallback_possible(const Control &ctrl) {
@@ -391,6 +405,7 @@ FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, 
   const bool next = ours && fkeep.delay_next;
   std::vector<double> kept;
   double kept_omega = std::numeric_limits<double>::infinity();
+  std::vector<double> kept_row_max;
   std::uint64_t no_matching_signature = 0;
   // Control::static_fallback_after_cascade: an earlier factorization of
   // this analysis into this FactorKeep cascaded, so this one takes the
@@ -402,12 +417,14 @@ FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, 
   if (ours) {
     kept = std::move(fkeep.delay_scale);
     kept_omega = fkeep.delay_omega;
+    kept_row_max = std::move(fkeep.delay_row_max);
     no_matching_signature = fkeep.delay_signature;
   }
   fkeep.delay_analysis = 0;
   fkeep.delay_next = false;
   fkeep.delay_static = false;
   fkeep.delay_scale.clear();
+  fkeep.delay_row_max.clear();
   // Work outside factor_indef (value copies, the fit test, probes,
   // matchings, stopped tries): added to factor_seconds on every return.
   double extra_seconds = 0.0;
@@ -498,8 +515,9 @@ FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, 
     // Start from the kept scale while it still fits the new values.
     get_values();
     const auto t0 = now();
-    const bool fits = cv.size() == ak.cleaned.row_idx.size() &&
-                      kept_scale_fits(scaled_row_max(ak, cv, kept), ctrl.scale_on_delay_reuse_tol);
+    std::vector<double> row_max;
+    if (cv.size() == ak.cleaned.row_idx.size()) row_max = scaled_row_max(ak, cv, kept);
+    const bool fits = kept_scale_fits(row_max, ctrl.scale_on_delay_reuse_tol);
     extra_seconds += secs(t0, now());
     if (fits) {
       Control c = ctrl;
@@ -513,18 +531,22 @@ FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, 
         // stands on the fit test and the work limit. Otherwise the probe's
         // error must stay within kReuseOmegaFactor of the fresh one (no
         // fresh one recorded: only the cap applies) and under the cap.
-        bool pass = st == FactorStatus::Singular;
+        // The scaled matrix a probe
+        // passed on stands for the later ones close to it.
+        bool pass = st == FactorStatus::Singular || rows_unchanged(row_max, kept_row_max);
         if (!pass) {
           const auto tp = now();
           const double omega = scale_on_delay_probe(ak, cv, fkeep, ctrl);
           extra_seconds += secs(tp, now());
           pass = scale_on_delay_reuse_passes(omega, kept_omega);
+          if (pass) kept_row_max = std::move(row_max);
         }
         if (pass) {
           info.scaling_used = static_cast<int>(ScalingMethod::Matching);
           fkeep.delay_analysis = ak.serial;
           fkeep.delay_scale = std::move(kept);
           fkeep.delay_omega = kept_omega;
+          fkeep.delay_row_max = std::move(kept_row_max);
           return finish(st);
         }
       }
@@ -777,6 +799,7 @@ FactorStatus factor_with_trial_fallback(const AnalysisKeep &ak, const Control &c
     fkeep.delay_analysis = ak.serial;
     fkeep.delay_scale = std::move(scale);
     fkeep.delay_omega = -1.0;
+    fkeep.delay_row_max.clear();
   };
   // Zero pivots under the rescue's scale: the scale of an exact matching.
   // False when there is none (structurally singular: the factor stands).
@@ -1212,6 +1235,7 @@ FactorStatus out_of_memory(Info &info, FactorKeep &fkeep, NumericWorkspace *ws) 
   fkeep.delay_next = false;
   fkeep.delay_static = false;
   fkeep.delay_scale.clear();
+  fkeep.delay_row_max.clear();
   fkeep.use_banded_spd = false;
   fkeep.band_factor.clear();
   fkeep.factor_values.clear();
