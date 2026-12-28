@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <vector>
 
 using namespace smf;
@@ -64,9 +65,41 @@ std::vector<double> ones(const CscLower &A) { return std::vector<double>(static_
 
 } // namespace
 
-TEST(IpmRefine, OffByDefaultInTheLibraryAutoInThePlugin) {
+// The scaling fixes without the refinement: the plugin's default.
+IpmControl rescuing(bool on) {
+    IpmControl ipm;
+    ipm.rescue_scaling = on;
+    return ipm;
+}
+
+void set_env(const char *name, const char *value) {
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+}
+
+// Two independent switches. The library has both off, the plugin only the
+// refinement.
+TEST(IpmRefine, Defaults) {
+    set_env("SMF_IPM_REFINE", "");
+    set_env("SMF_IPM_RESCALE", "");
     EXPECT_EQ(IpmControl{}.refine, IpmRefine::Off);
+    EXPECT_FALSE(IpmControl{}.rescue_scaling);
+    EXPECT_EQ(ipopt_plugin_ipm_control().refine, IpmRefine::Off);
+    EXPECT_TRUE(ipopt_plugin_ipm_control().rescue_scaling);
+    set_env("SMF_IPM_REFINE", "auto");
     EXPECT_EQ(ipopt_plugin_ipm_control().refine, IpmRefine::Auto);
+    set_env("SMF_IPM_REFINE", "on");
+    EXPECT_EQ(ipopt_plugin_ipm_control().refine, IpmRefine::On);
+    set_env("SMF_IPM_REFINE", "off");
+    EXPECT_EQ(ipopt_plugin_ipm_control().refine, IpmRefine::Off);
+    EXPECT_TRUE(ipopt_plugin_ipm_control().rescue_scaling);
+    set_env("SMF_IPM_RESCALE", "off");
+    EXPECT_FALSE(ipopt_plugin_ipm_control().rescue_scaling);
+    set_env("SMF_IPM_REFINE", "");
+    set_env("SMF_IPM_RESCALE", "");
 }
 
 // Nothing refines the solves: the session does, from the first one on.
@@ -238,8 +271,8 @@ TEST(IpmRefine, AnUnusableRaisedFactorIsUndone) {
 }
 
 // A caller that raises the threshold itself (IPOPT after a refinement that
-// failed) gets the scaling that belongs to it, also after Auto went passive.
-// Not with Off, and not for a threshold that never rose.
+// failed) gets the scaling that belongs to it with rescue_scaling, whether the
+// session refines or not. Not for a threshold that never rose.
 TEST(IpmRefine, ACallersHigherThresholdIsEquilibrated) {
     CscLower A = refinable(1);
     // Badly scaled rows and columns: equilibration is visible in the factor.
@@ -247,9 +280,12 @@ TEST(IpmRefine, ACallersHigherThresholdIsEquilibrated) {
         for (Int p = A.col_ptr[c]; p < A.col_ptr[c + 1]; ++p)
             A.values[static_cast<std::size_t>(p)] *=
                 std::pow(4.0, static_cast<double>(c % 5) + static_cast<double>(A.row_idx[static_cast<std::size_t>(p)] % 5));
+    for (const bool rescue : {false, true})
     for (const IpmRefine mode : {IpmRefine::Off, IpmRefine::Auto, IpmRefine::On}) {
+        IpmControl ipm = refining(mode);
+        ipm.rescue_scaling = rescue;
         IpmSession s;
-        ASSERT_EQ(s.analyse(A, A.values, careless(), refining(mode)), ErrorCode::Success);
+        ASSERT_EQ(s.analyse(A, A.values, careless(), ipm), ErrorCode::Success);
         for (int k = 0; k < 6; ++k) {
             Control c = careless();
             if (k >= 4) c.pivot_u = 1e-6;
@@ -260,7 +296,7 @@ TEST(IpmRefine, ACallersHigherThresholdIsEquilibrated) {
             ASSERT_EQ(s.solve(x.data(), A.n, 1), 0);
             std::vector<double> r = residual(A, b, x);
             ASSERT_EQ(s.solve(r.data(), A.n, 1), 0); // the caller refines
-            const bool raised = k >= 4 && mode != IpmRefine::Off;
+            const bool raised = k >= 4 && rescue;
             if (mode != IpmRefine::On) EXPECT_EQ(!s.factor_keep().scale.empty(), raised) << k;
             EXPECT_EQ(s.stats().refine_equilibrated, raised ? k - 3 : 0) << k;
         }
@@ -271,7 +307,7 @@ TEST(IpmRefine, ACallersHigherThresholdIsEquilibrated) {
 }
 
 // A factorization that stops at the cascade limit is tried once more with
-// equilibration scaling before the caller hears "singular". Here the delays
+// equilibration scaling (rescue_scaling) before the caller hears "singular". Here the delays
 // come from the scaling alone: D A D of a matrix that has none.
 TEST(IpmRefine, ACascadeIsRetriedEquilibrated) {
     CscLower A = inaccurate_kkt(400, 0.0, 0.0, 1);
@@ -282,7 +318,7 @@ TEST(IpmRefine, ACascadeIsRetriedEquilibrated) {
     Control c = careless();
     c.pivot_u = 0.1;
     IpmSession free_run;
-    ASSERT_EQ(free_run.analyse(A, A.values, c, refining(IpmRefine::Off)), ErrorCode::Success);
+    ASSERT_EQ(free_run.analyse(A, A.values, c, rescuing(false)), ErrorCode::Success);
     ASSERT_EQ(free_run.factor(A.values), IpmFactorStatus::Ok);
     const auto right = free_run.inertia();
     int rescued = 0;
@@ -290,8 +326,8 @@ TEST(IpmRefine, ACascadeIsRetriedEquilibrated) {
         c.cascade_stop_ratio = limit;
         c.cascade_stop_min_work = 1.0;
         IpmSession off, s;
-        ASSERT_EQ(off.analyse(A, A.values, c, refining(IpmRefine::Off)), ErrorCode::Success);
-        ASSERT_EQ(s.analyse(A, A.values, c, refining(IpmRefine::Auto)), ErrorCode::Success);
+        ASSERT_EQ(off.analyse(A, A.values, c, rescuing(false)), ErrorCode::Success);
+        ASSERT_EQ(s.analyse(A, A.values, c, rescuing(true)), ErrorCode::Success);
         const IpmFactorStatus plain = off.factor(A.values);
         EXPECT_EQ(off.stats().cascade_retried, 0) << limit;
         const IpmFactorStatus got = s.factor(A.values);
@@ -331,7 +367,7 @@ TEST(IpmRefine, ACascadeThatScalingDoesNotStopIsRetriedOnce) {
     c.cascade_stop_ratio = 1e-3; // nothing passes it
     c.cascade_stop_min_work = 1.0;
     IpmSession s;
-    ASSERT_EQ(s.analyse(A, A.values, c, refining(IpmRefine::Auto)), ErrorCode::Success);
+    ASSERT_EQ(s.analyse(A, A.values, c, rescuing(true)), ErrorCode::Success);
     for (int k = 0; k < 3; ++k) {
         EXPECT_EQ(s.factor(A.values), IpmFactorStatus::Singular) << k;
         EXPECT_EQ(s.info().cascade_stop, 1) << k;

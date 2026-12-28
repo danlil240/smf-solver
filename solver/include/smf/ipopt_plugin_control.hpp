@@ -377,9 +377,11 @@ inline std::optional<Control> ipopt_plugin_control(const Ma97Options &opt = Ma97
 /// SMF_IPM_ABORT=1 (inertia learning + early abort), SMF_IPM_REANALYSE=1,
 /// SMF_IPM_STATIC=off|fallback|regularized, SMF_IPM_STATIC_ZERO=1,
 /// SMF_IPM_SCALAR=1 (IpmControl::scalar_shift 1e-8; a value below 1 is the
-/// shift itself). The exception is SMF_IPM_REFINE=off|auto|on
-/// (IpmControl::refine), auto unless set: after the first few factors it acts
-/// only when IPOPT does not refine its steps (fast_step_computation).
+/// shift itself). SMF_IPM_REFINE=off|auto|on (IpmControl::refine) is off
+/// unless set too: it saves iterations with fast_step_computation, but costs
+/// more time than that on most problems measured. The exception is
+/// SMF_IPM_RESCALE (IpmControl::rescue_scaling), on unless "off": it acts only
+/// where a factorization would otherwise break down.
 inline IpmControl ipopt_plugin_ipm_control()
 {
     const auto flag = [](const char *name) {
@@ -404,12 +406,14 @@ inline IpmControl ipopt_plugin_ipm_control()
             if (const double shift = std::atof(sc); shift > 0.0)
                 ipm.scalar_shift = shift < 1.0 ? shift : 1e-8;
         const char *r = std::getenv("SMF_IPM_REFINE");
-        if (r != nullptr && std::strcmp(r, "off") == 0)
-            ipm.refine = IpmRefine::Off;
+        if (r != nullptr && std::strcmp(r, "auto") == 0)
+            ipm.refine = IpmRefine::Auto;
         else if (r != nullptr && std::strcmp(r, "on") == 0)
             ipm.refine = IpmRefine::On;
         else
-            ipm.refine = IpmRefine::Auto;
+            ipm.refine = IpmRefine::Off;
+        const char *s = std::getenv("SMF_IPM_RESCALE");
+        ipm.rescue_scaling = s == nullptr || std::strcmp(s, "off") != 0;
         return ipm;
     };
     return read_ipm();

@@ -206,7 +206,7 @@ TEST(Ma97PluginRuntime, CachedAnalysisFollowsTheIpmSettings) {
     EXPECT_EQ(flag_with("regularized"), 0);
 }
 
-// Refined solves (SMF_IPM_REFINE, auto by default) through the MA97 interface:
+// Refined solves (SMF_IPM_REFINE, off by default) through the MA97 interface:
 // refinement stalls on this matrix, whose first factor has a wrong inertia, and
 // the solve then reports the one of the factor with the raised threshold.
 TEST(Ma97PluginRuntime, RefinedSolve) {
@@ -257,7 +257,8 @@ TEST(Ma97PluginRuntime, RefinedSolve) {
         return rn / (std::min(xn, 1e6) + 1.0);
     };
     EXPECT_GT(residual_with("off", false), 1e-6);
-    EXPECT_LE(residual_with("", true), 1e-10);
+    EXPECT_GT(residual_with("", false), 1e-6);
+    EXPECT_LE(residual_with("auto", true), 1e-10);
     EXPECT_LE(residual_with("on", true), 1e-10);
 }
 

@@ -46,7 +46,8 @@ Plugin settings come from environment variables, each read once per process:
 | `SMF_PIVOTING=static` | Fast mode, see below |
 | `SMF_SLACK_ELIM=on` | Slack-pair elimination, see below |
 | `SMF_IPM_SCALAR=1` | Shifted scalar factorization for small, very sparse problems, see below |
-| `SMF_IPM_REFINE` | Refined solves when IPOPT does not refine them (`fast_step_computation=yes`), see below. Default `auto`; `off`: never; `on`: always |
+| `SMF_IPM_REFINE` | Refined solves, see below. Default `off`; `auto`: when IPOPT does not refine them (`fast_step_computation=yes`); `on`: always |
+| `SMF_IPM_RESCALE` | `off`: no extra scaling when pivoting breaks down, see below. On by default |
 | `SMF_PLUGIN_STATS=1` | Call statistics on stderr (`2`: one line per factorization) |
 | `SMF_PLUGIN_CASCADE_STOP` | A factorization whose delayed pivots would take its work past this many times the work without them (and past 1e11) stops and is reported to IPOPT as singular, so IPOPT shifts the matrix. Default 32; `off`: never stop |
 | `SMF_ANALYSIS_CACHE=0` | No analysis cache, see below (`k`: keep at most `k` analyses; default 4) |
@@ -86,11 +87,18 @@ If you want both the full HSL and smf in one IPOPT, patch IPOPT with the native 
 
 By default IPOPT checks each step against its linear system and refines it. When that does not reach the tolerance, it asks the linear solver for a more careful factorization. With `fast_step_computation=yes` (AeroSandbox sets it, for example) IPOPT does neither, and an inaccurate step goes unnoticed.
 
-The plugin then does this itself: it refines every solve to the same tolerance (1e-10), and when a refinement stalls it raises the pivot threshold to 1e-6 with equilibration scaling for the rest of the solve. It finds out from the first few factorizations whether IPOPT refines, and if so it stops. Nothing needs to be set. `SMF_IPM_REFINE=off` turns it off.
+With `SMF_IPM_REFINE=auto` the plugin does this itself: it refines every solve to the same tolerance (1e-10), and when a refinement stalls it raises the pivot threshold to 1e-6 with equilibration scaling for the rest of the solve. It finds out from the first few factorizations whether IPOPT refines, and if so it stops.
 
-When IPOPT does refine, it raises the pivot threshold itself after a failed refinement. The plugin then adds the equilibration scaling, without which the higher threshold can delay very many pivots and take seconds per factorization. A factorization that still delays too many is tried once more with that scaling before the plugin reports the matrix as singular.
+This is off by default, because on most problems it costs more time than it saves. It can be worth a try when IPOPT needs many iterations: on a minimum-time quadcopter flip with 5,000 points the median went from 194 to 100, but a user who ran 144 starts measured 22% more CPU time. See [the results](performance/2026-12-28-refined-solves.md).
 
-On a minimum-time quadcopter flip with 5,000 points this took IPOPT from a median of 194 iterations to 100. Not every problem gains, see [the results](performance/2026-12-28-refined-solves.md). It applies to the MA97 plugin. The native interface (`linear_solver=smf`) does not do it.
+## Slow factorizations and "Singular system, estimated rank 0"
+
+On a badly scaled system, very many pivots can fail the threshold test. The factorization then takes seconds, and the plugin stops it and reports the matrix as singular. Two rules avoid most of this, whatever `SMF_IPM_REFINE` says:
+
+- When IPOPT raises the pivot threshold (after a refinement that failed, for example), the plugin adds equilibration scaling.
+- A factorization that is stopped is tried once more with that scaling before it is reported as singular. If that works, the rest of the solve keeps the scaling.
+
+`SMF_IPM_RESCALE=off` turns both off. This section and the one above apply to the MA97 plugin, not to the native interface (`linear_solver=smf`).
 
 ## Run-to-run differences
 
