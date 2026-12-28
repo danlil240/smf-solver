@@ -627,7 +627,6 @@ namespace smf
         Int *sym_a = iperm_w + sn_sz;            // 4n: parent, postorder, counts, above
         Int *sym_b = sym_a + 4 * sn_sz;          // 4n: a candidate ordering's
         Int *region = sym_b + 4 * sn_sz;         // max(amd_need, late_need)
-        sym_b[3 * sn_sz] = -1;                   // no `above` counts (see step 6)
         Int *amd_work = region;
         Int *inv_po = region;                    // n
         Int *parent1 = inv_po + sn_sz;           // n
@@ -1056,6 +1055,8 @@ namespace smf
                 if (matching_stats.etree.size() == 3 * sn_sz)
                 {
                     std::copy(matching_stats.etree.begin(), matching_stats.etree.end(), sym1);
+                    sym1[3 * sn_sz] = -1; // no `above` counts, no relabelling (step 6)
+                    relabelled_for = nullptr;
                     depth_m = matching_stats.etree_depth;
                 }
                 else
