@@ -1013,6 +1013,20 @@ TEST(SkipTrialFallback, ACascadeStopOfTheCallerIsFinal) {
         EXPECT_EQ(i.skip_trial_fallbacks, 0) << k;
         EXPECT_FALSE(fallback_of(*ak, fk, on).decided) << k;
     }
+    // Nor once the trial has kept the base ordering.
+    if (!deterministic_mode(on)) {
+        const auto decided = s.analyse(A, on, ia);
+        ASSERT_NE(decided, nullptr);
+        decided->skip_fallback->decided = true;
+        FactorKeep fk2;
+        for (int k = 0; k < 2; ++k) {
+            Info i;
+            EXPECT_EQ(s.factor(*decided, on, i, fk2), FactorStatus::MaxPivotDelays) << k;
+            EXPECT_EQ(i.cascade_stop, 1) << k;
+            EXPECT_EQ(i.skip_trial_fallbacks, 0) << k;
+        }
+        EXPECT_EQ(decided->skip_fallback->analysis, nullptr);
+    }
     // The fallback's own stop still leads to the trial.
     const RunResult r = run(A, on);
     EXPECT_EQ(r.st, FactorStatus::Success);
