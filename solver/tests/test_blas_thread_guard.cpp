@@ -13,6 +13,10 @@
 // operations are silent no-ops.
 
 #include "smf/blas_thread_guard.hpp"
+#include "smf/control.hpp"
+#include "smf/determinism.hpp"
+#include "smf/ipm_session.hpp"
+#include "smf/solver.hpp"
 
 #include <gtest/gtest.h>
 
@@ -20,7 +24,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <future>
+#include <limits>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -413,6 +419,109 @@ TEST(BlasProcessWide, OverlappingGuardsRestoreTheCallersCount) {
     first_done.set_value();
     second.join();
     EXPECT_EQ(smf::blas_max_threads(), before);
+}
+
+// Two deterministic calls that overlap: the one that began first ends first,
+// and must not give the other the caller's BLAS threads for the rest of it.
+TEST(BlasProcessWide, OverlappingDeterministicCallsStaySerial) {
+    const smf::BlasCallerThreadsForTest caller(4);
+    const int before = smf::blas_max_threads();
+    smf::Control ctrl;
+    ctrl.deterministic = true;
+    ctrl.num_threads = 4;
+    std::promise<void> first_live, second_live, first_done;
+    int alone = 0, together = 0, after = 0;
+    std::thread first([&] {
+        {
+            const smf::CallBlasGuard call(ctrl);
+            alone = smf::blas_max_threads();
+            first_live.set_value();
+            second_live.get_future().wait();
+        }
+        first_done.set_value();
+    });
+    first_live.get_future().wait();
+    {
+        const smf::CallBlasGuard call(ctrl);
+        together = smf::blas_max_threads();
+        second_live.set_value();
+        first_done.get_future().wait();
+        after = smf::blas_max_threads();
+        // Nested guards of the call do not raise it either.
+        smf::BlasThreadGuard front(4);
+        EXPECT_EQ(smf::blas_max_threads(), smf::blas_threads_process_wide() ? 1 : before);
+    }
+    first.join();
+    EXPECT_EQ(alone, 1);
+    EXPECT_EQ(together, 1);
+    EXPECT_EQ(after, 1);
+    EXPECT_EQ(smf::blas_max_threads(), before);
+}
+
+// A deterministic call leaves nothing behind, however it ends: normally,
+// early on invalid values, by an exception, or nested in another one. Other
+// calls take no pin.
+TEST(BlasProcessWide, DeterministicCallsReleaseTheCount) {
+    const smf::BlasCallerThreadsForTest caller(4);
+    const int before = smf::blas_max_threads();
+    const auto released = [&] { return !smf::blas_is_pinned_serial() && smf::blas_max_threads() == before; };
+    // [T, B'; B, 0] with T tridiagonal and B = [I 0].
+    const int n = 60, m = 20;
+    smf::CscLower A;
+    A.n = n + m;
+    A.col_ptr.push_back(0);
+    for (int j = 0; j < n + m; ++j) {
+        A.row_idx.push_back(j);
+        A.values.push_back(j < n ? 4.0 : 0.0);
+        if (j + 1 < n) {
+            A.row_idx.push_back(j + 1);
+            A.values.push_back(-1.0);
+        }
+        if (j < m) {
+            A.row_idx.push_back(n + j);
+            A.values.push_back(1.0);
+        }
+        A.col_ptr.push_back(static_cast<smf::Int>(A.row_idx.size()));
+    }
+    std::vector<double> bad = A.values;
+    bad[5] = std::numeric_limits<double>::quiet_NaN();
+    for (const bool det : {true, false}) {
+        smf::Control ctrl;
+        ctrl.deterministic = det;
+        ctrl.num_threads = 2;
+        const bool pins = smf::deterministic_mode(ctrl) && smf::blas_threads_process_wide();
+        const auto calls = [&] {
+            smf::Solver s;
+            smf::Info info;
+            std::vector<double> x(static_cast<std::size_t>(n + m), 1.0);
+            EXPECT_NE(s.factor_solve(A, ctrl, info, x.data(), n + m), nullptr);
+            smf::CscLower B = A;
+            B.values = bad;
+            EXPECT_EQ(s.factor_solve(B, ctrl, info, x.data(), n + m), nullptr);
+            smf::IpmSession ipm;
+            EXPECT_EQ(ipm.analyse(A, {}, ctrl, smf::IpmControl{}), smf::ErrorCode::Success);
+            EXPECT_EQ(ipm.factor(A.values), smf::IpmFactorStatus::Ok);
+            x.assign(x.size(), 1.0);
+            EXPECT_EQ(ipm.solve(x.data(), n + m, 1), 0);
+            EXPECT_EQ(ipm.factor(bad), smf::IpmFactorStatus::Error);
+        };
+        calls();
+        EXPECT_TRUE(released()) << det;
+        {
+            const smf::CallBlasGuard outer(ctrl);
+            EXPECT_EQ(smf::blas_is_pinned_serial(), pins);
+            calls();
+            EXPECT_EQ(smf::blas_is_pinned_serial(), pins);
+        }
+        EXPECT_TRUE(released()) << det;
+        try {
+            const smf::CallBlasGuard outer(ctrl);
+            const smf::CallBlasGuard inner(ctrl);
+            throw std::bad_alloc();
+        } catch (const std::bad_alloc &) {
+        }
+        EXPECT_TRUE(released()) << det;
+    }
 }
 
 // BlasSerialPinScope: on process-wide BLAS backends (OpenBLAS), pins BLAS to 1
