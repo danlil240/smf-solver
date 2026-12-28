@@ -39,6 +39,19 @@ Robotics suite (`benchmarks/robotics`), option set to `yes`, total iterations of
 On the truck IPOPT's own check is better. Why was not looked into. One difference is that IPOPT refines against its
 full system and the plugin only sees the reduced one.
 
+Where it does not save iterations it costs time. Five cases with equal iterations, option set to `yes`, one run at a
+time, best of 5:
+
+| problem | N | linear solver | IPOPT total |
+|---|---:|---:|---:|
+| drone swap | 150 | +22% | +10% |
+| truck and trailer | 50 | +6% | +6% |
+| quadrotor in a forest | 50 | +4% | 0% |
+| quadrotor in a forest | 150 | -9% | -7% |
+| 7-joint arm | 50 | -5% | -6% |
+
+The negative values are noise: the plugin does strictly more work there.
+
 ## IPOPT with its check on (the default)
 
 The plugin refines the first few solves and then stops. On the robotics suite 35 of 36 runs took the same iterations
