@@ -84,7 +84,9 @@ void build_inline_dinv(FactorKeep &fkeep, bool usable, const RangeRunner &run = 
   const std::size_t ns = fkeep.solve_steps.size();
   const auto nvals = static_cast<LongInt>(fkeep.factor_values.size());
   LongInt total = 0;
-  for (const SolveStep &st : fkeep.solve_steps) {
+  fkeep.dinv_offset.resize(ns);
+  for (std::size_t k = 0; k < ns; ++k) {
+    const SolveStep &st = fkeep.solve_steps[k];
     if (st.p < 0 || st.f < st.p || st.factor_offset < 0 ||
         (st.p > 0 && st.factor_offset + static_cast<LongInt>(st.p) * st.f > nvals)) {
       fkeep.dinv.clear();
@@ -92,17 +94,12 @@ void build_inline_dinv(FactorKeep &fkeep, bool usable, const RangeRunner &run = 
       fkeep.dinv_offset.clear();
       return;
     }
+    fkeep.dinv_offset[k] = total;
     total += st.p;
   }
   // resize() keeps the capacity: same structure, no allocation.
   fkeep.dinv.resize(3 * static_cast<std::size_t>(total));
   fkeep.dinv_kind.resize(static_cast<std::size_t>(total));
-  fkeep.dinv_offset.resize(ns);
-  LongInt off = 0;
-  for (std::size_t k = 0; k < ns; ++k) {
-    fkeep.dinv_offset[k] = off;
-    off += fkeep.solve_steps[k].p;
-  }
   if (diag_in_order) {
     double *const d = fkeep.dinv.data();
     std::int8_t *const kind = fkeep.dinv_kind.data();
@@ -252,12 +249,25 @@ const std::vector<DiagSolveEntry> &FactorKeep::diag() const {
   if (!diag_merge.pending.load(std::memory_order_acquire)) return diag_entries;
   std::lock_guard<std::mutex> lk(*diag_merge.mu);
   if (diag_merge.pending.load(std::memory_order_relaxed)) {
+    // Each front's entries [b, e) in its part, by its place in the
+    // elimination order (b = e: none).
+    struct Chunk {
+      std::size_t part = 0, b = 0, e = 0;
+    };
+    std::vector<Chunk> chunks(diag_merge.post_pos->size());
     std::size_t total = 0;
-    for (const auto &c : diag_merge.chunks) total += c.e - c.b;
+    for (std::size_t t = 0; t < diag_merge.marks.size(); ++t) {
+      std::size_t b = 0;
+      for (const auto &[node, end] : diag_merge.marks[t]) {
+        chunks[(*diag_merge.post_pos)[static_cast<std::size_t>(node)]] = {t, b, end};
+        b = end;
+      }
+      total += b;
+    }
     diag_entries.clear();
     diag_entries.reserve(total);
-    for (const auto &c : diag_merge.chunks) {
-      const auto &d = diag_merge.parts[static_cast<std::size_t>(c.part)];
+    for (const Chunk &c : chunks) {
+      const auto &d = diag_merge.parts[c.part];
       diag_entries.insert(diag_entries.end(), d.begin() + static_cast<std::ptrdiff_t>(c.b),
                           d.begin() + static_cast<std::ptrdiff_t>(c.e));
     }

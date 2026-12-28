@@ -122,6 +122,7 @@ struct TreeParallelBuffers {
     std::vector<int8_t> tags;
     std::vector<SolveStep> steps;
     std::vector<DiagSolveEntry> diag;
+    std::vector<std::pair<Int, std::size_t>> marks;
     TileWorkspace tiles;
   };
   std::vector<Thread> threads;
@@ -170,7 +171,8 @@ struct TreeParallelBuffers {
   std::vector<NodeBlock> node_blocks;
   // Each supernode's position in the postorder, for the analysis it was
   // built for (a function of the analysis alone).
-  std::vector<std::size_t> post_pos;
+  // Shared with the factors whose D entries still wait for their merge.
+  std::shared_ptr<const std::vector<std::size_t>> post_pos;
   std::uint64_t post_pos_analysis = 0;
   // Control::cached_solve_layout: the last tree-parallel solve layout's top
   // part (its nodes in postorder and tree), every front's solve step size
@@ -208,7 +210,7 @@ struct FrontPass {
   std::vector<DiagSolveEntry> *diag;
   // Tree-parallel only: (front, end offset in *diag) after each front this
   // pass factored, so the passes' D entries can be merged in elimination order.
-  std::vector<std::pair<Int, std::size_t>> diag_marks;
+  std::vector<std::pair<Int, std::size_t>> *diag_marks = nullptr;
   std::vector<double> *cbv;  // contribution stack: packed lower blocks
   std::vector<Int> *cbr;     // contribution stack: row ids
   std::vector<Int> *rows;
@@ -1864,6 +1866,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       if (b.pos.size() != n) b.pos.assign(n, -1);
       b.steps.clear();
       b.diag.clear();
+      b.marks.clear();
       FrontPass &P = tpass[static_cast<std::size_t>(t)];
       if (in_place) {  // the FactorKeep's own slice t: no gather
         P.fv = &fkeep.factor_values.slice(t);
@@ -1878,6 +1881,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       }
       P.steps = &b.steps;
       P.diag = &b.diag;
+      P.diag_marks = &b.marks;
       P.cbv = &b.cbv;
       P.cbr = &b.cbr;
       P.rows = &b.rows;
@@ -2022,7 +2026,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
             complete = false;
             break;
           }
-          P.diag_marks.emplace_back(keep.postorder[k], P.diag->size());
+          P.diag_marks->emplace_back(keep.postorder[k], P.diag->size());
           if (armed) count_negatives(P.st.inertia.negative - neg0);
           if (work_armed) count_work(P, work_batch);
         }
@@ -2195,7 +2199,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
           top_pass[static_cast<std::size_t>(local)] = lane;
           top_step[static_cast<std::size_t>(local)] = P.steps->size() - 1;
           ++P.st.top_part_fronts;
-          P.diag_marks.emplace_back(s, P.diag->size());
+          P.diag_marks->emplace_back(s, P.diag->size());
           if (budget_regions) node_budget[static_cast<std::size_t>(s)] = top_state;
           // The counts above may have raised the stop.
           return failed.load() == static_cast<int>(ErrorCode::Success);
@@ -2308,13 +2312,14 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         return step;
       };
       TreeParallelBuffers &tbuf = *ws.tree_par;
-      if (tbuf.post_pos_analysis != keep.serial || tbuf.post_pos.size() != ns) {
-        tbuf.post_pos.assign(ns, 0);
+      if (tbuf.post_pos_analysis != keep.serial || !tbuf.post_pos || tbuf.post_pos->size() != ns) {
+        auto at = std::make_shared<std::vector<std::size_t>>(ns, 0);
         for (std::size_t k = 0; k < keep.postorder.size(); ++k)
-          tbuf.post_pos[static_cast<std::size_t>(keep.postorder[k])] = k;
+          (*at)[static_cast<std::size_t>(keep.postorder[k])] = k;
+        tbuf.post_pos = std::move(at);
         tbuf.post_pos_analysis = keep.serial;
       }
-      const std::vector<std::size_t> &post_pos = tbuf.post_pos;
+      const std::vector<std::size_t> &post_pos = *tbuf.post_pos;
       for (int t = 0; t < threads; ++t) {
         const std::size_t ti = static_cast<std::size_t>(t);
         const auto &steps = *tpass[ti].steps;
@@ -2335,8 +2340,9 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         for (int t = 0; t < threads; ++t) {
           const FrontPass &P = tpass[static_cast<std::size_t>(t)];
           const auto &steps = *P.steps;
-          for (std::size_t k = 0; k < P.diag_marks.size() && k < steps.size(); ++k) {
-            std::uint64_t x = static_cast<std::uint64_t>(static_cast<std::uint32_t>(P.diag_marks[k].first)) *
+          const auto &marks = *P.diag_marks;
+          for (std::size_t k = 0; k < marks.size() && k < steps.size(); ++k) {
+            std::uint64_t x = static_cast<std::uint64_t>(static_cast<std::uint32_t>(marks[k].first)) *
                                   0x9E3779B97F4A7C15ull ^
                               (static_cast<std::uint64_t>(static_cast<std::uint32_t>(steps[k].p)) << 32 |
                                static_cast<std::uint32_t>(steps[k].f));
@@ -2353,44 +2359,22 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       // postorder (children before parents), each front's entries in pivot
       // order. Thread assignment and the top phase's completion order vary
       // run to run; this order does not, and only the solve of a non-inline
-      // factor reads it (entry by entry, in any order).
-      {
-        // Each front's entries [b, e) in its pass, by its position in the
-        // postorder (b = e: none).
-        struct Chunk {
-          int pass = 0;
-          std::size_t b = 0, e = 0;
-        };
-        std::vector<Chunk> chunks(keep.postorder.size());
-        for (int t = 0; t < threads; ++t) {
-          std::size_t b = 0;
-          for (const auto &[node, end] : tpass[static_cast<std::size_t>(t)].diag_marks) {
-            if (end > b) chunks[post_pos[static_cast<std::size_t>(node)]] = {t, b, end};
-            b = end;
-          }
-        }
-        if (ctrl.lazy_diag_entries) {
-          // Control::lazy_diag_entries: the threads' lists move into the
-          // FactorKeep (their buffers come back next time) and diag() merges
-          // them in this order on first use.
-          auto &m = fkeep.diag_merge;
-          m.parts.resize(static_cast<std::size_t>(threads));
-          for (int t = 0; t < threads; ++t)
-            m.parts[static_cast<std::size_t>(t)].swap(*tpass[static_cast<std::size_t>(t)].diag);
-          m.chunks.clear();
-          for (const Chunk &c : chunks)
-            if (c.e != c.b) m.chunks.push_back({c.pass, c.b, c.e});
-          fkeep.diag_entries.clear();
-          m.pending.store(true, std::memory_order_release);
-        } else {
-          for (const Chunk &c : chunks) {
-            if (c.e == c.b) continue;
-            const auto &d = *tpass[static_cast<std::size_t>(c.pass)].diag;
-            fkeep.diag_entries.insert(fkeep.diag_entries.end(), d.begin() + static_cast<std::ptrdiff_t>(c.b),
-                                      d.begin() + static_cast<std::ptrdiff_t>(c.e));
-          }
-        }
+      // factor reads it (entry by entry, in any order). The threads' lists
+      // and marks move into the FactorKeep (their buffers come back next
+      // time) and diag() merges them in this order: on first use, or here
+      // without Control::lazy_diag_entries.
+      auto &merge = fkeep.diag_merge;
+      merge.parts.resize(static_cast<std::size_t>(threads));
+      merge.marks.resize(static_cast<std::size_t>(threads));
+      for (int t = 0; t < threads; ++t) {
+        const std::size_t ti = static_cast<std::size_t>(t);
+        merge.parts[ti].swap(*tpass[ti].diag);
+        merge.marks[ti].swap(*tpass[ti].diag_marks);
       }
+      merge.post_pos = tbuf.post_pos;
+      fkeep.diag_entries.clear();
+      merge.pending.store(true, std::memory_order_release);
+      if (!ctrl.lazy_diag_entries) fkeep.diag();
       phase_mark("mf_diag");
       if (det) {
         // Deterministic mode: every front's solve step in postorder, the
@@ -2406,7 +2390,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         std::vector<StepRef> refs;
         refs.reserve(ns);
         for (int t = 0; t < threads; ++t) {
-          const auto &marks = tpass[static_cast<std::size_t>(t)].diag_marks;
+          const auto &marks = merge.marks[static_cast<std::size_t>(t)];
           assert(marks.size() == tpass[static_cast<std::size_t>(t)].steps->size());
           for (std::size_t k = 0; k < marks.size(); ++k)
             refs.push_back({post_pos[static_cast<std::size_t>(marks[k].first)], t, k});
