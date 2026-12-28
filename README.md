@@ -74,7 +74,7 @@ The [write-up](docs/performance/2026-12-03-ipopt-ampl-nlp.md) has the setup, the
 </picture>
 </a>
 
-If you could pick the best one for every single matrix, that pick would beat smf on small matrices: over the whole set smf takes 1.14 times its time at 1 thread and 1.05 times at 8. On matrices with 50,000 unknowns or more smf is faster than even that pick (0.90 and 0.73 of its time). The [write-up](docs/performance/2026-12-27-broad-comparison.md) has the 8-thread chart, the method and where smf does not lead.
+If you could pick the best one for every single matrix, that pick would beat smf on small matrices: smf takes 1.14 times its time at 1 thread and 1.05 times at 8 (geometric mean over all systems that both solve accurately). On matrices with 50,000 unknowns or more smf is faster than even that pick (0.90 and 0.73 of its time). The [write-up](docs/performance/2026-12-27-broad-comparison.md) has the 8-thread chart, the method and where smf does not lead.
 
 **On the hard ones:** time on 78 matrices from optimization problems and other hard cases, part of which we also use to tune smf, each run with two pivoting settings, against the fastest other solver that got an accurate answer on the same matrix (MA57, MA97, MKL PARDISO or MUMPS), on an i9-12900K:
 
