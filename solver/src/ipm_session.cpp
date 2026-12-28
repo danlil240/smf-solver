@@ -367,12 +367,11 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
   if (refine_first_u_ < 0.0) refine_first_u_ = factor_ctrl_.pivot_u;
   if (refine_raised_) {
     raise_pivoting(factor_ctrl_);
-  } else if (ipm_.refine != IpmRefine::Off && ipm_.static_mode == StaticMode::Off &&
-             factor_ctrl_.pivot_u > refine_first_u_ &&
-             factor_ctrl_.matrix_type != MatrixType::RealSymmetricPositiveDefinite) {
-    factor_ctrl_.scaling = ScalingMethod::Equilibration;
-    factor_ctrl_.user_scale = nullptr;
+  } else if (may_equilibrate() && factor_ctrl_.pivot_u > refine_first_u_) {
+    equilibrate(factor_ctrl_);
     ++stats_.refine_equilibrated;
+  } else if (cascade_equilibrate_ && may_equilibrate()) {
+    equilibrate(factor_ctrl_);
   }
 
   // Early abort: armed with an expectation (explicit, else learned) on an
@@ -386,7 +385,16 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
 
   ++stats_.factorizations;
   if (try_scalar()) return IpmFactorStatus::Ok;
-  const IpmFactorStatus result = run_factor(limit);
+  IpmFactorStatus result = run_factor(limit);
+  if (info_.cascade_stop != 0 && !cascade_retried_ && may_equilibrate() &&
+      factor_ctrl_.scaling != ScalingMethod::Equilibration) {
+    cascade_retried_ = true;
+    ++stats_.cascade_retried;
+    equilibrate(factor_ctrl_);
+    result = run_factor(limit);
+    cascade_equilibrate_ = info_.cascade_stop == 0 && result != IpmFactorStatus::Error;
+    if (cascade_equilibrate_) ++stats_.cascade_rescued;
+  }
   // The scalar factor's count differed from the constraint rows': its own
   // fault when the exact factorization has that count.
   if (scalar_unconfirmed_ && result == IpmFactorStatus::Ok) {
@@ -709,6 +717,8 @@ void IpmSession::reset_refinement() {
   refine_raised_ = false;
   refine_raise_tried_ = false;
   refine_first_u_ = -1.0;
+  cascade_retried_ = false;
+  cascade_equilibrate_ = false;
   watch_solved_ = false;
   watch_followed_ = false;
   watch_run_ = 0;
@@ -745,8 +755,17 @@ bool IpmSession::follows_up(double bn) const {
 void IpmSession::raise_pivoting(Control& ctrl) const {
   if (ctrl.matrix_type == MatrixType::RealSymmetricPositiveDefinite) return;
   ctrl.pivot_u = std::max(ctrl.pivot_u, ipm_.refine_pivot_u);
+  equilibrate(ctrl);
+}
+
+void IpmSession::equilibrate(Control& ctrl) {
   ctrl.scaling = ScalingMethod::Equilibration;
   ctrl.user_scale = nullptr;
+}
+
+bool IpmSession::may_equilibrate() const {
+  return ipm_.refine != IpmRefine::Off && ipm_.static_mode == StaticMode::Off &&
+         factor_ctrl_.matrix_type != MatrixType::RealSymmetricPositiveDefinite;
 }
 
 double IpmSession::refine_column(const double* rhs, double* x) {

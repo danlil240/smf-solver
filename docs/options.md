@@ -62,7 +62,7 @@ Use it together with `SMF_SLACK_ELIM=auto`. On 27 held-out runs of five robotics
 
 ## Refined solves
 
-`IpmControl::refine` (C++; the IPOPT plugin reads it from `SMF_IPM_REFINE=off|auto|on`) makes an `IpmSession` refine its full solves until the residual ratio is at most `refine_tol` (1e-10). The first solve that stalls above it is repeated with a factor of the same values at `pivot_u` of at least `refine_pivot_u` (1e-6) and equilibration scaling, and later factorizations keep both. `Auto` stops after a few factors when the caller refines its solves itself. In `Auto` and `On`, a caller that raises `pivot_u` above the first value of a history gets the equilibration scaling too. The library default is `Off`, the plugin's is `Auto`. When it helps: [`ipopt.md`](ipopt.md).
+`IpmControl::refine` (C++; the IPOPT plugin reads it from `SMF_IPM_REFINE=off|auto|on`) makes an `IpmSession` refine its full solves until the residual ratio is at most `refine_tol` (1e-10). The first solve that stalls above it is repeated with a factor of the same values at `pivot_u` of at least `refine_pivot_u` (1e-6) and equilibration scaling, and later factorizations keep both. `Auto` stops after a few factors when the caller refines its solves itself. In `Auto` and `On`, a caller that raises `pivot_u` above the first value of a history gets the equilibration scaling too, and a factorization stopped by `cascade_stop_ratio` is tried once more with it. The library default is `Off`, the plugin's is `Auto`. When it helps: [`ipopt.md`](ipopt.md).
 
 ## Analysis cache for repeated solves
 

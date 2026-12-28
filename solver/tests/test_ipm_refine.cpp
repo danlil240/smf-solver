@@ -269,3 +269,80 @@ TEST(IpmRefine, ACallersHigherThresholdIsEquilibrated) {
         EXPECT_EQ(s.stats().refine_equilibrated, 0);
     }
 }
+
+// A factorization that stops at the cascade limit is tried once more with
+// equilibration scaling before the caller hears "singular". Here the delays
+// come from the scaling alone: D A D of a matrix that has none.
+TEST(IpmRefine, ACascadeIsRetriedEquilibrated) {
+    CscLower A = inaccurate_kkt(400, 0.0, 0.0, 1);
+    const auto d = [](std::size_t i) { return std::pow(10.0, static_cast<double>((i * 7919) % 9) - 4.0); };
+    for (std::size_t c = 0; c < static_cast<std::size_t>(A.n); ++c)
+        for (Int p = A.col_ptr[c]; p < A.col_ptr[c + 1]; ++p)
+            A.values[static_cast<std::size_t>(p)] *= d(c) * d(static_cast<std::size_t>(A.row_idx[static_cast<std::size_t>(p)]));
+    Control c = careless();
+    c.pivot_u = 0.1;
+    IpmSession free_run;
+    ASSERT_EQ(free_run.analyse(A, A.values, c, refining(IpmRefine::Off)), ErrorCode::Success);
+    ASSERT_EQ(free_run.factor(A.values), IpmFactorStatus::Ok);
+    const auto right = free_run.inertia();
+    int rescued = 0;
+    for (double limit = 1.01; limit < 20.0; limit *= 1.1) {
+        c.cascade_stop_ratio = limit;
+        c.cascade_stop_min_work = 1.0;
+        IpmSession off, s;
+        ASSERT_EQ(off.analyse(A, A.values, c, refining(IpmRefine::Off)), ErrorCode::Success);
+        ASSERT_EQ(s.analyse(A, A.values, c, refining(IpmRefine::Auto)), ErrorCode::Success);
+        const IpmFactorStatus plain = off.factor(A.values);
+        EXPECT_EQ(off.stats().cascade_retried, 0) << limit;
+        const IpmFactorStatus got = s.factor(A.values);
+        if (plain == IpmFactorStatus::Ok) {
+            EXPECT_EQ(got, IpmFactorStatus::Ok) << limit;
+            EXPECT_EQ(s.stats().cascade_retried, 0) << limit;
+            continue;
+        }
+        ASSERT_EQ(off.info().cascade_stop, 1) << limit;
+        EXPECT_EQ(s.stats().cascade_retried, 1) << limit;
+        if (got != IpmFactorStatus::Ok) continue; // too tight a limit for any scaling
+        ++rescued;
+        EXPECT_EQ(s.info().cascade_stop, 0) << limit;
+        EXPECT_EQ(s.inertia().negative, right.negative) << limit;
+        EXPECT_EQ(s.inertia().zero, 0) << limit;
+        std::vector<double> x = ones(A);
+        ASSERT_EQ(s.solve(x.data(), A.n, 1), 0) << limit;
+        EXPECT_LT(residual_ratio(A, ones(A), x), 1e-10) << limit;
+        // The history keeps the scaling: no second cascade to run into.
+        ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok) << limit;
+        EXPECT_EQ(s.stats().cascade_retried, 1) << limit;
+        EXPECT_EQ(s.stats().cascade_rescued, 1) << limit;
+        // A new history starts without it.
+        ASSERT_TRUE(s.restart(c));
+        ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok) << limit;
+        EXPECT_EQ(s.stats().cascade_retried, 1) << limit;
+    }
+    EXPECT_GT(rescued, 0);
+}
+
+// When the retry stops too, the matrix is reported singular, and the history
+// does not pay for a second attempt.
+TEST(IpmRefine, ACascadeThatScalingDoesNotStopIsRetriedOnce) {
+    const CscLower A = stalling(1);
+    Control c = careless();
+    c.pivot_u = 0.5;
+    c.cascade_stop_ratio = 1e-3; // nothing passes it
+    c.cascade_stop_min_work = 1.0;
+    IpmSession s;
+    ASSERT_EQ(s.analyse(A, A.values, c, refining(IpmRefine::Auto)), ErrorCode::Success);
+    for (int k = 0; k < 3; ++k) {
+        EXPECT_EQ(s.factor(A.values), IpmFactorStatus::Singular) << k;
+        EXPECT_EQ(s.info().cascade_stop, 1) << k;
+        EXPECT_EQ(s.stats().cascade_retried, 1) << k;
+        EXPECT_EQ(s.stats().cascade_rescued, 0) << k;
+        std::vector<double> x = ones(A);
+        EXPECT_NE(s.solve(x.data(), A.n, 1), 0) << k;
+    }
+    // Without the limit the same history factors again, with its own scaling.
+    c.cascade_stop_ratio = -1.0;
+    s.set_control(c);
+    EXPECT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+    EXPECT_TRUE(s.factor_keep().scale.empty());
+}

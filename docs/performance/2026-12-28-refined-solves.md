@@ -84,6 +84,35 @@ The same 190 starts of the flip at 2,000 points, IPOPT's check on:
 IPOPT's mean CPU time went from 3.5 s to 2.9 s (p = 0.11, measured in separate batches), its median from 2.2 s to
 2.4 s. On the robotics suite 12 of 36 runs reach this, and the iterations stay as reported above.
 
+### A cascade at the first threshold
+
+The rule above needs a threshold that rose. A user of smf also saw the "singular" reports with
+`fast_step_computation=yes` (#143), on a problem that is not public, so the threshold there is not known. The plugin now
+also tries a factorization that stops at the cascade limit once more with equilibration, before it reports it as
+singular. If that gives a factor, the rest of the solve keeps the scaling. If not, later stops are not retried.
+
+The flip has no such stop at IPOPT's default threshold (96 starts, option `yes`), so it was provoked with
+`ma97_u=1e-6` from the start. 24 starts per row, 2,000 points, four runs at a time:
+
+| IPOPT's check | | stops | starts with one | factorizations over 0.2 s | mean CPU time | longest |
+|---|---|---:|---:|---:|---:|---:|
+| off (`yes`) | before | 118 | 12 | 194 (219 s) | 12.2 s | 34.3 s |
+| | after | 0 | 0 | 27 (28 s) | 3.9 s | 7.8 s |
+| on (`no`) | before | 56 | 10 | 134 (135 s) | 9.1 s | 31.3 s |
+| | after | 0 | 0 | 12 (12 s) | 3.3 s | 6.2 s |
+
+All 96 runs were solved. At the default threshold 26 of 26 starts take the same iterations with and without the change.
+
+- The first cascade is still paid for: about a second here before it stops.
+- A matrix that is singular whatever the scaling (a zero Hessian) costs one more stopped factorization per solve.
+- A cascade that stays below the limit is slow but not retried.
+
+### Time at 2,000 points
+
+80 more starts with `yes`: 100 iterations on average with `SMF_IPM_REFINE=off` and 109 with `auto` (p = 0.11), and
+IPOPT's CPU time rises from 1.6 s to 2.0 s (p = 0.002). At 5,000 points (16 starts) it is 195 and 113 iterations, 8.3 s
+and 7.0 s (p = 0.33).
+
 ## What the design rests on
 
 - **Both parts are needed.** At 5,000 points a prototype with refinement alone had a median of 148 iterations and
