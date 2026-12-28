@@ -46,6 +46,7 @@ Plugin settings come from environment variables, each read once per process:
 | `SMF_PIVOTING=static` | Fast mode, see below |
 | `SMF_SLACK_ELIM=on` | Slack-pair elimination, see below |
 | `SMF_IPM_SCALAR=1` | Shifted scalar factorization for small, very sparse problems, see below |
+| `SMF_IPM_REFINE` | Refined solves when IPOPT does not refine them (`fast_step_computation=yes`), see below. Default `auto`; `off`: never; `on`: always |
 | `SMF_PLUGIN_STATS=1` | Call statistics on stderr (`2`: one line per factorization) |
 | `SMF_PLUGIN_CASCADE_STOP` | A factorization whose delayed pivots would take its work past this many times the work without them (and past 1e11) stops and is reported to IPOPT as singular, so IPOPT shifts the matrix. Default 32; `off`: never stop |
 | `SMF_ANALYSIS_CACHE=0` | No analysis cache, see below (`k`: keep at most `k` analyses; default 4) |
@@ -80,6 +81,16 @@ Which IPOPT builds load the plugin:
 | With the full CoinHSL | no (use the native interface) |
 
 If you want both the full HSL and smf in one IPOPT, patch IPOPT with the native interface ([`tools/ipopt/smf-linear-solver/`](../tools/ipopt/smf-linear-solver/)): it does not go through `hsllib`. To stay on an unpatched IPOPT, build CoinHSL for IPOPT with MA27 only (remove the other solvers' directories from the CoinHSL source before building it) and link IPOPT against that. MA27 is then built in, the plugin loads through `hsllib`, and the real HSL MA97 can still be used by pointing `hsllib` at a separately built full `libcoinhsl`. That is the setup this project's Linux comparison of smf, MA27 and HSL MA97 ran on. From IPOPT's source, leaving out any one HSL solver should be enough to keep `hsllib`; only the MA27-only build was tested.
+
+## IPOPT without its step check (`fast_step_computation=yes`)
+
+By default IPOPT checks each step against its linear system and refines it. When that does not reach the tolerance, it asks the linear solver for a more careful factorization. With `fast_step_computation=yes` (AeroSandbox sets it, for example) IPOPT does neither, and an inaccurate step goes unnoticed.
+
+The plugin then does this itself: it refines every solve to the same tolerance (1e-10), and when a refinement stalls it raises the pivot threshold to 1e-6 with equilibration scaling for the rest of the solve. It finds out from the first few factorizations whether IPOPT refines, and if so it stops. Nothing needs to be set. `SMF_IPM_REFINE=off` turns it off.
+
+When IPOPT does refine, it raises the pivot threshold itself after a failed refinement. The plugin then adds the equilibration scaling, without which the higher threshold can delay very many pivots and take seconds per factorization.
+
+On a minimum-time quadcopter flip with 5,000 points this took IPOPT from a median of 194 iterations to 100. Not every problem gains, see [the results](performance/2026-12-28-refined-solves.md). It applies to the MA97 plugin. The native interface (`linear_solver=smf`) does not do it.
 
 ## Run-to-run differences
 

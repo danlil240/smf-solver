@@ -418,6 +418,10 @@ set_tests_properties(IpmRegularized PROPERTIES TIMEOUT 60)
 add_executable(test_ipm_scalar test_ipm_scalar.cpp)
 target_link_libraries(test_ipm_scalar PRIVATE smf GTest::gtest_main)
 add_test(NAME IpmScalar COMMAND test_ipm_scalar)
+
+add_executable(test_ipm_refine test_ipm_refine.cpp)
+target_link_libraries(test_ipm_refine PRIVATE smf GTest::gtest_main)
+add_test(NAME IpmRefine COMMAND test_ipm_refine)
 set_tests_properties(IpmScalar PROPERTIES TIMEOUT 60)
 
 # --- Benchmark adapters tests ---
