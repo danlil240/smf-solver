@@ -36,8 +36,10 @@ using RangeRunner = std::function<void(std::size_t n,
                                        const std::function<void(std::size_t, std::size_t)> &fn)>;
 // run (Control::parallel_dinv): the D^-1 table is filled over ranges of solve
 // steps; bit-for-bit the serial build (every step's entries are its own).
+// diag_in_order: diag_entries holds the pivots in the order of solve_steps, so
+// the table is filled from them instead of the fronts (the same bits).
 void finish_solve_layout(FactorKeep &fkeep, bool small_solve_kernels,
-                         const RangeRunner &run = {});
+                         const RangeRunner &run = {}, bool diag_in_order = false);
 
 /// Fill fkeep.inv_diag / inv_diag_offset with L11^-1 of every solve step of
 /// at least kInvDiagMinPivots pivots (ctrl.cache_inverse_diag), or clear
