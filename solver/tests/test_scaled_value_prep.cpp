@@ -236,11 +236,14 @@ TEST(ScaledValuePrep, MapEqualsZeroFillAndAdd) {
         for (const double v : A.values) vmax = std::max(vmax, std::abs(v));
         const std::size_t slots = ak->cleaned.row_idx.size();
         std::vector<double> perm(slots, 0.0), cleaned(slots, 0.0), from_clean(slots, 0.0);
+        // A clean input has no maps of its own: its entries are the cleaned ones.
+        const bool mapped = !ak->orig_to_clean_idx.empty();
         for (std::size_t k = 0; k < A.values.size(); ++k) {
-            const Int c = ak->orig_to_clean_idx[k];
+            const Int c = mapped ? ak->orig_to_clean_idx[k] : static_cast<Int>(k);
             if (c < 0) continue;
             cleaned[static_cast<std::size_t>(c)] += A.values[k];
-            perm[static_cast<std::size_t>(ak->orig_to_perm_direct[k])] += A.values[k];
+            const Int slot = mapped ? ak->orig_to_perm_direct[k] : ak->orig_to_perm_idx[k];
+            perm[static_cast<std::size_t>(slot)] += A.values[k];
         }
         for (std::size_t k = 0; k < slots; ++k)
             from_clean[static_cast<std::size_t>(ak->orig_to_perm_idx[k])] += cleaned[k];
