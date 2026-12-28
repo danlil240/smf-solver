@@ -13,8 +13,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <span>
 #include <string>
@@ -199,6 +201,90 @@ TEST(ScaledValuePrep, ParallelPrepBitwiseEqualsSerial) {
                     EXPECT_TRUE(same_bits(one.scale, par.scale)) << what;
                     EXPECT_EQ(one.neg, par.neg) << what;
                 }
+            }
+        }
+    }
+}
+
+// map_values_to_permuted against a plain zero-fill and add through the
+// analysis' maps, bit for bit: a clean pattern (one entry per slot, stored in
+// the pass that checks the values), one with entries out of range and one with
+// duplicates (which must be summed).
+TEST(ScaledValuePrep, MapEqualsZeroFillAndAdd) {
+    const CscLower clean = grid_indefinite(60);
+    CscLower dropped = clean, summed = clean, both = clean;
+    const auto insert = [](CscLower &A, Int j, Int row, double v) {
+        const auto at = A.col_ptr[static_cast<std::size_t>(j) + 1];
+        A.row_idx.insert(A.row_idx.begin() + at, row);
+        A.values.insert(A.values.begin() + at, v);
+        for (std::size_t c = static_cast<std::size_t>(j) + 1; c < A.col_ptr.size(); ++c) ++A.col_ptr[c];
+    };
+    insert(dropped, 100, 3, 9.0);
+    insert(summed, 100, 100, 0.1);
+    insert(both, 100, 100, 0.1);
+    insert(both, 200, 3, 9.0);
+    for (CscLower A : {clean, dropped, summed, both}) {
+        for (std::size_t k = 0; k < A.values.size(); k += 7) A.values[k] = -0.0;
+        Control ctrl;
+        ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+        Solver s;
+        Info info;
+        auto ak = s.analyse(A, ctrl, info);
+        ASSERT_NE(ak.get(), nullptr);
+        ASSERT_FALSE(ak->orig_to_perm_idx.empty()) << "premise: a permuted pattern";
+        double vmax = 0.0;
+        for (const double v : A.values) vmax = std::max(vmax, std::abs(v));
+        const std::size_t slots = ak->cleaned.row_idx.size();
+        std::vector<double> perm(slots, 0.0), cleaned(slots, 0.0), from_clean(slots, 0.0);
+        for (std::size_t k = 0; k < A.values.size(); ++k) {
+            const Int c = ak->orig_to_clean_idx[k];
+            if (c < 0) continue;
+            cleaned[static_cast<std::size_t>(c)] += A.values[k];
+            perm[static_cast<std::size_t>(ak->orig_to_perm_direct[k])] += A.values[k];
+        }
+        for (std::size_t k = 0; k < slots; ++k)
+            from_clean[static_cast<std::size_t>(ak->orig_to_perm_idx[k])] += cleaned[k];
+        for (const int threads : {1, 3}) {
+            NumericWorkspace ws;
+            ws.perm_values.assign(slots, 5.0);
+            ws.clean_values.assign(slots, 5.0);
+            double m = -1.0;
+            const FactorValues orig{A.values.data(), A.values.size(), true};
+            ASSERT_EQ(map_values_to_permuted(*ak, orig, ws, false, &m, false, threads), ErrorCode::Success);
+            EXPECT_TRUE(same_bits(perm, ws.perm_values));
+            EXPECT_EQ(m, vmax);
+            ASSERT_EQ(map_values_to_permuted(*ak, orig, ws, true, &m, true, threads), ErrorCode::Success);
+            EXPECT_TRUE(same_bits(cleaned, ws.clean_values));
+            EXPECT_EQ(m, vmax);
+            const FactorValues cl{cleaned.data(), cleaned.size(), false};
+            ASSERT_EQ(map_values_to_permuted(*ak, cl, ws, false, &m, false, threads), ErrorCode::Success);
+            EXPECT_TRUE(same_bits(from_clean, ws.perm_values));
+        }
+    }
+}
+
+// NaN and infinities are rejected wherever they stand (vector lanes, the
+// scalar tail); the largest finite value is not.
+TEST(ScaledValuePrep, MapRejectsNonFiniteAnywhere) {
+    const CscLower A = grid_indefinite(8);
+    Control ctrl;
+    ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+    Solver s;
+    Info info;
+    auto ak = s.analyse(A, ctrl, info);
+    ASSERT_NE(ak.get(), nullptr);
+    NumericWorkspace ws;
+    for (std::size_t k = 0; k < A.values.size(); ++k) {
+        for (const double bad : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
+                                 -std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::max()}) {
+            std::vector<double> v = A.values;
+            v[k] = bad;
+            double m = 0.0;
+            const ErrorCode want =
+                bad == -std::numeric_limits<double>::max() ? ErrorCode::Success : ErrorCode::IllegalValue;
+            EXPECT_EQ(map_values_to_permuted(*ak, FactorValues{v.data(), v.size(), true}, ws, false, &m), want) << k;
+            if (want == ErrorCode::Success) {
+                EXPECT_EQ(m, std::numeric_limits<double>::max());
             }
         }
     }
