@@ -395,6 +395,7 @@ bool IpmSession::try_scalar() {
   // The values in the cleaned pattern's order (duplicates summed).
   if (ak_->orig_to_clean_idx.empty()) {
     scalar_values_.assign(mat_.values.begin(), mat_.values.end());
+    for (double& v : scalar_values_) v = 0.0 + v;  // -0.0 becomes 0.0, as in the sums below
   } else {
     scalar_values_.assign(A.row_idx.size(), 0.0);
     for (std::size_t k = 0; k < mat_.values.size(); ++k)
