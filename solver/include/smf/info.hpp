@@ -72,6 +72,9 @@ struct Info {
     /// (delay_rescales) under the rescue that only the skip-trial gate armed
     /// (Control::skip_trial_rescue_ratio), else 0.
     int          skip_trial_rescues  = 0;
+    /// 1 when this factor() analysed its values again with the skipped trial
+    /// (Control::skip_trial_fallback), whatever that trial decided, else 0.
+    int          skip_trial_fallbacks = 0;
     /// Indefinite factor(): the scaling the returned factor was computed
     /// with (a ScalingMethod value; Auto reports what it resolved to: None,
     /// or Matching for the analysis' or the scale-on-delay matching scale).

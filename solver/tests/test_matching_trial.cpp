@@ -83,6 +83,7 @@ TEST(MatchingTrial, DiagonalMatchingSkipsTheTrial) {
     std::vector<double> serial_scale;
     for (int threads : {1, 4}) {
         Control c;
+        c.skip_trial_fallback = false;  // the trial always runs
         c.matrix_type = MatrixType::RealSymmetricIndefinite;
         c.ordering = OrderingMethod::AutoSerial;
         c.num_threads = threads;
@@ -162,6 +163,7 @@ TEST(MatchingTrial, DegreeSearchOrderIsAMaximumProductMatching) {
 TEST(MatchingTrial, PartialScaleKeepsTheNextLimitArmed) {
     const CscLower A = diagonal_kkt(10000, 3);
     Control c;
+    c.skip_trial_fallback = false;  // the trial always runs
     c.matrix_type = MatrixType::RealSymmetricIndefinite;
     c.ordering = OrderingMethod::AutoSerial;
     c.num_threads = 1;
@@ -189,6 +191,7 @@ TEST(MatchingTrial, OffDiagonalSparseColumnRunsTheTrial) {
     ASSERT_EQ(A.row_idx[0], 0);
     A.values[0] = 1e-3;
     Control c;
+    c.skip_trial_fallback = false;  // the trial always runs
     c.matrix_type = MatrixType::RealSymmetricIndefinite;
     c.ordering = OrderingMethod::AutoSerial;
     c.num_threads = 1;
@@ -211,6 +214,7 @@ TEST(MatchingTrial, RejectsOnInitialMatchingPastBudget) {
     EXPECT_DOUBLE_EQ(Control{}.matching_search_budget, 2.0);
     const CscLower A = opf_like_kkt(6000, 5000, 7);
     Control exact;
+    exact.skip_trial_fallback = false;  // the trial always runs
     exact.matrix_type = MatrixType::RealSymmetricIndefinite;
     exact.ordering = OrderingMethod::AutoSerial;
     exact.matching_search_budget = -1.0;
@@ -237,6 +241,7 @@ TEST(MatchingTrial, RejectsOnInitialMatchingPastBudget) {
 TEST(MatchingTrial, RecordsFlopRatios) {
     const CscLower A = opf_like_kkt(6000, 5000, 7);
     Control exact;
+    exact.skip_trial_fallback = false;  // the trial always runs
     exact.matrix_type = MatrixType::RealSymmetricIndefinite;
     exact.ordering = OrderingMethod::AutoSerial;
     exact.matching_search_budget = -1.0;
@@ -276,6 +281,7 @@ static void expect_same_analysis(const AnalysisKeep &exact, const AnalysisKeep &
 TEST(MatchingTrial, ResumesOnSyntheticKkt) {
     const CscLower A = opf_like_kkt(10000, 1000, 7);
     Control exact;
+    exact.skip_trial_fallback = false;  // the trial always runs
     exact.matrix_type = MatrixType::RealSymmetricIndefinite;
     exact.ordering = OrderingMethod::AutoSerial;
     exact.matching_search_budget = -1.0;
@@ -304,6 +310,7 @@ TEST(MatchingTrial, ResumesOnSyntheticKkt) {
 TEST(MatchingTrial, ResumesInsideGuardBand) {
     const CscLower A = opf_like_kkt(8000, 2000, 1);
     Control exact;
+    exact.skip_trial_fallback = false;  // the trial always runs
     exact.matrix_type = MatrixType::RealSymmetricIndefinite;
     exact.ordering = OrderingMethod::AutoSerial;
     exact.matching_search_budget = -1.0;
@@ -334,6 +341,7 @@ TEST(MatchingTrial, ResumesInsideGuardBand) {
 TEST(MatchingTrial, ResumesInsideGuardBandAndAdopts) {
     const CscLower A = scaled_opf_kkt(9000, 2000, 6, 1.0);
     Control exact;
+    exact.skip_trial_fallback = false;  // the trial always runs
     exact.matrix_type = MatrixType::RealSymmetricIndefinite;
     exact.ordering = OrderingMethod::AutoSerial;
     exact.matching_search_budget = -1.0;
@@ -366,6 +374,7 @@ TEST(MatchingTrial, NonFiniteBudgetIsNoBudget) {
     const CscLower A = opf_like_kkt(10000, 1000, 7);
     const int n = static_cast<int>(A.n);
     Control ref;
+    ref.skip_trial_fallback = false;  // the trial always runs
     ref.matrix_type = MatrixType::RealSymmetricIndefinite;
     ref.ordering = OrderingMethod::AutoSerial;
     ref.num_threads = 1;
@@ -418,6 +427,7 @@ TEST(MatchingTrial, DecisionDoesNotDependOnThreads) {
     for (const CscLower &A : {opf_like_kkt(10000, 1000, 7), opf_like_kkt(8000, 2000, 1),
                               opf_like_kkt(6000, 5000, 7)}) {
         Control c1;
+        c1.skip_trial_fallback = false;  // the trial always runs
         c1.matrix_type = MatrixType::RealSymmetricIndefinite;
         c1.ordering = OrderingMethod::AutoSerial;
         c1.matching_search_budget = 0.0;
@@ -450,6 +460,7 @@ TEST(MatchingTrial, DearBaseFactorResumesWithoutInitialVerdict) {
     const CscLower A = opf_like_kkt(6000, 5000, 7);
     for (int threads : {1, 4}) {
         Control exact;
+        exact.skip_trial_fallback = false;  // the trial always runs
         exact.matrix_type = MatrixType::RealSymmetricIndefinite;
         exact.ordering = OrderingMethod::AutoSerial;
         exact.matching_search_budget = -1.0;
@@ -488,6 +499,7 @@ TEST(MatchingTrial, ConcurrentTrialIsTheSerialOne) {
     for (const CscLower &A : mats) {
         for (double budget : {-1.0, 0.0, 2.0}) {
             Control c1;
+            c1.skip_trial_fallback = false;  // the trial always runs
             c1.matrix_type = MatrixType::RealSymmetricIndefinite;
             c1.ordering = OrderingMethod::AutoSerial;
             c1.matching_search_budget = budget;
@@ -521,6 +533,7 @@ namespace {
 
 Control hybrid_test_control(double budget, MatchingAlgorithm alg, int threads) {
     Control c;
+    c.skip_trial_fallback = false;  // the trial always runs
     c.matrix_type = MatrixType::RealSymmetricIndefinite;
     c.ordering = OrderingMethod::AutoSerial;
     c.matching_search_budget = budget;
@@ -731,6 +744,7 @@ TEST(MatchingTrial, DecisionDoesNotDependOnThreadsAutoParallel) {
     for (const CscLower &A : {opf_like_kkt(10000, 1000, 7), opf_like_kkt(8000, 2000, 1),
                               opf_like_kkt(6000, 5000, 7)}) {
         Control c1;
+        c1.skip_trial_fallback = false;  // the trial always runs
         c1.matrix_type = MatrixType::RealSymmetricIndefinite;
         c1.ordering = OrderingMethod::AutoParallel;
         c1.matching_search_budget = 0.0;
@@ -771,6 +785,7 @@ TEST(MatchingTrial, AutoParallelAdoptsTheMatchingOrderingWhereAutoSerialDoes) {
     auto mm = read_matrix_market(mtx.string());
     ASSERT_TRUE(mm.ok) << mm.error_message;
     Control serial;
+    serial.skip_trial_fallback = false;  // the trial always runs
     serial.matrix_type = MatrixType::RealSymmetricIndefinite;
     serial.ordering = OrderingMethod::AutoSerial;
     Control parallel = serial;
@@ -800,6 +815,7 @@ TEST(MatchingTrial, ResumesWhenInitialMatchingPasses) {
     auto mm = read_matrix_market(mtx.string());
     ASSERT_TRUE(mm.ok) << mm.error_message;
     Control def;
+    def.skip_trial_fallback = false;  // the trial always runs
     def.matrix_type = MatrixType::RealSymmetricIndefinite;
     def.ordering = OrderingMethod::AutoParallel;
     Control exact = def;
@@ -833,6 +849,7 @@ TEST(MatchingTrial, ResumesWhenInitialMatchingPasses) {
 TEST(MatchingTrial, CandidateParallelNdThreadIndependence) {
     for (const CscLower &A : {opf_like_kkt(10000, 1000, 7), opf_like_kkt(6000, 5000, 7)}) {
         Control base;
+        base.skip_trial_fallback = false;  // the trial always runs
         base.matrix_type = MatrixType::RealSymmetricIndefinite;
         base.ordering = OrderingMethod::AutoSerial;
         base.matching_search_budget = -1.0;

@@ -16,6 +16,7 @@
 #include "smf/workspace.hpp"
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -62,26 +63,28 @@ std::vector<double> cleaned_values(const AnalysisKeep &ak, const FactorValues &v
   return cv;
 }
 
-// ak's pattern re-analysed with the matching ordering (its matching taken
-// on `cv`, cleaned order), wired to accept the same value layouts as ak:
-// the original input pattern and the cleaned one. Null when the matching
-// ordering cannot be used (structurally singular).
+// ak's pattern re-analysed (its matching taken on `cv`, cleaned order), wired
+// to accept the same value layouts as ak: the original input pattern and the
+// cleaned one. Null when the analysis did not end with the matching ordering:
+// `c2.ordering` Matching: it cannot be used (structurally singular); auto: the
+// matching trial did not adopt it either; `rejected_scale` then takes the
+// scale of the exact matching it rejected (empty when it had none).
 std::shared_ptr<AnalysisKeep> matching_reanalysis(const AnalysisKeep &ak, std::vector<double> cv,
-                                                  const Control &ctrl) {
+                                                  Control c2, std::vector<double> *rejected_scale = nullptr) {
   CscLower C;
   C.n = ak.n;
   C.col_ptr = ak.cleaned.col_ptr;
   C.row_idx = ak.cleaned.row_idx;
   C.values = std::move(cv);
-  Control c2 = ctrl;
-  c2.ordering = OrderingMethod::Matching;
   c2.check_input = false;  // the cleaned pattern is clean
   Solver s;
   Info i2;
   std::unique_ptr<AnalysisKeep> re = s.analyse(C, c2, i2);
-  if (!re || i2.status != ErrorCode::Success ||
-      i2.ordering_used != static_cast<int>(OrderingMethod::Matching))
+  if (!re || i2.status != ErrorCode::Success) return nullptr;
+  if (i2.ordering_used != static_cast<int>(OrderingMethod::Matching)) {
+    if (rejected_scale != nullptr) *rejected_scale = std::move(re->rejected_matching_scale);
     return nullptr;
+  }
   // Original-layout values reach the new permuted pattern through ak's
   // cleaning map, then the new clean-to-permuted map.
   const std::vector<Int> &c2p = re->orig_to_perm_idx;  // empty: identity
@@ -107,12 +110,16 @@ std::shared_ptr<AnalysisKeep> matching_reanalysis(const AnalysisKeep &ak, std::v
 // tree_parallel engine (it cannot stop early).
 // The conditions of scale_on_delay_armed other than its ratio and pivot
 // threshold.
-bool scale_on_delay_applies(const AnalysisKeep &ak, const Control &ctrl) {
+bool scale_on_delay_possible(const Control &ctrl) {
   return ctrl.scaling == ScalingMethod::Auto &&
-         ctrl.matrix_type == MatrixType::RealSymmetricIndefinite && ak.n > 0 &&
+         ctrl.matrix_type == MatrixType::RealSymmetricIndefinite &&
          ctrl.static_pivot_tol == 0.0 && ctrl.fallback_static_pivot_tol == 0.0 &&
          ctrl.delay_budget < 0 && ctrl.max_negative_pivots < 0 &&
          !(ctrl.tree_parallel && ctrl.num_threads > 1 && !deterministic_mode(ctrl));
+}
+
+bool scale_on_delay_applies(const AnalysisKeep &ak, const Control &ctrl) {
+  return ak.n > 0 && scale_on_delay_possible(ctrl);
 }
 
 bool scale_on_delay_armed(const AnalysisKeep &ak, const Control &ctrl) {
@@ -166,9 +173,10 @@ constexpr double kRescueMaxFree = 0.02;
 // rejected, when they are the analysed values, else a matching's that may
 // leave kRescueMaxFree of the columns free. Empty when there is none
 // (structurally singular: an all-zero column, or more unmatched columns
-// than that share). cv is borrowed (moved in and back), not copied.
+// than that share). With `exact` the matching is complete, or there is
+// none. cv is borrowed (moved in and back), not copied.
 std::vector<double> matching_scale_of(const AnalysisKeep &ak, std::vector<double> &cv,
-                                      int num_threads) {
+                                      int num_threads, bool exact = false) {
   if (cv.size() != ak.cleaned.row_idx.size()) return {};
   const std::vector<double> &analysed =
       !ak.matching_scale.empty() && !ak.matching_scale_partial ? ak.matching_scale
@@ -179,7 +187,8 @@ std::vector<double> matching_scale_of(const AnalysisKeep &ak, std::vector<double
   C.col_ptr = ak.cleaned.col_ptr;
   C.row_idx = ak.cleaned.row_idx;
   C.values = std::move(cv);
-  MatchingResult mr = compute_rescue_matching_scale(C, kRescueMaxFree, num_threads);
+  MatchingResult mr =
+      exact ? compute_symmetric_matching(C) : compute_rescue_matching_scale(C, kRescueMaxFree, num_threads);
   cv = std::move(C.values);
   if (mr.status != ErrorCode::Success || mr.scale.size() != static_cast<std::size_t>(ak.n)) return {};
   for (const double s : mr.scale)
@@ -214,6 +223,11 @@ double scale_staleness(const AnalysisKeep &ak, const std::vector<double> &cv,
 }
 
 } // namespace
+
+bool skip_trial_fallback_possible(const Control &ctrl) {
+  return ctrl.skip_trial_fallback && ctrl.pivoting == Pivoting::Threshold && scale_on_delay_possible(ctrl) &&
+         (ctrl.pivot_u >= kWeakPivotRatio ? ctrl.scale_on_delay_ratio : ctrl.skip_trial_rescue_ratio) >= 0.0;
+}
 
 bool scale_on_delay_reuse_passes(double probe_omega, double fresh_omega) {
   const double base = fresh_omega >= 0.0 ? std::max(fresh_omega, kReuseOmegaFloor)
@@ -289,6 +303,17 @@ std::uint64_t zero_signature(const std::vector<double> &cv) {
   return h ^ (count * 0x9e3779b97f4a7c15ull);
 }
 
+// A hash of the values, bit by bit (Control::skip_trial_fallback: whether
+// confirmed zero pivots were confirmed on these values).
+std::uint64_t value_signature(const std::vector<double> &cv) {
+  std::uint64_t h = 1469598103934665603ull ^ cv.size();
+  for (const double v : cv) {
+    h = (h ^ std::bit_cast<std::uint64_t>(v)) * 0x9e3779b97f4a7c15ull;
+    h ^= h >> 32;
+  }
+  return h;
+}
+
 // Scale on delay (Control::scale_on_delay_ratio): `run(keep, ctrl, limit)`
 // factors with a front-work limit. A first factorization runs as Auto
 // resolves it (the analysis' matching scale with the matching ordering,
@@ -311,9 +336,35 @@ std::uint64_t zero_signature(const std::vector<double> &cv) {
 // projects past Control::scale_on_delay_early_proj (EarlyWorkStop); that
 // stop takes the limit trip's path. Only a factorization that ran to the
 // end updates the FactorKeep.
+// With `retry` (Control::skip_trial_fallback, not decided yet) a
+// factorization that ends with zero pivots is also redone with the matching
+// scaling, and the rescaled one runs under a limit; RescaleRetry says what
+// the caller does next.
+struct RescaleRetry {
+  /// Limit of the rescaled factorization over the delay-free front work;
+  /// negative: none.
+  double ratio = -1.0;
+  /// EarlyWorkStop::ratio of that factorization, with `ratio` as the
+  /// projection; negative: off.
+  double early_ratio = -1.0;
+  /// Out: the values (cleaned order) are to be analysed again.
+  bool reanalyse = false;
+  /// In and out: the number of zero pivots left under an exact matching
+  /// scaling, or that structurally singular values had (-1: none yet), and
+  /// value_signature of those values. A factor of the same values with that
+  /// many stands, and one of other values under a kept scale that fits them.
+  int confirmed_zeros = -1;
+  std::uint64_t confirmed_values = 0;
+  /// Out, with reanalyse: whether the FactorKeep holds a finished factor
+  /// (zero pivots); if not, the rescaled one was stopped and `scale` is the
+  /// matching scaling it ran with.
+  bool finished = false;
+  std::vector<double> scale;
+};
 template <class Values, class Run>
 FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, Info &info,
-                                   FactorKeep &fkeep, Values &&values, Run &&run) {
+                                   FactorKeep &fkeep, Values &&values, Run &&run,
+                                   RescaleRetry *retry = nullptr) {
   const auto ran = [&](FactorStatus st) {
     return st == FactorStatus::Success ||
            (st == FactorStatus::Singular && info.status == ErrorCode::SingularMatrix);
@@ -374,6 +425,22 @@ FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, 
   }
   const double free_work = delay_free_front_work(ak);
   const double limit = std::floor(ctrl.scale_on_delay_ratio * free_work);
+  // RescaleRetry: the zero pivots of the factor to be redone, else -1.
+  int zeros = -1;
+  const auto confirmed = [&](bool kept_scale) {
+    if (info.num_zero != retry->confirmed_zeros) return false;
+    if (kept_scale) return true;
+    get_values();
+    return value_signature(cv) == retry->confirmed_values;
+  };
+  const auto redo_zeros = [&](FactorStatus st, bool kept_scale) {
+    if (retry == nullptr || st != FactorStatus::Singular || !ran(st) || info.num_zero <= 0 || confirmed(kept_scale))
+      return false;
+    zeros = info.num_zero;
+    extra_seconds += info.factor_seconds;
+    info.delay_try_seconds += info.factor_seconds;
+    return true;
+  };
   // Control::static_fallback_after_cascade: a static-path factorization of
   // these values, scaled as Auto resolves it (never with a rescue's matching
   // scale: on pde_control_120 rec at 8T the tripped factor's scale on the
@@ -425,6 +492,7 @@ FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, 
       c.user_scale = kept.data();
       const FactorStatus st = run(ak, c, limit);
       if (st != FactorStatus::MaxPivotDelays && !ran(st)) return finish(st);
+      if (redo_zeros(st, true)) goto rescale;
       if (st != FactorStatus::MaxPivotDelays) {
         // A factor with zero pivots (Singular) has no solve to probe: it
         // stands on the fit test and the work limit. Otherwise the probe's
@@ -476,6 +544,7 @@ FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, 
         early = {free_work, ctrl.scale_on_delay_next_early_ratio,
                  ctrl.scale_on_delay_next_early_proj};
       const FactorStatus st = run(ak, ctrl, try_limit, early);
+      if (redo_zeros(st, false)) goto rescale;
       if (st != FactorStatus::MaxPivotDelays) {
         // Let through, but costly: the next one runs under the tighter limit.
         if (ran(st) && ctrl.scale_on_delay_next_ratio >= 0.0 &&
@@ -524,6 +593,14 @@ rescale:
   info.delay_matching_seconds = secs(t0, now());
   extra_seconds += info.delay_matching_seconds;
   FactorStatus st;
+  if (scale.empty() && zeros >= 0) {  // structurally singular: the zero-pivot factor stands
+    fkeep.delay_analysis = ak.serial;
+    fkeep.delay_signature = zero_signature(cv);
+    retry->confirmed_zeros = zeros;
+    retry->confirmed_values = value_signature(cv);
+    info.factor_seconds = 0.0;  // extra_seconds has it
+    return finish(FactorStatus::Singular);
+  }
   if (scale.empty()) {
     st = run(ak, ctrl, -1.0);
     if (ran(st)) {  // no matching scaling: unarmed while the zero pattern holds
@@ -534,8 +611,27 @@ rescale:
     Control c = ctrl;
     c.scaling = ScalingMethod::UserSupplied;
     c.user_scale = scale.data();
-    st = run(ak, c, -1.0);
+    if (retry != nullptr && retry->ratio >= 0.0) {
+      EarlyWorkStop early;
+      if (retry->early_ratio >= 0.0 && retry->early_ratio < retry->ratio)
+        early = {free_work, retry->early_ratio, retry->ratio};
+      st = run(ak, c, std::floor(retry->ratio * free_work), early);
+    } else {
+      st = run(ak, c, -1.0);
+    }
     info.delay_rescales = 1;
+    if (retry != nullptr && st == FactorStatus::MaxPivotDelays) {
+      retry->reanalyse = true;
+      retry->scale = std::move(scale);
+      info.delay_stops = 1;
+      info.delay_try_seconds += info.factor_seconds;
+      return finish(st);
+    }
+    // Zero pivots under the scale of a matching that may leave columns free
+    // do not show that the matrix is singular (cops_pinene_400 at u = 0.01:
+    // 2 of them, none under the exact matching's scale).
+    if (retry != nullptr && st == FactorStatus::Singular && ran(st) && info.num_zero > 0 && !confirmed(false))
+      retry->reanalyse = retry->finished = true;
     if (ran(st)) {
       info.scaling_used = static_cast<int>(ScalingMethod::Matching);
       // Do not run an eager probe on a fresh matching: a later reuse checks
@@ -550,6 +646,174 @@ rescale:
   return finish(st);
 }
 
+// The values `cv` of ak's pattern (cleaned order) analysed as ak would have
+// been had the gate not skipped its matching trial (Control::
+// skip_trial_fallback). Null unless the trial adopts its matching ordering.
+// Its matching scale belongs to cv, not to the analysed values it carries: if
+// they differ it is marked partial (applied, with the rescue armed).
+// `rejected_scale`: see matching_reanalysis.
+std::shared_ptr<AnalysisKeep> trial_reanalysis(const AnalysisKeep &ak, std::vector<double> cv,
+                                               std::vector<double> &rejected_scale) {
+  const bool analysed_values = cv == ak.cleaned.values;
+  Control c = ak.skip_fallback->control;
+  c.skip_trial_gate = false;
+  c.slack_elimination = SlackElimination::Off;
+  c.scalar_ldlt = false;
+  std::shared_ptr<AnalysisKeep> re = matching_reanalysis(ak, std::move(cv), c, &rejected_scale);
+  if (re && !analysed_values) re->matching_scale_partial = true;
+  return re;
+}
+
+// The rescue a skipped trial leaves armed: the plain one where it holds, else
+// the gate's own (Control::skip_trial_rescue_ratio): no early stop, no
+// tightened next limit, no static fallback; only a delay cascade past that
+// limit pays for a matching.
+template <class Values, class Run>
+FactorStatus factor_rescue(const AnalysisKeep &ak, const Control &ctrl, Info &info, FactorKeep &fkeep,
+                           Values &&values, Run &&run, RescaleRetry *retry = nullptr) {
+  if (scale_on_delay_armed(ak, ctrl)) return factor_scale_on_delay(ak, ctrl, info, fkeep, values, run, retry);
+  Control c = ctrl;
+  c.scale_on_delay_ratio = ctrl.skip_trial_rescue_ratio;
+  c.scale_on_delay_early_ratio = -1.0;
+  c.scale_on_delay_next_ratio = -1.0;
+  c.static_fallback_after_cascade = false;
+  const FactorStatus st = factor_scale_on_delay(ak, c, info, fkeep, values, run, retry);
+  info.skip_trial_rescues = info.delay_rescales;
+  return st;
+}
+
+// Control::skip_trial_fallback on an analysis whose trial was skipped: the
+// rescue, then at most once per analysis a new one with the trial.
+template <class Values, class Run>
+FactorStatus factor_with_trial_fallback(const AnalysisKeep &ak, const Control &ctrl, Info &info, FactorKeep &fkeep,
+                                        Values &&values, Run &&run) {
+  SkipTrialFallback &fb = *ak.skip_fallback;
+  // An analysis with the trial's ordering is factored as if analyse() had
+  // returned it.
+  const auto run_reanalysed = [&](const AnalysisKeep &re) {
+    const FactorStatus st = scale_on_delay_armed(re, ctrl)
+                                ? factor_scale_on_delay(re, ctrl, info, fkeep, values, run)
+                                : run(re, ctrl, -1.0);
+    info.ordering_used = static_cast<int>(OrderingMethod::Matching);
+    return st;
+  };
+  std::shared_ptr<const AnalysisKeep> re;
+  RescaleRetry retry;
+  bool decided;
+  {
+    std::lock_guard<std::mutex> lock(fb.mutex);
+    decided = fb.decided;
+    re = fb.analysis;
+    retry.confirmed_zeros = fb.confirmed_zeros;
+    retry.confirmed_values = fb.confirmed_values;
+  }
+  if (re) return run_reanalysed(*re);
+  // Decided for the base ordering: only the check of zero pivots is left.
+  if (!decided) {
+    retry.ratio = ctrl.skip_trial_fallback_ratio;
+    retry.early_ratio = ctrl.skip_trial_fallback_early_ratio;
+  }
+  const FactorStatus st = factor_rescue(ak, ctrl, info, fkeep, values, run, &retry);
+  const auto confirm_zeros = [&](int zeros, std::uint64_t signature) {
+    std::lock_guard<std::mutex> lock(fb.mutex);
+    fb.confirmed_zeros = zeros;
+    fb.confirmed_values = signature;
+  };
+  if (!retry.reanalyse) {
+    if (st == FactorStatus::Singular && info.num_zero == retry.confirmed_zeros)
+      confirm_zeros(retry.confirmed_zeros, retry.confirmed_values);
+    return st;
+  }
+  const auto now = [] { return std::chrono::steady_clock::now(); };
+  const auto since = [&](auto t0) { return std::chrono::duration<double>(now() - t0).count(); };
+  const int rescues = info.skip_trial_rescues;
+  double seconds = info.factor_seconds;
+  FactorStatus st2 = st;
+  std::vector<double> cv = values();
+  const auto singular = [&] {
+    return st2 == FactorStatus::Singular && info.status == ErrorCode::SingularMatrix && info.num_zero > 0;
+  };
+  // The base ordering with the given scale, to the end.
+  const auto run_scaled = [&](std::vector<double> scale) {
+    Control c = ctrl;
+    c.scaling = ScalingMethod::UserSupplied;
+    c.user_scale = scale.data();
+    st2 = run(ak, c, -1.0);
+    seconds += info.factor_seconds;
+    if (st2 != FactorStatus::Success && st2 != FactorStatus::Singular) return;
+    info.scaling_used = static_cast<int>(ScalingMethod::Matching);
+    fkeep.delay_analysis = ak.serial;
+    fkeep.delay_scale = std::move(scale);
+    fkeep.delay_omega = -1.0;
+  };
+  // Zero pivots under the rescue's scale: the scale of an exact matching.
+  // False when there is none (structurally singular: the factor stands).
+  bool exact = false;
+  const auto run_exact = [&] {
+    const auto t0 = now();
+    std::vector<double> scale = matching_scale_of(ak, cv, 1, true);
+    seconds += since(t0);
+    exact = true;
+    if (scale.empty()) return false;
+    run_scaled(std::move(scale));
+    return true;
+  };
+  bool analyse = !retry.finished;
+  if (retry.finished) analyse = run_exact() && singular() && !decided;
+  if (analyse) {
+    const auto t0 = now();
+    std::vector<double> trial_scale;
+    {
+      // A factorization of the same analysis on another thread waits here
+      // and takes what this one finds.
+      std::lock_guard<std::mutex> lock(fb.mutex);
+      if (!fb.decided) {
+        fb.analysis = trial_reanalysis(ak, cv, trial_scale);
+        fb.decided = true;
+        info.skip_trial_fallbacks = 1;
+      }
+      re = fb.analysis;
+    }
+    seconds += since(t0);
+    if (re) {
+      const double matching_seconds = info.delay_matching_seconds;
+      info.delay_matching_seconds = 0.0;
+      st2 = run_reanalysed(*re);
+      info.delay_matching_seconds += matching_seconds;
+      seconds += info.factor_seconds;
+    } else if (!retry.finished) {
+      // The trial keeps the base ordering: the stopped factorization, with
+      // the trial's scale when its matching is exact.
+      exact = !trial_scale.empty();
+      run_scaled(exact ? std::move(trial_scale) : std::move(retry.scale));
+      if (singular() && !exact) run_exact();
+    }
+  }
+  if (!re && singular()) confirm_zeros(info.num_zero, value_signature(cv));
+  info.factor_seconds = seconds;
+  info.delay_rescales = 1;
+  if (!retry.finished) info.delay_stops = 1;
+  info.skip_trial_rescues = rescues;
+  return st2;
+}
+
+// The analysis to use for a factorization that cannot run the fallback, on an
+// analysis whose trial was skipped only because of it
+// (SkipTrialFallback::owed): the trial runs now, if nothing has decided yet.
+// Null when the base ordering stands. `ran`: this call ran it.
+template <class Values>
+std::shared_ptr<const AnalysisKeep> owed_trial(const AnalysisKeep &ak, Values &&values, bool &ran) {
+  SkipTrialFallback &fb = *ak.skip_fallback;
+  std::lock_guard<std::mutex> lock(fb.mutex);
+  if (!fb.decided && fb.owed) {
+    std::vector<double> rejected_scale;
+    fb.analysis = trial_reanalysis(ak, values(), rejected_scale);
+    fb.decided = true;
+    ran = true;
+  }
+  return fb.analysis;
+}
+
 // Indefinite factor() with the realized-delay matching trigger and the
 // scale-on-delay trigger: `run(keep, ctrl, work_limit)` factors with a
 // given analysis. A keep that already holds a matching re-analysis factors
@@ -560,11 +824,9 @@ rescale:
 // (called only when a trigger fires) gives the factored values in cleaned
 // order. The normal path adds no work.
 template <class Values, class Run>
-FactorStatus factor_with_matching_trigger(const AnalysisKeep &ak, const Control &ctrl,
-                                          Info &info, FactorKeep &fkeep, Values &&values,
-                                          Run &&run) {
-  info.matching_reanalyses = 0;
-  info.skip_trial_rescues = 0;
+FactorStatus factor_without_fallback(const AnalysisKeep &ak, const Control &ctrl,
+                                     Info &info, FactorKeep &fkeep, Values &&values,
+                                     Run &&run) {
   // Control::pivoting = Static (the fast mode): every factorization on the
   // static path, no rescue. Unlike the cascade fallback's static path, a
   // pivot raised from an exact zero counts by the sign of its perturbed
@@ -601,20 +863,9 @@ FactorStatus factor_with_matching_trigger(const AnalysisKeep &ak, const Control 
                                 ak.matching_trigger_eligible && !ak.matching_reanalysis_tried;
   if (!realized_pending && scale_on_delay_armed(ak, ctrl))
     return factor_scale_on_delay(ak, ctrl, info, fkeep, values, run);
-  // The skip-trial gate's safety net: the rescue under its own work limit,
-  // with no early stop and no tightened next limit (only a delay cascade
-  // past that limit pays for a matching).
-  if (!realized_pending && skip_trial_rescue_armed(ak, ctrl)) {
-    Control c = ctrl;
-    c.scale_on_delay_ratio = ctrl.skip_trial_rescue_ratio;
-    c.scale_on_delay_early_ratio = -1.0;
-    c.scale_on_delay_next_ratio = -1.0;
-    // Not the recommended track: no static fallback.
-    c.static_fallback_after_cascade = false;
-    const FactorStatus st = factor_scale_on_delay(ak, c, info, fkeep, values, run);
-    info.skip_trial_rescues = info.delay_rescales;
-    return st;
-  }
+  // The skip-trial gate's safety net.
+  if (!realized_pending && skip_trial_rescue_armed(ak, ctrl))
+    return factor_rescue(ak, ctrl, info, fkeep, values, run);
   // delayed_pivots is reset at the start of a factorization: an input error
   // returns before that (status != Success), so only a factorization that
   // ran to the end (Success, or Singular reported as SingularMatrix; an
@@ -630,7 +881,9 @@ FactorStatus factor_with_matching_trigger(const AnalysisKeep &ak, const Control 
   ak.matching_reanalysis_tried = true;
   const double first_seconds = info.factor_seconds;
   const auto t0 = std::chrono::steady_clock::now();
-  std::shared_ptr<AnalysisKeep> re = matching_reanalysis(ak, values(), ctrl);
+  Control mc = ctrl;
+  mc.ordering = OrderingMethod::Matching;
+  std::shared_ptr<AnalysisKeep> re = matching_reanalysis(ak, values(), mc);
   const double analyse_seconds =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   if (!re) return st;
@@ -642,6 +895,35 @@ FactorStatus factor_with_matching_trigger(const AnalysisKeep &ak, const Control 
   info.matching_reanalyses = 1;
   info.ordering_used = static_cast<int>(OrderingMethod::Matching);
   return st2;
+}
+
+// Every trigger of an indefinite factor(): Control::skip_trial_fallback on an
+// analysis whose trial was skipped under it, else factor_without_fallback.
+template <class Values, class Run>
+FactorStatus factor_with_matching_trigger(const AnalysisKeep &ak, const Control &ctrl,
+                                          Info &info, FactorKeep &fkeep, Values &&values,
+                                          Run &&run) {
+  info.matching_reanalyses = 0;
+  info.skip_trial_rescues = 0;
+  info.skip_trial_fallbacks = 0;
+  if (ak.skip_fallback && !skip_trial_fallback_possible(ctrl)) {
+    const auto t0 = std::chrono::steady_clock::now();
+    bool trial = false;
+    const std::shared_ptr<const AnalysisKeep> re = owed_trial(ak, values, trial);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    // Neither is marked as skipped with a fallback: no further recursion.
+    const FactorStatus st = re ? factor_with_matching_trigger(*re, ctrl, info, fkeep, values, run)
+                               : factor_without_fallback(ak, ctrl, info, fkeep, values, run);
+    if (re) info.ordering_used = static_cast<int>(OrderingMethod::Matching);
+    if (trial) {
+      info.skip_trial_fallbacks = 1;
+      info.factor_seconds += seconds;
+    }
+    return st;
+  }
+  if (ak.skip_fallback && !ak.matching_reanalysis)
+    return factor_with_trial_fallback(ak, ctrl, info, fkeep, values, run);
+  return factor_without_fallback(ak, ctrl, info, fkeep, values, run);
 }
 
 } // namespace

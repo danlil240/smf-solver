@@ -1,5 +1,6 @@
 #pragma once
 #include "smf/types.hpp"
+#include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
 #include "smf/etree.hpp"
 #include "smf/supernode.hpp"
@@ -22,6 +23,8 @@ inline std::uint64_t next_analysis_serial() noexcept {
 /// All symbolic analysis outputs needed by the factorization phase.
 struct SlackPlan;  // slack_elimination.hpp
 class ScalarLdlt;  // scalar_ldlt.hpp
+
+struct SkipTrialFallback;
 
 struct AnalysisKeep {
     /// Identifies this analysis (a copy is the same analysis): FactorKeep
@@ -83,6 +86,9 @@ struct AnalysisKeep {
     /// (Info::matching_trial_skipped): factor() may arm the scale-on-delay
     /// rescue below kWeakPivotRatio (Control::skip_trial_rescue_ratio).
     bool                     matching_trial_skipped = false;
+    /// Control::skip_trial_fallback: set when the trial was skipped under
+    /// it, null otherwise. Shared by copies of this keep.
+    std::shared_ptr<SkipTrialFallback> skip_fallback;
     /// The base AMD flops per row the gate decided on (Info::
     /// matching_gate_flops_per_row); 0 when it was not evaluated.
     double                   matching_gate_flops_per_row = 0.0;
@@ -146,6 +152,23 @@ struct AnalysisKeep {
             static_cast<std::size_t>(cpr_ptr[t]),
             static_cast<std::size_t>(cpr_ptr[t + 1] - cpr_ptr[t]));
     }
+};
+
+/// What factor() found out about an analysis whose matching trial was
+/// skipped (Control::skip_trial_fallback): decided at most once.
+struct SkipTrialFallback {
+    std::mutex mutex;
+    bool decided = false;
+    int  confirmed_zeros = -1;  // zero pivots left under an exact matching scaling; -1: none
+    std::uint64_t confirmed_values = 0;  // a hash of the values they were found on
+    /// The fallback alone allowed the skip (pivot_u or the flops per row lie
+    /// outside the plain gate's bounds): a factor() that cannot run it makes
+    /// up for the trial first.
+    bool owed = false;
+    Control control;  // the analysis' own, for the new analysis
+    /// The analysis with the trial's matching ordering; null while not
+    /// decided, or when the trial kept the base ordering.
+    std::shared_ptr<const AnalysisKeep> analysis;
 };
 
 } // namespace smf

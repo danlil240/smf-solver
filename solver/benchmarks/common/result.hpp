@@ -101,6 +101,11 @@ struct RunRecord {
     int trial_skipped = -1;
     double gate_flops_per_row = -1.0;
     int skip_trial_rescues = -1;
+    // smf only: Info::skip_trial_fallbacks summed over a warm sequence's steps,
+    // and the last factor's front work over the delay-free work of its analysis
+    // (the largest over a warm sequence's steps); -1 = not reported.
+    int skip_trial_fallbacks = -1;
+    double work_ratio = -1.0;
     // smf on the ipopt-plugin track: MC64 requests honoured because of a
     // delay cascade (Ma97CascadeState), summed over a warm sequence's steps;
     // -1 = not reported.
