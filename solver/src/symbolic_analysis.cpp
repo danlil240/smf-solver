@@ -13,17 +13,20 @@
 #include "smf/solver.hpp"
 #include "smf/supernode.hpp"
 #include "smf/sym_graph.hpp"
+#include "prefault.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <exception>
 #include <memory>
 #include <mutex>
 #include <numeric>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 namespace smf
 {
@@ -142,6 +145,68 @@ namespace smf
     // checked between searches, so the slices change no result.
     // Stop-check slices per pass of the concurrent trial's gated searches.
     constexpr long long kTrialSlicesPerPass = 16;
+
+    // From this many threads and this many entries on, the
+    // copy of a clean input and the permuted pattern's memory are made on a
+    // second thread while the ordering runs (AnalysisCopies).
+    constexpr int kCopyThreadMinThreads = 3;
+    constexpr std::size_t kCopyThreadMinEntries = 32768;
+
+    // Work of the analysis that nothing reads before its last steps: the
+    // keep's copy of a clean input, and the memory of the permuted pattern
+    // (entries zeroed). start() runs it on a thread of its own, or inline
+    // when no thread can be had; finish() waits for it and passes on what
+    // it threw. A must outlive the object, and so must the outputs.
+    class AnalysisCopies
+    {
+    public:
+        AnalysisCopies() = default;
+        AnalysisCopies(const AnalysisCopies &) = delete;
+        AnalysisCopies &operator=(const AnalysisCopies &) = delete;
+        ~AnalysisCopies()
+        {
+            if (thread_.joinable())
+                thread_.join();
+        }
+        void start(const CscLower &A, CscLower &clean, std::vector<Int> *perm_rows, std::vector<Int> *slots)
+        {
+            const auto work = [this, &A, &clean, perm_rows, slots] {
+                try
+                {
+                    copy_clean_input(A, clean);
+                    for (std::vector<Int> *v : {perm_rows, slots})
+                        if (v != nullptr)
+                        {
+                            reserve_prefaulted(*v, A.row_idx.size());
+                            v->resize(A.row_idx.size());
+                        }
+                }
+                catch (...)
+                {
+                    error_ = std::current_exception();
+                }
+            };
+            try
+            {
+                thread_ = std::thread(work);
+            }
+            catch (const std::system_error &)
+            {
+                work();
+            }
+        }
+        void finish()
+        {
+            if (thread_.joinable())
+                thread_.join();
+            if (error_)
+                std::rethrow_exception(std::exchange(error_, nullptr));
+        }
+
+    private:
+        std::thread thread_;
+        std::exception_ptr error_;
+    };
 
     class ConcurrentTrial
     {
@@ -434,6 +499,7 @@ namespace smf
             max_width = std::max(max_width, width);
             max_depth = std::max(max_depth, depth);
         }
+        reserve_prefaulted(front_row_idx, static_cast<std::size_t>(front_row_ptr[nsn]));
         front_row_idx.resize(static_cast<std::size_t>(front_row_ptr[nsn]));
         for (std::size_t s = 0; s < nsn; ++s)
         {
@@ -486,7 +552,12 @@ namespace smf
         if (deterministic_mode(control)) enable_blas_reproducibility();
 
         // Step 1: clean the input matrix
-        auto cleaned = clean_lower_csc(A, info, control.check_input);
+        const bool copy_on_thread =
+            control.num_threads >= kCopyThreadMinThreads && A.row_idx.size() >= kCopyThreadMinEntries;
+        auto cleaned = clean_lower_csc(A, info, control.check_input, !copy_on_thread);
+        // The cleaned pattern: a clean input itself while its copy is made.
+        const bool copy_pending = copy_on_thread && cleaned.was_clean;
+        const CscLower &C = copy_pending ? A : cleaned.clean;
         const Int n = cleaned.clean.n;
 
         // UserSupplied: user_perm must be a permutation of 0..n-1 and each
@@ -551,13 +622,21 @@ namespace smf
         // like 2D Poisson has a *sparse* band (bw~63 but only ~5 nnz/col), so
         // it falls through to the fill-reducing backend on large n.
         const bool auto_order = is_auto_ordering(control.ordering);
-        const Int half_bw = max_lower_bandwidth(cleaned.clean, kIdentityMaxBandwidth);
-        const LongInt nnz_lower = cleaned.clean.col_ptr[static_cast<std::size_t>(n)];
+        const Int half_bw = max_lower_bandwidth(C, kIdentityMaxBandwidth);
+        const LongInt nnz_lower = C.col_ptr[static_cast<std::size_t>(n)];
         const bool dense_band =
             static_cast<LongInt>(half_bw + 1) * static_cast<LongInt>(n) <=
             2 * nnz_lower;
         const bool use_identity_ordering =
             auto_order && (half_bw <= kIdentityMaxBandwidth) && (dense_band || n <= 2048);
+
+        // The permuted row indices and each cleaned entry's slot in them
+        // (step 7; unused when the final order is the identity).
+        std::vector<Int> perm_row_idx, otp;
+        AnalysisCopies copies;
+        if (copy_pending)
+            copies.start(A, cleaned.clean, use_identity_ordering ? nullptr : &perm_row_idx,
+                         use_identity_ordering ? nullptr : &otp);
 
         std::vector<Int> perm(static_cast<std::size_t>(n));
         bool amd_ordered = false;
@@ -570,7 +649,6 @@ namespace smf
         // diagonals that cannot carry a 1x1 pivot: any exact zero, or many
         // (regularised constraint blocks) below 1% of their column's largest
         // off-diagonal. Indefinite PDE matrices have under 1% such columns.
-        const CscLower &C = cleaned.clean;
 
         // Temporaries live in a solver-owned buffer reused across analyses
         // (fresh allocations are dominated by page faults at these sizes).
@@ -599,6 +677,7 @@ namespace smf
         {
             analyse_arena_.reset(new Int[work_need]);
             analyse_arena_size_ = work_need;
+            prefault(analyse_arena_.get(), work_need * sizeof(Int));
         }
         Int *xadj = analyse_arena_.get();        // n + 1
         Int *adj = xadj + sn_sz + 1;             // nz_adj
@@ -629,30 +708,39 @@ namespace smf
             control.matrix_type == MatrixType::RealSymmetricIndefinite &&
             C.values.size() == C.row_idx.size())
         {
-            std::vector<double> diag(static_cast<std::size_t>(n), 0.0), off_max(static_cast<std::size_t>(n), 0.0);
-            for (Int j = 0; j < n; ++j)
+            // An exact zero decides alone, and most KKT matrices have one: a
+            // sorted column's diagonal is its first entry.
+            bool zero = cleaned.missing_diag != 0;
+            for (Int j = 0; j < n && !zero; ++j)
+                zero = C.values[static_cast<std::size_t>(C.col_ptr[static_cast<std::size_t>(j)])] == 0.0;
+            bool weak = zero;
+            if (!zero)
             {
-                for (Int p = C.col_ptr[static_cast<std::size_t>(j)]; p < C.col_ptr[static_cast<std::size_t>(j) + 1]; ++p)
+                // Two doubles per column at the (still unused) region.
+                auto *col_max = reinterpret_cast<double *>(
+                    region + (reinterpret_cast<std::uintptr_t>(region) % alignof(double) != 0 ? 1 : 0));
+                double *diag = col_max + sn_sz;
+                std::fill(col_max, col_max + n, 0.0);
+                for (Int j = 0; j < n; ++j)
                 {
-                    const Int i = C.row_idx[static_cast<std::size_t>(p)];
-                    const double a = std::abs(C.values[static_cast<std::size_t>(p)]);
-                    if (i == j)
+                    Int p = C.col_ptr[static_cast<std::size_t>(j)];
+                    diag[j] = std::abs(C.values[static_cast<std::size_t>(p)]);
+                    double m = col_max[j]; // rows > j only from here on
+                    for (++p; p < C.col_ptr[static_cast<std::size_t>(j) + 1]; ++p)
                     {
-                        diag[static_cast<std::size_t>(j)] = a;
-                        continue;
+                        const Int i = C.row_idx[static_cast<std::size_t>(p)];
+                        const double a = std::abs(C.values[static_cast<std::size_t>(p)]);
+                        col_max[i] = std::max(col_max[i], a);
+                        m = std::max(m, a);
                     }
-                    off_max[static_cast<std::size_t>(i)] = std::max(off_max[static_cast<std::size_t>(i)], a);
-                    off_max[static_cast<std::size_t>(j)] = std::max(off_max[static_cast<std::size_t>(j)], a);
+                    col_max[j] = m;
                 }
+                Int small = 0;
+                for (Int j = 0; j < n; ++j)
+                    small += (diag[j] < kSmallDiagonal * col_max[j]) ? 1 : 0;
+                weak = static_cast<double>(small) >= kKktSmallDiagonalShare * static_cast<double>(n);
             }
-            Int small = 0;
-            bool zero = false;
-            for (std::size_t j = 0; j < diag.size(); ++j)
-            {
-                zero = zero || diag[j] == 0.0;
-                small += (diag[j] < kSmallDiagonal * off_max[j]) ? 1 : 0;
-            }
-            auto_matching = zero || static_cast<double>(small) >= kKktSmallDiagonalShare * static_cast<double>(n);
+            auto_matching = weak;
         }
         // The matching's shortest-path searches run under
         // Control::matching_search_budget. Past it (they dominate the trial
@@ -1237,14 +1325,12 @@ namespace smf
         // counts of the ordering's columns and rows also give the final
         // column pointers and row starts here.
         bool identity_final = true;
-        CscLower A_perm;
-        A_perm.n = n;
-        A_perm.col_ptr.resize(sn_sz + 1);
+        std::vector<Int> perm_col_ptr(sn_sz + 1);
         {
             std::vector<Int> perm_final(sn_sz);
             Int col_end = static_cast<Int>(nnz_c);
             Int row_end = static_cast<Int>(nz_adj / 2);
-            A_perm.col_ptr[sn_sz] = col_end;
+            perm_col_ptr[sn_sz] = col_end;
             for (Int k = n - 1; k >= 0; --k)
             {
                 const auto ks = static_cast<std::size_t>(k);
@@ -1266,7 +1352,7 @@ namespace smf
                 }
                 const Int above = above0[k0];
                 col_end -= above + diag;
-                A_perm.col_ptr[ks] = col_end;
+                perm_col_ptr[ks] = col_end;
                 cols[k].next = col_end;
                 row_end -= xadj[old + 1] - xadj[old] - above;
                 row_ptr[k] = row_end;
@@ -1304,14 +1390,16 @@ namespace smf
         // diagonal entry is its column's first. When the final order is the
         // identity the cleaned matrix is used, and its rows are the
         // adjacency lists up to the diagonal.
-        std::vector<Int> otp;
+        copies.finish();
         if (!identity_final)
         {
-            A_perm.row_idx.resize(nnz_c);
+            reserve_prefaulted(perm_row_idx, nnz_c);
+            reserve_prefaulted(otp, nnz_c);
+            perm_row_idx.resize(nnz_c);
             otp.resize(nnz_c);
             const Int *cp = C.col_ptr.data();
             const Int *ri = C.row_idx.data();
-            Int *out_row = A_perm.row_idx.data();
+            Int *out_row = perm_row_idx.data();
             Int *out_slot = otp.data();
             for (Int j = 0; j < n; ++j)
             {
@@ -1384,8 +1472,8 @@ namespace smf
         // Store permuted pattern for fast value-only permutation in factor.
         // For identity ordering we keep these empty and factor reuses cleaned pattern.
         if (!identity_final) {
-            keep->perm_col_ptr = std::move(A_perm.col_ptr);
-            keep->perm_row_idx = std::move(A_perm.row_idx);
+            keep->perm_col_ptr = std::move(perm_col_ptr);
+            keep->perm_row_idx = std::move(perm_row_idx);
             keep->orig_to_perm_idx = std::move(otp);
         }
         keep->perm = std::move(perm);

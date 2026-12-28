@@ -1,12 +1,22 @@
 #include "smf/check_matrix.hpp"
 
+#include "prefault.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <vector>
 
 namespace smf {
 
-CleanedPattern clean_lower_csc(const CscLower& A, Info& info, bool check) {
+void copy_clean_input(const CscLower& A, CscLower& out) {
+    out.n = A.n;
+    reserve_prefaulted(out.row_idx, A.row_idx.size());
+    reserve_prefaulted(out.values, A.values.size());
+    out.col_ptr = A.col_ptr;
+    out.row_idx = A.row_idx;
+    out.values = A.values;
+}
+
+CleanedPattern clean_lower_csc(const CscLower& A, Info& info, bool check, bool copy_clean) {
     CleanedPattern result;
 
     // Validate n
@@ -85,9 +95,7 @@ CleanedPattern clean_lower_csc(const CscLower& A, Info& info, bool check) {
 
     if (clean) {
         result.clean.n = n;
-        result.clean.col_ptr = A.col_ptr;
-        result.clean.row_idx = A.row_idx;
-        result.clean.values = A.values;
+        if (copy_clean) copy_clean_input(A, result.clean);
         result.missing_diag = missing_diag;
         result.was_clean = true;
         info.matrix_duplicates = 0;
