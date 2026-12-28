@@ -52,7 +52,7 @@ CHOLMOD ran on the 148 positive definite matrices only. It has no curve, but it 
 - **QP and LP systems** use the real problem matrices with a made-up interior-point diagonal, because no solver run was recorded for them.
 - **Systems:** each indefinite matrix runs with two pivot tolerances, 0.01 and IPOPT's 1e-8. Positive definite matrices run once. That gives 1,250 systems.
 - **Time:** analysis, factorization, solve and refinement, median of three runs, or of one run if it took over 40 s. The 33 recorded systems time one analysis and five steps with new values.
-- **Refinement:** with IPOPT's tolerance every solver gets the same refinement of up to three steps. With 0.01 none is added, and MKL PARDISO keeps its own automatic steps.
+- **Refinement:** with IPOPT's tolerance every solver gets the same refinement of up to three steps. With 0.01 none is added, and MKL PARDISO keeps its own automatic steps; smf did not refine in any of these runs.
 - **Accurate** means a normwise backward error of at most 1e-10 and a componentwise one of at most 1e-8 in every run. Runs over 120 s or 16 GB count as not solved.
 - **Machine:** Core i9-12900K, Linux, one run at a time on its performance cores.
 - **Versions:** smf from the main branch at `c1b1a50` (after v0.3.5) with OpenBLAS; MA27, MA57 and MA97 from CoinHSL 2024.5.15, MKL PARDISO 2026.2, MUMPS 5.8.2 and CHOLMOD 5.4.0 with MKL; SSIDS 2025.09.18 with OpenBLAS. MA27 and MA57 have no threads of their own, so their 1-thread times count at 8 threads too.

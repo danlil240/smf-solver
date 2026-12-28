@@ -137,7 +137,8 @@ def share(ratios, factor, total):
     return sum(r <= factor for r in ratios) / total
 
 
-# Where each rival's name sits on its curve: time factor per thread count.
+# Where each rival's name sits on its curve: time factor per thread count. Chosen by eye for these times; look at the
+# charts again when the times change.
 LABEL_AT = {1: {"ma57": 1.45, "ma97": 3.3, "ma27": 2.4, "mumps": 3.1, "pardiso": 4.4, "ssids": 7.5},
             8: {"ma57": 1.42, "ma97": 1.22, "ma27": 2.7, "pardiso": 3.3, "mumps": 5, "ssids": 8}}
 
@@ -176,8 +177,8 @@ def draw_profile(table, threads, theme, path):
     for s in reversed(SOLVERS):
         piece = []
         for f, v in zip(factors, curves[s]):
-            # The curves leave a gap where a rival's name stands.
-            if any(abs(x(f) - cx) < 4 + 3.8 * len(SOLVERS[q]) and abs(y(v) - cy) < 9 for q, (cx, cy) in labels.items()):
+            # The rivals' curves leave a gap where a name stands.
+            if s != "smf" and any(abs(x(f) - cx) < 4 + 3.8 * len(SOLVERS[q]) and abs(y(v) - cy) < 9 for q, (cx, cy) in labels.items()):
                 if len(piece) > 1:
                     svg.path(piece, "rival", 1.75)
                 piece = []
