@@ -1,6 +1,6 @@
 """Draws the charts of the main README: python benchmarks/plot_readme.py
 
-Reads results/ampl_nlp/per_problem.csv and results/broad_20261227/times.csv, writes docs/images/*.svg in a light and a
+Reads results/ampl_nlp/per_problem.csv and results/broad_20261228/times.csv, writes docs/images/*.svg in a light and a
 dark version, and prints the numbers that the text quotes. Needs only the Python standard library.
 """
 import argparse
@@ -139,8 +139,8 @@ def share(ratios, factor, total):
 
 # Where each rival's name sits on its curve: time factor per thread count. Chosen by eye for these times; look at the
 # charts again when the times change.
-LABEL_AT = {1: {"ma57": 1.45, "ma97": 3.3, "ma27": 2.4, "mumps": 3.1, "pardiso": 4.4, "ssids": 7.5},
-            8: {"ma57": 1.42, "ma97": 1.22, "ma27": 2.7, "pardiso": 3.3, "mumps": 5, "ssids": 8}}
+LABEL_AT = {1: {"ma57": 1.5, "ma97": 3, "ma27": 2.5, "mumps": 3.3, "pardiso": 4.7, "ssids": 8.5},
+            8: {"ma57": 1.6, "ma97": 1.45, "ma27": 2.8, "pardiso": 3.6, "mumps": 5.6, "ssids": 9}}
 
 
 def draw_profile(table, threads, theme, path):
@@ -199,7 +199,7 @@ def draw_profile(table, threads, theme, path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--ampl", type=pathlib.Path, default=HERE / "results/ampl_nlp/per_problem.csv")
-    parser.add_argument("--broad", type=pathlib.Path, default=HERE / "results/broad_20261227/times.csv")
+    parser.add_argument("--broad", type=pathlib.Path, default=HERE / "results/broad_20261228/times.csv")
     parser.add_argument("--out", type=pathlib.Path, default=HERE.parent / "docs/images")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)

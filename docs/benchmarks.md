@@ -1,6 +1,6 @@
 # Benchmarks
 
-For a comparison on a much broader set, 699 matrices against seven solvers, see [the write-up of 27 December](performance/2026-12-27-broad-comparison.md). This page covers the smaller board that we track from change to change.
+For a comparison on a much broader set, 699 matrices against seven solvers, see [the write-up of 28 December](performance/2026-12-28-broad-comparison.md). This page covers the smaller board that we track from change to change.
 
 The reference board is the front-tier manifest: 144 case-tracks (78 matrices) of KKT, hard indefinite and SPD matrices, each replayed with the "recommended" and "ipopt" pivoting settings, split into tuning and held-out sets. Scores are smf's time divided by the other solver's, as a shifted geometric mean with a 10 ms shift, so below 1 means smf is faster. A case only counts when both solvers pass the accuracy gate (eta ≤ 1e-10, omega ≤ 1e-8), so the headline geomeans below cover fewer than 144 case-tracks: per thread count, the 5 that smf fails and the cases where no rival is accurate drop out.
 

@@ -67,14 +67,14 @@ The [write-up](docs/performance/2026-12-03-ipopt-ampl-nlp.md) has the setup, the
 
 **The linear solver alone, on 699 matrices:** matrices from SuiteSparse, QPs, LPs, IPOPT runs and our own hard set, against MA27, MA57, MA97, MKL PARDISO, MUMPS and SSIDS. A curve further up and to the left is better:
 
-<a href="docs/performance/2026-12-27-broad-comparison.md">
+<a href="docs/performance/2026-12-28-broad-comparison.md">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/solver-profile-1t-dark.svg">
-  <img alt="Share of 1,250 systems each solver solves accurately within a given factor of the fastest solver's time, 1 thread: smf has the highest curve everywhere, with 84% within twice the fastest time against 75% for MA57" src="docs/images/solver-profile-1t-light.svg">
+  <img alt="Share of 1,250 systems each solver solves accurately within a given factor of the fastest solver's time, 1 thread: smf has the highest curve everywhere, with 93% within twice the fastest time against 71% for MA57" src="docs/images/solver-profile-1t-light.svg">
 </picture>
 </a>
 
-If you could pick the best one for every single matrix, that pick would beat smf on small matrices: smf takes 1.14 times its time at 1 thread and 1.05 times at 8 (geometric mean over all systems that both solve accurately). On matrices with 50,000 unknowns or more smf is faster than even that pick (0.90 and 0.73 of its time). The [write-up](docs/performance/2026-12-27-broad-comparison.md) has the 8-thread chart, the method and where smf does not lead.
+smf also beats the best other solver picked for each matrix: it takes 0.93 of that pick's time at 1 thread and 0.84 at 8 (geometric mean over all systems that both solve accurately). From 50,000 unknowns up it takes 0.76 and 0.60. Under 1,000 unknowns the pick is faster: smf takes 1.12 and 1.11 times its time. These are times of the development version; the speedup came after release 0.3.5. The [write-up](docs/performance/2026-12-28-broad-comparison.md) has the 8-thread chart, the method, which matrices we tuned smf on and where it does not lead.
 
 **On the hard ones:** time on 78 matrices from optimization problems and other hard cases, part of which we also use to tune smf, each run with two pivoting settings, against the fastest other solver that got an accurate answer on the same matrix (MA57, MA97, MKL PARDISO or MUMPS), on an i9-12900K:
 
@@ -89,7 +89,7 @@ Accurate answers, out of 144 runs at 1 thread:
 |---:|---:|---:|---:|---:|
 | 139 | 117 | 105 | 103 | 88 |
 
-smf does not win everywhere. MA27 is still faster on small systems, and a few matrices run up to 1.6 times slower than with the best other solver. [docs/benchmarks.md](docs/benchmarks.md) has the method, the losses and the history.
+smf does not win everywhere. MA27 is still faster on many small systems. A few of these 78 matrices run up to 1.6 times slower than with the best other solver, and about 4% of the systems in the larger set take more than twice its time. [docs/benchmarks.md](docs/benchmarks.md) has the method, the losses and the history.
 
 ## What else it does
 
