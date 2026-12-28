@@ -106,6 +106,7 @@ Control ipopt_control(int threads) {
     c.ordering = OrderingMethod::AutoSerial;
     c.pivot_u = 1e-8;
     c.skip_trial_gate = false;  // gate_on() arms it
+    c.skip_trial_fallback = false;  // fallback_control() turns it on
     c.num_threads = threads;
     c.auto_threads = false;  // small test trees
     // Bitwise comparisons with threads: deterministic mode (multi-threaded
@@ -207,7 +208,10 @@ TEST(SkipTrialGate, DefaultIsOn) {
     EXPECT_EQ(c.skip_trial_min_flops_per_row, 20.0);
     EXPECT_EQ(c.skip_trial_max_flops_per_row, 8e3);
     EXPECT_EQ(c.skip_trial_rescue_ratio, 16.0);
-    EXPECT_GT(c.pivot_u, c.skip_trial_max_pivot_u) << "default pivot_u: not armed";
+    EXPECT_GT(c.pivot_u, c.skip_trial_max_pivot_u) << "default pivot_u: armed by the fallback only";
+    EXPECT_TRUE(c.skip_trial_fallback);
+    EXPECT_EQ(c.skip_trial_fallback_ratio, 7.0);
+    EXPECT_EQ(c.skip_trial_fallback_early_ratio, 1.0);
 }
 
 // Gate off, gate on but not armed (pivot_u above its bound), and gate armed
@@ -508,11 +512,8 @@ double omega_of(const CscLower &A, const std::vector<double> &x) {
 
 } // namespace
 
-TEST(SkipTrialFallback, OffByDefaultAndOnlyWhereItCanRun) {
-    Control c;
-    EXPECT_FALSE(c.skip_trial_fallback);
-    EXPECT_FALSE(skip_trial_fallback_possible(c));
-    c = fallback_control(1);
+TEST(SkipTrialFallback, OnlyWhereItCanRun) {
+    Control c = fallback_control(1);
     EXPECT_TRUE(skip_trial_fallback_possible(c));
     const CscLower A = opf_like_kkt(10000, 1000, 7);
     EXPECT_TRUE(run(A, c).ia.matching_trial_skipped);

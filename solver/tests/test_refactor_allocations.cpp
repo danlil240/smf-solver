@@ -142,6 +142,7 @@ TEST(RefactorAllocations, AutoMatchingScaleCopiesNoMatrix) {
         ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
         ctrl.ordering = OrderingMethod::AutoSerial;
         ctrl.scaling = ScalingMethod::Auto;
+        ctrl.skip_trial_fallback = false;  // the trial always runs
         ctrl.num_threads = threads;
         EXPECT_EQ(big_allocations_of_refactor(A, ctrl, nnz * sizeof(double), true), 0)
             << "threads " << threads;

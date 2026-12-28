@@ -163,7 +163,7 @@ struct Control {
     // problems (PGLib OPF, lowThrust, ncvxqp9, c-*), where the base ordering
     // is still the faster one, and 9.6 to 10.9 on CONT-100, CONT-101 and
     // pde_control_120, where the matching ordering has next to no delays.
-    bool           skip_trial_fallback = false;
+    bool           skip_trial_fallback = true;
     double         skip_trial_fallback_ratio = 7.0;
     double         skip_trial_fallback_early_ratio = 1.0;
 
