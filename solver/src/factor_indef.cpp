@@ -86,6 +86,71 @@ bool factor_solves(const FactorKeep &fkeep, const std::vector<Int> &ptr, const s
   return max_abs(r) <= 1e-8 * max_abs(b);
 }
 
+// An upper bound of smallest_column_max(), from a few columns: the first column
+// of a supernode without children has no entry left of its diagonal, so its
+// stored part is the whole column. Infinity when those are zero.
+double smallest_column_bound(const AnalysisKeep &keep, const std::vector<Int> &ptr,
+                             const std::vector<double> &val) {
+  double bound = std::numeric_limits<double>::infinity();
+  if (keep.child_ptr.size() != keep.supernodes.size() + 1) return bound;
+  int columns = 0;
+  for (std::size_t s = 0; s < keep.supernodes.size() && columns < 64; ++s) {
+    if (keep.child_ptr[s] != keep.child_ptr[s + 1]) continue;
+    ++columns;
+    const std::size_t j = static_cast<std::size_t>(keep.supernodes[s].col_start);
+    double m = 0.0;
+    for (std::size_t p = static_cast<std::size_t>(ptr[j]); p < static_cast<std::size_t>(ptr[j + 1]); ++p)
+      m = std::max(m, std::abs(val[p]));
+    if (m > 0.0) bound = std::min(bound, m);
+  }
+  return bound;
+}
+
+// Ranges of solve steps, in order, that hold the given fronts and all their
+// descendants: everything that was subtracted from the fronts' rows.
+std::vector<std::pair<std::size_t, std::size_t>> steps_below(const AnalysisKeep &keep, const FactorKeep &fkeep,
+                                                             const std::vector<Int> &fronts) {
+  std::vector<std::pair<LongInt, Int>> at;  // a front by where its columns start in L
+  at.reserve(fronts.size());
+  for (const Int s : fronts) at.emplace_back(fkeep.factor_col_ptr[static_cast<std::size_t>(s)], s);
+  std::sort(at.begin(), at.end());
+  std::vector<std::pair<std::size_t, Int>> last;  // step, front
+  last.reserve(at.size());
+  for (std::size_t k = 0; k < fkeep.solve_steps.size() && last.size() < at.size(); ++k) {
+    const SolveStep &step = fkeep.solve_steps[k];
+    if (step.p == 0) continue;
+    const auto it = std::lower_bound(at.begin(), at.end(), std::pair<LongInt, Int>{step.factor_offset, Int{0}});
+    if (it != at.end() && it->first == step.factor_offset) last.emplace_back(k, it->second);
+  }
+  // Every front has a step, and the steps are in postorder, so a front's
+  // descendants come right before it. Only a tree-parallel factorization's top
+  // part has them elsewhere before it.
+  const std::size_t in_order = fkeep.solve_subtrees.empty() ? fkeep.solve_steps.size()
+                                                            : static_cast<std::size_t>(fkeep.solve_top_begin);
+  std::vector<std::pair<std::size_t, std::size_t>> ranges;
+  std::vector<Int> stack;
+  for (auto it = last.rbegin(); it != last.rend(); ++it) {
+    const auto [k, s] = *it;
+    if (!ranges.empty() && k >= ranges.back().first) continue;  // a descendant of the last one
+    std::size_t count = 0;
+    stack.assign(1, s);
+    if (k >= in_order) {
+      count = k + 1;
+      stack.clear();
+    }
+    while (!stack.empty()) {
+      const std::size_t t = static_cast<std::size_t>(stack.back());
+      stack.pop_back();
+      ++count;
+      for (Int c = keep.child_ptr[t]; c < keep.child_ptr[t + 1]; ++c)
+        stack.push_back(keep.child_idx[static_cast<std::size_t>(c)]);
+    }
+    ranges.emplace_back(k + 1 - std::min(count, k + 1), k + 1);
+  }
+  std::reverse(ranges.begin(), ranges.end());
+  return ranges;
+}
+
 // Control::zero_pivot_tol: the threshold below which a second factorization
 // takes values as zero, or 0 when the finished factor needs none: it has no
 // pivot that is a rounding error and that the threshold would take as zero, or
@@ -93,8 +158,10 @@ bool factor_solves(const FactorKeep &fkeep, const std::vector<Int> &ptr, const s
 // it is. `zeros_fail`: a factor with zero pivots is an error (Control::
 // continue_on_singular off), so one that solves as it is stays. (ptr, idx,
 // val): the factored matrix, permuted and scaled.
-// `smallest_pivot`: SerialFactorStats::smallest_pivot.
-double roundoff_pivot_threshold(const AnalysisKeep &keep, const FactorKeep &fkeep, double smallest_pivot,
+// `fronts`: SerialFactorStats::tiny_pivot_fronts by `bound`, a zero threshold
+// at least as large as the one returned.
+double roundoff_pivot_threshold(const AnalysisKeep &keep, const FactorKeep &fkeep,
+                                const std::vector<Int> &fronts, double bound,
                                 const std::vector<Int> &ptr, const std::vector<Int> &idx,
                                 const std::vector<double> &val,
                                 double tol, bool zeros_fail, int threads) {
@@ -104,24 +171,6 @@ double roundoff_pivot_threshold(const AnalysisKeep &keep, const FactorKeep &fkee
   // eliminated. Its 6e-4 may well be a rounding error, but at a threshold of
   // 1e-13 no zero comes of it, only the same inertia after twice the time
   // (kkt_nsct and hangGlider_3 at u = 1e-8).
-  //
-  // An upper bound of the threshold first, which spares most factors the pass
-  // over the matrix: the first column of a supernode without children has no
-  // entry left of its diagonal, so its stored part is the whole column.
-  double bound = std::numeric_limits<double>::infinity();
-  if (keep.child_ptr.size() == keep.supernodes.size() + 1) {
-    int columns = 0;
-    for (std::size_t s = 0; s < keep.supernodes.size() && columns < 64; ++s) {
-      if (keep.child_ptr[s] != keep.child_ptr[s + 1]) continue;
-      ++columns;
-      const std::size_t j = static_cast<std::size_t>(keep.supernodes[s].col_start);
-      double m = 0.0;
-      for (std::size_t p = static_cast<std::size_t>(ptr[j]); p < static_cast<std::size_t>(ptr[j + 1]); ++p)
-        m = std::max(m, std::abs(val[p]));
-      if (m > 0.0) bound = std::min(bound, tol * m);
-      if (smallest_pivot >= bound) return 0.0;
-    }
-  }
   const std::size_t n = ptr.size() - 1;
 
   // The pivot at column c of a step, from the D entries inside L (a nonzero in
@@ -142,10 +191,14 @@ double roundoff_pivot_threshold(const AnalysisKeep &keep, const FactorKeep &fkee
 
   // Whether a tiny pivot at the zero threshold `below` is a rounding error that
   // it would take as zero (found), and whether one is not a rounding error
-  // (others). Stops once `first` or both are known.
+  // (others). Stops once both are known; `first`: only looks for the first, in
+  // the steps that matter for `fronts`.
   bool found = false, others = false;
   const auto scan = [&](double below, bool first) {
     found = others = false;
+    const std::vector<std::pair<std::size_t, std::size_t>> ranges =
+        first ? steps_below(keep, fkeep, fronts)
+              : std::vector<std::pair<std::size_t, std::size_t>>{{0, fkeep.solve_steps.size()}};
     // Only the rows of tiny pivots are needed: a pass over the row lists and
     // few entries of L, not over the whole factor.
     // terms: |a_ii| plus the magnitudes of all that was subtracted from it,
@@ -163,23 +216,25 @@ double roundoff_pivot_threshold(const AnalysisKeep &keep, const FactorKeep &fkee
       for (std::size_t p = static_cast<std::size_t>(ptr[j]); p < static_cast<std::size_t>(ptr[j + 1]); ++p)
         if (static_cast<std::size_t>(idx[p]) == j) wanted.back().terms = std::abs(val[p]);
     };
-    std::size_t last = 0;  // the steps up to the last pivot that matters
-    for (std::size_t k = 0; k < fkeep.solve_steps.size(); ++k) {
+    const auto for_steps = [&](const auto &visit) {
+      for (const auto &[begin, end] : ranges)
+        for (std::size_t k = begin; k < end; ++k) visit(k);
+    };
+    for_steps([&](std::size_t k) {
       const SolveStep &step = fkeep.solve_steps[k];
       const Int *rows = fkeep.solve_row_indices.data() + step.row_offset;
       const double *L = fkeep.factor_values.data() + step.factor_offset;
       for (std::size_t c = 0; c < static_cast<std::size_t>(step.p);) {
         const DiagSolveEntry e = pivot_at(step, L, c);
         const std::size_t width = e.tag == 2 ? 2 : 1;
-        if (tiny_pivot(e, below, tol)) {
+        if (tiny_pivot(e, below, tol))
           for (std::size_t i = c; i < c + width; ++i) want(rows[i]);
-          if (!first || vanishing_pivot(e, below)) last = k + 1;
-        }
         c += width;
       }
-    }
+    });
     std::vector<std::pair<std::size_t, Row *>> hits;  // wanted rows by position in the step
-    for (std::size_t k = 0; k < last && !(found && (first || others)); ++k) {
+    for_steps([&](std::size_t k) {
+      if (found && (first || others)) return;
       const SolveStep &step = fkeep.solve_steps[k];
       const Int *rows = fkeep.solve_row_indices.data() + step.row_offset;
       const double *L = fkeep.factor_values.data() + step.factor_offset;
@@ -189,7 +244,7 @@ double roundoff_pivot_threshold(const AnalysisKeep &keep, const FactorKeep &fkee
         const Int w = slot[static_cast<std::size_t>(rows[i])];
         if (w >= 0) hits.emplace_back(i, &wanted[static_cast<std::size_t>(w)]);
       }
-      if (hits.empty()) continue;
+      if (hits.empty()) return;
       for (std::size_t c = 0; c < static_cast<std::size_t>(step.p);) {
         const DiagSolveEntry e = pivot_at(step, L, c);
         const std::size_t width = e.tag == 2 ? 2 : 1;
@@ -223,15 +278,12 @@ double roundoff_pivot_threshold(const AnalysisKeep &keep, const FactorKeep &fkee
           if (roundoff) row->error += t;
         }
       }
-    }
+    });
   };
   // A larger threshold finds at least as many: none at the bound, none at all.
-  if (std::isfinite(bound)) {
-    scan(bound, true);
-    if (!found) return 0.0;
-  }
+  scan(bound, true);
+  if (!found) return 0.0;
   const double threshold = tol * smallest_column_max(ptr, idx, val);
-  if (!(smallest_pivot < threshold)) return 0.0;
   scan(threshold, zeros_fail);
   if (!found || ((others || zeros_fail) && factor_solves(fkeep, ptr, idx, val, threads))) return 0.0;
   return threshold;
@@ -866,7 +918,11 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
     const double budget_static_pivot =
         ctrl.delay_budget >= 0 ? kDelayBudgetStaticTol * matrix_max_abs : 0.0;
     phase_mark("fi_call");
-    ws.tiny_pivot_below = next_zero_below != nullptr ? ctrl.zero_pivot_tol * matrix_max_abs : 0.0;
+    ws.tiny_pivot_below =
+        next_zero_below != nullptr
+            ? ctrl.zero_pivot_tol *
+                  std::min(matrix_max_abs, smallest_column_bound(keep, ap_col_ptr, ws.perm_values))
+            : 0.0;
     const ErrorCode err = multifrontal_factor_serial(
         keep, ap_col_ptr.data(), ap_row_idx.data(), ws.perm_values.data(), ctrl,
         eff_small, static_pivot, fallback_static_pivot, budget_static_pivot, /*posdef=*/false,
@@ -978,7 +1034,7 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
         sizeof(double));
 
     if (next_zero_below != nullptr && ctrl.zero_pivot_tol > 0.0 && !(ctrl.static_pivot_tol > 0.0) &&
-        st.static_pivots == 0 && st.smallest_pivot < ws.tiny_pivot_below) {
+        st.static_pivots == 0 && !st.tiny_pivot_fronts.empty()) {
       // As the solve phase: small factors and the deterministic mode, one thread.
       const int solve_threads =
           !deterministic_mode(ctrl) &&
@@ -986,8 +1042,8 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
               ? ctrl.num_threads
               : 1;
       *next_zero_below =
-          roundoff_pivot_threshold(keep, fkeep, st.smallest_pivot, ap_col_ptr, ap_row_idx, ws.perm_values,
-                                   ctrl.zero_pivot_tol, !ctrl.continue_on_singular, solve_threads);
+          roundoff_pivot_threshold(keep, fkeep, st.tiny_pivot_fronts, ws.tiny_pivot_below, ap_col_ptr, ap_row_idx,
+                                   ws.perm_values, ctrl.zero_pivot_tol, !ctrl.continue_on_singular, solve_threads);
     }
 
     ++ws.warmup_calls;

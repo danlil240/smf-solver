@@ -1023,11 +1023,10 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
       if (tag == -1) Lc[c - 1] = d10;
     }
     diag.resize(static_cast<std::size_t>(de - diag.data()));
-    if (ws.tiny_pivot_below > 0.0) {
-      double below = std::min(ws.tiny_pivot_below, st.smallest_pivot);
-      for (std::size_t i = diag0; i < diag.size(); ++i)
-        if (vanishing_pivot(diag[i], below)) st.smallest_pivot = below = pivot_remainder(diag[i]);
-    }
+    if (ws.tiny_pivot_below > 0.0 &&
+        std::any_of(diag.begin() + static_cast<std::ptrdiff_t>(diag0), diag.end(),
+                    [&](const DiagSolveEntry &e) { return vanishing_pivot(e, ws.tiny_pivot_below); }))
+      st.tiny_pivot_fronts.push_back(s);
     copy_tags(tags, fkeep.pivot_types[si], static_cast<std::size_t>(p_store));
   }
   fkeep.factor_col_ptr[si] = static_cast<LongInt>(P.fo);
@@ -1124,7 +1123,8 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
 
 void add_stats(SerialFactorStats &to, const SerialFactorStats &from) {
   to.two_by_two_pivots += from.two_by_two_pivots;
-  to.smallest_pivot = std::min(to.smallest_pivot, from.smallest_pivot);
+  to.tiny_pivot_fronts.insert(to.tiny_pivot_fronts.end(), from.tiny_pivot_fronts.begin(),
+                              from.tiny_pivot_fronts.end());
   to.inertia.positive += from.inertia.positive;
   to.inertia.negative += from.inertia.negative;
   to.inertia.zero += from.inertia.zero;
