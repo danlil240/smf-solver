@@ -214,8 +214,9 @@ ErrorCode map_values_to_permuted(const AnalysisKeep &ak, const FactorValues &val
                 ws.perm_values.resize(perm_nnz);
                 out = ws.perm_values.data();
             }
-        } else if (perm_later && via_orig) {
-            slot = ak.orig_to_clean_idx.data();
+        } else if (perm_later) {
+            // Slot null: the values are in the cleaned layout already.
+            slot = via_orig ? ak.orig_to_clean_idx.data() : nullptr;
             ws.clean_values.resize(clean_nnz);
             out = ws.clean_values.data();
         }
@@ -242,7 +243,11 @@ ErrorCode map_values_to_permuted(const AnalysisKeep &ak, const FactorValues &val
                 bool block_fin = true;
                 m = std::max(m, max_abs_finite(uv + k0, k1 - k0, block_fin));
                 fin = fin && block_fin;
-                for (std::size_t k = k0; k < k1; ++k) out[slot[k]] = 0.0 + uv[k];
+                if (slot == nullptr) {
+                    for (std::size_t k = k0; k < k1; ++k) out[k] = 0.0 + uv[k];
+                } else {
+                    for (std::size_t k = k0; k < k1; ++k) out[slot[k]] = 0.0 + uv[k];
+                }
             }
         }
         range_max[static_cast<std::size_t>(tid)] = m;

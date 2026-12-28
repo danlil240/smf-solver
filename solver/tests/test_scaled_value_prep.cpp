@@ -262,6 +262,9 @@ TEST(ScaledValuePrep, MapEqualsZeroFillAndAdd) {
             const FactorValues cl{cleaned.data(), cleaned.size(), false};
             ASSERT_EQ(map_values_to_permuted(*ak, cl, ws, false, &m, false, threads), ErrorCode::Success);
             EXPECT_TRUE(same_bits(from_clean, ws.perm_values));
+            ws.clean_values.assign(slots, 5.0);
+            ASSERT_EQ(map_values_to_permuted(*ak, cl, ws, true, &m, true, threads), ErrorCode::Success);
+            EXPECT_TRUE(same_bits(cleaned, ws.clean_values));
         }
     }
 }
