@@ -767,8 +767,8 @@ double residual_pass(int n, const Int *cp, const Int *ri, const double *v, const
     constexpr std::uint64_t kExp = 0x7ff0000000000000ull;
     std::uint64_t nonfinite = 0;
     for (int i = 0; i < n; ++i) {
-        nonfinite |= static_cast<std::uint64_t>((std::bit_cast<std::uint64_t>(b[i]) & kExp) == kExp) |
-                     static_cast<std::uint64_t>((std::bit_cast<std::uint64_t>(x[i]) & kExp) == kExp);
+        nonfinite |= static_cast<std::uint64_t>((smf::bit_cast<std::uint64_t>(b[i]) & kExp) == kExp) |
+                     static_cast<std::uint64_t>((smf::bit_cast<std::uint64_t>(x[i]) & kExp) == kExp);
     }
     if (nonfinite != 0) return inf;
     for (int i = 0; i < n; ++i) {
@@ -963,8 +963,8 @@ void block_pass(int n, const Int *cp, const Int *ri, const double *v, const doub
         const double *xk = x + static_cast<std::size_t>(cols[k]) * un;
         std::uint64_t nonfinite = 0;
         for (std::size_t i = 0; i < un; ++i) {
-            nonfinite |= static_cast<std::uint64_t>((std::bit_cast<std::uint64_t>(bk[i]) & kExp) == kExp) |
-                         static_cast<std::uint64_t>((std::bit_cast<std::uint64_t>(xk[i]) & kExp) == kExp);
+            nonfinite |= static_cast<std::uint64_t>((smf::bit_cast<std::uint64_t>(bk[i]) & kExp) == kExp) |
+                         static_cast<std::uint64_t>((smf::bit_cast<std::uint64_t>(xk[i]) & kExp) == kExp);
             xi[i * K + static_cast<std::size_t>(k)] = xk[i];
             rd[2 * i * K + static_cast<std::size_t>(k)] = bk[i];
             rd[(2 * i + 1) * K + static_cast<std::size_t>(k)] = std::fabs(bk[i]);

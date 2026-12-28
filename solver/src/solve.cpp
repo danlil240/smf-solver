@@ -313,7 +313,7 @@ std::uint64_t zero_signature(const std::vector<double> &cv) {
 std::uint64_t value_signature(const std::vector<double> &cv) {
   std::uint64_t h = 1469598103934665603ull ^ cv.size();
   for (const double v : cv) {
-    h = (h ^ std::bit_cast<std::uint64_t>(v)) * 0x9e3779b97f4a7c15ull;
+    h = (h ^ smf::bit_cast<std::uint64_t>(v)) * 0x9e3779b97f4a7c15ull;
     h ^= h >> 32;
   }
   return h;

@@ -661,7 +661,7 @@ TEST(Symbolic, CopiesOnAThreadGiveTheSerialKeep) {
 TEST(Symbolic, CleanInputValuesMapLikeZeroFillAndAdd) {
     const auto bits = [](const std::vector<double> &v) {
         std::vector<std::uint64_t> b;
-        for (const double x : v) b.push_back(std::bit_cast<std::uint64_t>(x));
+        for (const double x : v) b.push_back(smf::bit_cast<std::uint64_t>(x));
         return b;
     };
     for (const bool identity : {false, true}) {
