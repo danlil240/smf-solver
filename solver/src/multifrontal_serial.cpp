@@ -2550,7 +2550,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     };
     finish_solve_layout(fkeep, ctrl.small_solve_kernels, run);
   } else {
-    finish_solve_layout(fkeep, ctrl.small_solve_kernels);
+    // The serial engine pushed its pivots and its solve steps front by front.
+    finish_solve_layout(fkeep, ctrl.small_solve_kernels, {}, threads <= 1);
   }
   phase_mark("mf_ret");
   return ErrorCode::Success;

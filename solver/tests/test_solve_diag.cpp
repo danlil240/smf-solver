@@ -200,3 +200,46 @@ TEST(SolveDiag, TwoByTwoCounterMatchesScan) {
         EXPECT_EQ(r.two_by_two, r.scanned_two) << lazy;
     }
 }
+
+// The serial engine fills the D^-1 table from the D entries it stored front by
+// front; finish_solve_layout without that hint reads D from the fronts. The two
+// tables are bit-for-bit the same, zero pivots of a singular matrix included.
+TEST(SolveDiag, DinvFromEntriesEqualsDinvFromFronts) {
+    using namespace smf;
+    CscLower zeros = opf_like_kkt(600, 240, 3);  // rows and columns 5, 77, 700 are zero
+    for (Int j = 0; j < zeros.n; ++j)
+        for (Int q = zeros.col_ptr[static_cast<std::size_t>(j)]; q < zeros.col_ptr[static_cast<std::size_t>(j) + 1]; ++q)
+            for (const Int z : {5, 77, 700})
+                if (j == z || zeros.row_idx[static_cast<std::size_t>(q)] == z) zeros.values[static_cast<std::size_t>(q)] = 0.0;
+    const CscLower mats[] = {opf_like_kkt(3000, 1200, 1), cascade_kkt(40, 90, 2.5, 1.5), zeros};
+    int two_by_two = 0, zero = 0;
+    for (const CscLower &A : mats) {
+        Control c;
+        c.matrix_type = MatrixType::RealSymmetricIndefinite;
+        c.num_threads = 1;
+        c.continue_on_singular = true;
+        Solver s;
+        Info info;
+        auto ak = s.analyse(A, c, info);
+        ASSERT_NE(ak.get(), nullptr);
+        FactorKeep fk;
+        NumericWorkspace ws;
+        s.factor(*ak, A, c, info, fk, ws);
+        two_by_two += info.two_by_two_pivots;
+        zero += info.num_zero;
+        ASSERT_FALSE(fk.dinv_offset.empty()) << "premise: a D^-1 table";
+        ASSERT_FALSE(fk.diag_entries.empty()) << "premise: D entries stored";
+        const std::vector<double> dinv = fk.dinv;
+        const std::vector<std::int8_t> kind = fk.dinv_kind;
+        const std::vector<LongInt> off = fk.dinv_offset;
+        fk.dinv.assign(fk.dinv.size(), -7.0);
+        fk.dinv_kind.assign(fk.dinv_kind.size(), 7);
+        finish_solve_layout(fk, true);
+        EXPECT_EQ(off, fk.dinv_offset);
+        EXPECT_EQ(kind, fk.dinv_kind);
+        ASSERT_EQ(dinv.size(), fk.dinv.size());
+        EXPECT_EQ(std::memcmp(dinv.data(), fk.dinv.data(), dinv.size() * 8), 0);
+    }
+    EXPECT_GT(two_by_two, 0);
+    EXPECT_GT(zero, 0);
+}
