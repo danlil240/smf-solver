@@ -6,6 +6,8 @@ include(joinpath(YGGDRASIL_DIR, "platforms", "macos_sdks.jl"))
 
 name = "smf"
 version = v"0.2.3"
+# For a release after v0.3.5, also install solver/third_party/LICENSE-hsl_ma97d.txt
+# below; earlier sources do not contain it.
 
 sources = [
     GitSource("https://github.com/danlil240/smf-solver.git",
@@ -39,7 +41,6 @@ cmake --install build
 
 install_license LICENSE
 install_license solver/third_party/LICENSE-Apache-2.0.txt
-install_license solver/third_party/LICENSE-hsl_ma97d.txt
 install_license solver/third_party/metis/LICENSE
 install_license solver/third_party/gklib/LICENSE.txt
 """
