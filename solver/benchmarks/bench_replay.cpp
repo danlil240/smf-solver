@@ -668,6 +668,7 @@ int main(int argc, char **argv) {
         else if (k == "cholmod") ctrl.amalgamation = smf::Amalgamation::SmfPlusCholmod;
         else if (k == "cost") ctrl.amalgamation = smf::Amalgamation::CostModel;
     }
+    if (const char *e = std::getenv("SMF_BENCH_MAX_FACTOR_ENTRIES")) ctrl.max_factor_entries = std::atoll(e);
     if (const char *e = std::getenv("SMF_BENCH_APTP_NB")) ctrl.aptp_nb = std::atoi(e);
     if (const char *e = std::getenv("SMF_BENCH_APTP_IB")) ctrl.aptp_ib = std::atoi(e);
     if (const char *e = std::getenv("SMF_BENCH_APTP_MIN_ELIG")) ctrl.aptp_min_elig = std::atoi(e);

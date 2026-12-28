@@ -499,3 +499,80 @@ TEST(LeanEngine, CostModelAmalgamationExact) {
         EXPECT_LT(nsn[1], nsn[0]) << "spd=" << spd;
     }
 }
+
+// Control::max_factor_entries: where the merge rule's zeros take the factor
+// over the limit, analyse() keeps the first stricter tree that fits, and the
+// factor stays exact. A limit nothing fits leaves the requested tree and
+// factor() returns AllocationError, as without the retries.
+TEST(LeanEngine, AmalgamationReducedToFitStorageLimit) {
+    std::mt19937 rng(2027);
+    const int g = 18, m = 900;
+    const CscLower K = grid_kkt(g, m, 0.0, rng);
+    struct Tree {
+        std::vector<Int> starts;
+        LongInt entries = 0;
+        int reduced = -1;
+    };
+    const auto tree = [](const CscLower &A, const Control &ctrl) {
+        Solver solver;
+        Info info;
+        const auto ak = solver.analyse(A, ctrl, info);
+        Tree t;
+        if (!ak) return t;
+        t.reduced = info.amalgamation_reduced;
+        for (Int s = 0; s < ak->num_supernodes(); ++s) {
+            const Supernode &sn = ak->supernodes[static_cast<std::size_t>(s)];
+            t.starts.push_back(sn.col_start);
+            t.entries += static_cast<LongInt>(sn.width()) * ak->front_size(s);
+        }
+        return t;
+    };
+    Control ctrl;
+    ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+    ctrl.ordering = OrderingMethod::AMD;
+    const Tree cost = tree(K, ctrl);
+    Control c = ctrl;
+    c.amalgamation = Amalgamation::Smf;
+    const Tree smf_rule = tree(K, c);
+    c.nemin = 1;
+    const Tree none = tree(K, c);
+    ASSERT_GT(cost.entries, smf_rule.entries);
+    ASSERT_GT(smf_rule.entries, none.entries);
+    EXPECT_EQ(cost.reduced, 0);
+
+    struct Case { LongInt limit; int reduced; const Tree *tree; };
+    for (const Case &k : {Case{cost.entries, 0, &cost}, Case{cost.entries - 1, 1, &smf_rule},
+                          Case{smf_rule.entries, 1, &smf_rule},
+                          Case{smf_rule.entries - 1, 2, &none}, Case{none.entries, 2, &none}}) {
+        c = ctrl;
+        c.max_factor_entries = k.limit;
+        const Tree t = tree(K, c);
+        EXPECT_EQ(t.reduced, k.reduced) << "limit " << k.limit;
+        EXPECT_EQ(t.starts, k.tree->starts) << "limit " << k.limit;
+        EXPECT_EQ(t.entries, k.tree->entries) << "limit " << k.limit;
+        for (const int threads : {1, 4}) {
+            c.num_threads = threads;
+            const RunResult rr = factor_and_solve(K, c, rng);
+            ASSERT_EQ(rr.status, FactorStatus::Success) << "limit " << k.limit;
+            EXPECT_EQ(rr.info.num_positive, g * g * g);
+            EXPECT_EQ(rr.info.num_negative, m);
+            EXPECT_LT(rr.berr, 1e-13) << "limit " << k.limit;
+        }
+    }
+
+    c = ctrl;
+    c.max_factor_entries = none.entries - 1;
+    const Tree t = tree(K, c);
+    EXPECT_EQ(t.reduced, 0);
+    EXPECT_EQ(t.starts, cost.starts);
+    const RunResult rr = factor_and_solve(K, c, rng);
+    EXPECT_NE(rr.status, FactorStatus::Success);
+    EXPECT_EQ(rr.info.status, ErrorCode::AllocationError);
+
+    // The positive definite factorization has no such limit.
+    const CscLower S = grid_kkt(g, 0, 0.1, rng);
+    c.matrix_type = MatrixType::RealSymmetricPositiveDefinite;
+    c.max_factor_entries = 1;
+    EXPECT_EQ(tree(S, c).reduced, 0);
+    EXPECT_EQ(factor_and_solve(S, c, rng).status, FactorStatus::Success);
+}

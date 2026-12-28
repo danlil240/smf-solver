@@ -1175,6 +1175,41 @@ namespace smf
                            keep_with_parent.empty() ? nullptr : keep_with_parent.data(),
                            amal_work, control.amalgamation);
 
+        // A factor over the storage limit (factor_indefinite's check; the
+        // positive definite path has none): try the stricter merge rules.
+        // If none fits, the requested one stays and factor() reports it.
+        info.amalgamation_reduced = 0;
+        const LongInt max_entries = std::min(control.max_factor_entries, kMaxFactorStorageEntries);
+        const auto stored_entries = [&](const std::vector<Int> &ord, const std::vector<Supernode> &tree) {
+            LongInt total = 0;
+            for (const Supernode &sn : tree)
+            {
+                const auto p = static_cast<LongInt>(sn.width());
+                total += p * (p + colcount1[ord[static_cast<std::size_t>(sn.col_end) - 1]] - 1);
+            }
+            return total;
+        };
+        if (control.matrix_type == MatrixType::RealSymmetricIndefinite &&
+            stored_entries(order, snodes) > max_entries)
+        {
+            std::vector<Int> order2;
+            std::vector<Supernode> snodes2;
+            for (int step = control.amalgamation == Amalgamation::Smf ? 2 : 1; step <= 2; ++step)
+            {
+                amalgamate_relaxed(n, parent1, colcount1,
+                                   step == 1 ? static_cast<Int>(control.nemin) : 1, order2, snodes2,
+                                   keep_with_parent.empty() ? nullptr : keep_with_parent.data(),
+                                   amal_work, Amalgamation::Smf);
+                if (stored_entries(order2, snodes2) <= max_entries)
+                {
+                    order.swap(order2);
+                    snodes.swap(snodes2);
+                    info.amalgamation_reduced = step;
+                    break;
+                }
+            }
+        }
+
         // Entries below the diagonal per column of the ordering: step 5
         // counted them, unless the matching ordering brought its own etree.
         Int *above0 = sym0 + 3 * sn_sz;
