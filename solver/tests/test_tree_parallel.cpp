@@ -1212,3 +1212,45 @@ TEST(TreeParallel, CriticalSharesUseRealizedSizes) {
     EXPECT_EQ(info.top_priority_from_realized, 1);
     EXPECT_GT(delays_v1, 0) << "premise: V1 delays";
 }
+
+// Control::front_team_min_work: with one tree thread planned, a front of less
+// work keeps its BLAS on one thread, and a heavier one gets the call's
+// threads.
+TEST(TreeParallel, LightFrontsRunOnOneBlasThread) {
+    // One dense indefinite front of 300 rows: 2.7e7 work.
+    const Int n = 300;
+    CscLower A;
+    A.n = n;
+    A.col_ptr.push_back(0);
+    for (Int j = 0; j < n; ++j) {
+        for (Int i = j; i < n; ++i) {
+            A.row_idx.push_back(i);
+            A.values.push_back(i == j ? (j % 3 == 0 ? -40.0 : 40.0) : std::sin(1.7 * i + 0.3 * j));
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    const double work = 300.0 * 300.0 * 300.0;
+    EXPECT_GT(Control{}.front_team_min_work, work) << "premise: a light front by default";
+    int negative[2] = {-1, -1};
+    for (const bool light : {true, false}) {
+        Control c;
+        c.matrix_type = MatrixType::RealSymmetricIndefinite;
+        c.num_threads = 8;
+        if (!light) c.front_team_min_work = 1.0;
+        Solver s;
+        Info info;
+        auto ak = s.analyse(A, c, info);
+        ASSERT_NE(ak.get(), nullptr);
+        FactorKeep fk;
+        NumericWorkspace ws;
+        ASSERT_EQ(s.factor(*ak, A, c, info, fk, ws), FactorStatus::Success);
+        ASSERT_EQ(info.threads_used, 1) << "premise: one tree thread";
+        if (light || deterministic_mode(c)) EXPECT_EQ(info.blas_team_fronts, 0);
+        else EXPECT_GT(info.blas_team_fronts, 0);
+        negative[light ? 1 : 0] = info.num_negative;
+        std::vector<double> b(static_cast<std::size_t>(n), 1.0), x = b;
+        ASSERT_EQ(s.solve(fk, c, info, x.data(), static_cast<int>(n), 1), 0);
+        EXPECT_LT(smf::bench::validate(A, b, x, 1).eta_inf, 1e-12);
+    }
+    EXPECT_EQ(negative[0], negative[1]);
+}

@@ -732,6 +732,14 @@ struct Control {
     // geomean 0.948 over the PR #64 cases (512: 0.971, 1024: 0.978).
     bool           parallel_front_assembly   = true;
     int            parallel_assembly_min_front = 256;
+    // front_team_min_work (with auto_threads): when the plan is one tree
+    // thread, the call's threads only split the BLAS of single fronts, on an
+    // OpenMP team that every panel update enters and leaves. A front of less
+    // work than this (eligible columns x rows^2; 1e8 is about 1 ms on one
+    // thread) runs its BLAS on one thread: the team gains at most a few
+    // tenths of a millisecond on it, and in some runs costs tens of
+    // milliseconds over a factorization. 0: every front on the call's threads.
+    double         front_team_min_work = 1e8;
     // top_critical_shares (8T engine Part 7): top fronts are taken by their
     // remaining path cost to the root (f^2 p + thread_cost_per_front_entry f^2
     // summed up the tree, realized sizes when known), start with a share in

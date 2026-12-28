@@ -184,6 +184,9 @@ struct Info {
     /// Control::parallel_front_assembly: top fronts assembled in column
     /// blocks on several threads.
     int          parallel_assembly_fronts = 0;
+    /// Fronts outside the top phase that ran their BLAS on more than one
+    /// thread (Control::front_team_min_work).
+    int          blas_team_fronts = 0;
     /// Control::top_critical_shares: 1 when this factorization's top-front
     /// priorities came from realized front sizes (an earlier factorization of
     /// this analysis), 0 from the symbolic sizes.

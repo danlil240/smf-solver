@@ -396,6 +396,9 @@ struct FactorContext {
   // Control::parallel_front_assembly: top fronts of at least this many rows
   // with a share of 2 or more threads assemble in column blocks; 0 = off.
   int parallel_asm_min = 0;
+  // Control::front_team_min_work: outside the top phase, a front of less work
+  // (eligible columns x rows^2) runs its BLAS on one thread; 0 = off.
+  double team_min_work = 0.0;
 };
 
 // The contribution block of a subtree root (its parent is in the top part)
@@ -894,6 +897,14 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - asm_t0).count());
     kr = LdltKernelResult{};
     aptp_failed = 0;
+    // Control::front_team_min_work: a front too light for a team of threads.
+    std::optional<BlasSerialGuard> light_front;
+    if (tc == nullptr && !small && cx.team_min_work > 0.0 && blas_current_share() > 1) {
+      if (static_cast<double>(num_elig) * static_cast<double>(f) * static_cast<double>(f) < cx.team_min_work)
+        light_front.emplace();
+      else
+        ++st.blas_team_fronts;
+    }
     if (aprm != nullptr) {
       // APTP, then the blocked TPP kernel on the columns it failed (their
       // Schur state is current); what TPP fails too is delayed as usual.
@@ -1205,6 +1216,7 @@ void add_stats(SerialFactorStats &to, const SerialFactorStats &from) {
   to.posdef_lapack_fronts += from.posdef_lapack_fronts;
   to.top_part_fronts += from.top_part_fronts;
   to.parallel_assembly_fronts += from.parallel_assembly_fronts;
+  to.blas_team_fronts += from.blas_team_fronts;
   to.small_front_handovers += from.small_front_handovers;
   to.flops += from.flops;
   to.front_work += from.front_work;
@@ -1757,7 +1769,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
                            budget_static, det_tc != nullptr ? &tile_aprm : nullptr,
                            ctrl.small_front_kernels, work_cap,
                            nullptr, nullptr, nullptr, nullptr, early_gate ? &*early_gate : nullptr,
-                           posdef_lapack, posdef_tol, tile_min, det, parallel_asm_min};
+                           posdef_lapack, posdef_tol, tile_min, det, parallel_asm_min,
+                           ctrl.auto_threads ? ctrl.front_team_min_work : 0.0};
     // The budget regions in postorder: subtree ranges are contiguous.
     std::vector<std::size_t> region_end;  // per postorder index: its subtree's last, or npos
     constexpr std::size_t npos = static_cast<std::size_t>(-1);

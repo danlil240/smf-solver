@@ -27,6 +27,7 @@ struct SerialFactorStats {
   // the others were continued by the thread that factored their last child.
   int top_part_queue_pops = 0;
   int parallel_assembly_fronts = 0;  // Info::parallel_assembly_fronts
+  int blas_team_fronts = 0;          // Info::blas_team_fronts
   int top_priority_from_realized = 0;  // Info::top_priority_from_realized
   int small_front_handovers = 0;  // contribution blocks handed to the parent in a small-front buffer
   int threads_used = 1;  // threads the factorization ran on (1 when serial)

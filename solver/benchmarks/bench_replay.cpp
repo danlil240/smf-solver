@@ -795,6 +795,8 @@ int main(int argc, char **argv) {
         if (std::getenv("KMP_BLOCKTIME"))
             std::fprintf(stderr, "warning: SMF_BENCH_MKL_BLOCKTIME and KMP_BLOCKTIME are both set\n");
     }
+    // SMF_BENCH_FRONT_TEAM_MIN_WORK = w (Control::front_team_min_work).
+    if (const char *e = std::getenv("SMF_BENCH_FRONT_TEAM_MIN_WORK")) ctrl.front_team_min_work = std::atof(e);
     // SMF_BENCH_AUTO_THREADS = 0 | 1 (Control::auto_threads).
     if (const char *e = std::getenv("SMF_BENCH_AUTO_THREADS")) ctrl.auto_threads = std::atoi(e) != 0;
     // SMF_BENCH_THREAD_COSTS = "per_thread,per_top_front" or "per_thread,
