@@ -206,6 +206,61 @@ TEST(Ma97PluginRuntime, CachedAnalysisFollowsTheIpmSettings) {
     EXPECT_EQ(flag_with("regularized"), 0);
 }
 
+// Refined solves (SMF_IPM_REFINE, auto by default) through the MA97 interface:
+// refinement stalls on this matrix, whose first factor has a wrong inertia, and
+// the solve then reports the one of the factor with the raised threshold.
+TEST(Ma97PluginRuntime, RefinedSolve) {
+    PluginSymbols sym;
+    ASSERT_TRUE(sym.load());
+    const auto set_refine = [](const char *value) {
+#ifdef _WIN32
+        _putenv_s("SMF_IPM_REFINE", value);
+#else
+        setenv("SMF_IPM_REFINE", value, 1);
+#endif
+    };
+    const smf::CscLower A = smf::inaccurate_kkt(400, -10.0, 0.0, 1);
+    const auto residual_with = [&](const char *mode, bool exact_inertia) {
+        set_refine(mode);
+        ma97_control_d ctrl{};
+        ma97_info_d info{};
+        sym.default_control(&ctrl);
+        ctrl.f_arrays = 0;
+        ctrl.scaling = 0;
+        ctrl.ordering = 1; // AMD
+        ctrl.small = 1e-20;
+        ctrl.u = 1e-15;
+        void *akeep = nullptr;
+        void *fkeep = nullptr;
+        sym.analyse(1, A.n, A.col_ptr.data(), A.row_idx.data(), nullptr, &akeep, &ctrl, &info, nullptr);
+        set_refine("");
+        EXPECT_EQ(info.flag, 0) << mode;
+        sym.factor(4, A.col_ptr.data(), A.row_idx.data(), A.values.data(), &akeep, &fkeep, &ctrl, &info, nullptr);
+        EXPECT_EQ(info.flag, 0) << mode;
+        EXPECT_NE(info.num_neg, 400) << mode;
+        std::vector<double> x(static_cast<std::size_t>(A.n), 1.0), r = x;
+        sym.solve(0, 1, x.data(), A.n, &akeep, &fkeep, &ctrl, &info);
+        EXPECT_EQ(info.flag, 0) << mode;
+        EXPECT_EQ(info.num_neg == 400, exact_inertia) << mode;
+        sym.finalise(&akeep, &fkeep);
+        double rn = 0.0, xn = 0.0;
+        for (std::size_t c = 0; c < x.size(); ++c)
+            for (int p = A.col_ptr[c]; p < A.col_ptr[c + 1]; ++p) {
+                const std::size_t i = static_cast<std::size_t>(A.row_idx[static_cast<std::size_t>(p)]);
+                r[i] -= A.values[static_cast<std::size_t>(p)] * x[c];
+                if (i != c) r[c] -= A.values[static_cast<std::size_t>(p)] * x[i];
+            }
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            rn = std::max(rn, std::fabs(r[i]));
+            xn = std::max(xn, std::fabs(x[i]));
+        }
+        return rn / (std::min(xn, 1e6) + 1.0);
+    };
+    EXPECT_GT(residual_with("off", false), 1e-6);
+    EXPECT_LE(residual_with("", true), 1e-10);
+    EXPECT_LE(residual_with("on", true), 1e-10);
+}
+
 TEST(Ma97PluginRuntime, ChangedValuesAndInertia) {
     PluginSymbols sym;
     ASSERT_TRUE(sym.load()) << "Failed to load shared plugin library or symbols (including ma97_free_fkeep_d)";

@@ -1,0 +1,271 @@
+// IpmControl::refine (Feature 5): full solves refined by the session when the
+// caller does not refine them itself (IPOPT with fast_step_computation), and
+// the raised pivoting after a refinement that stalls.
+
+#include <gtest/gtest.h>
+
+#include "smf/ipm_session.hpp"
+#include "smf/ipopt_plugin_control.hpp"
+#include "kkt_test_matrices.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+using namespace smf;
+
+namespace {
+
+/// Refinement is enough / it stalls and needs the raised threshold.
+CscLower refinable(unsigned seed) { return inaccurate_kkt(200, -6.0, 6.0, seed); }
+CscLower stalling(unsigned seed) { return inaccurate_kkt(400, -10.0, 0.0, seed); }
+
+double norm(const std::vector<double> &v) {
+    double m = 0.0;
+    for (const double x : v) m = std::max(m, std::fabs(x));
+    return m;
+}
+
+std::vector<double> residual(const CscLower &A, const std::vector<double> &b, const std::vector<double> &x) {
+    std::vector<double> r = b;
+    for (std::size_t c = 0; c < x.size(); ++c)
+        for (Int p = A.col_ptr[c]; p < A.col_ptr[c + 1]; ++p) {
+            const std::size_t i = static_cast<std::size_t>(A.row_idx[static_cast<std::size_t>(p)]);
+            r[i] -= A.values[static_cast<std::size_t>(p)] * x[c];
+            if (i != c) r[c] -= A.values[static_cast<std::size_t>(p)] * x[i];
+        }
+    return r;
+}
+
+double residual_ratio(const CscLower &A, const std::vector<double> &b, const std::vector<double> &x) {
+    return norm(residual(A, b, x)) / (std::min(norm(x), 1e6 * norm(b)) + norm(b));
+}
+
+/// Every small pivot is taken: no threshold to speak of, no scaling, and an
+/// elimination in AMD's order.
+Control careless() {
+    Control c;
+    c.matrix_type = MatrixType::RealSymmetricIndefinite;
+    c.ordering = OrderingMethod::AMD;
+    c.scaling = ScalingMethod::None;
+    c.pivot_u = 1e-15;
+    c.small_pivot = 1e-20;
+    c.num_threads = 1;
+    return c;
+}
+
+IpmControl refining(IpmRefine mode) {
+    IpmControl ipm;
+    ipm.refine = mode;
+    return ipm;
+}
+
+std::vector<double> ones(const CscLower &A) { return std::vector<double>(static_cast<std::size_t>(A.n), 1.0); }
+
+} // namespace
+
+TEST(IpmRefine, OffByDefaultInTheLibraryAutoInThePlugin) {
+    EXPECT_EQ(IpmControl{}.refine, IpmRefine::Off);
+    EXPECT_EQ(ipopt_plugin_ipm_control().refine, IpmRefine::Auto);
+}
+
+// Nothing refines the solves: the session does, from the first one on.
+TEST(IpmRefine, AutoRefinesWhenTheCallerDoesNot) {
+    const CscLower A = refinable(1);
+    IpmSession off, s;
+    ASSERT_EQ(off.analyse(A, A.values, careless(), refining(IpmRefine::Off)), ErrorCode::Success);
+    ASSERT_EQ(s.analyse(A, A.values, careless(), refining(IpmRefine::Auto)), ErrorCode::Success);
+    for (int k = 0; k < 6; ++k) {
+        CscLower B = A;
+        for (double &v : B.values) v *= 1.0 + 0.01 * k;
+        const std::vector<double> b = ones(A);
+        std::vector<double> x = b, y = b;
+        ASSERT_EQ(off.factor(B.values), IpmFactorStatus::Ok);
+        ASSERT_EQ(s.factor(B.values), IpmFactorStatus::Ok);
+        ASSERT_EQ(off.solve(x.data(), A.n, 1), 0);
+        ASSERT_EQ(s.solve(y.data(), A.n, 1), 0);
+        EXPECT_GT(residual_ratio(B, b, x), 1e-10) << k; // the case needs refinement
+        EXPECT_LE(residual_ratio(B, b, y), 1e-10) << k;
+    }
+    EXPECT_TRUE(s.stats().refine_active);
+    EXPECT_GT(s.stats().refine_steps, 0);
+    EXPECT_EQ(off.stats().refine_steps, 0);
+}
+
+// As IPOPT does it: the first factor's solve (the initial multipliers) is not
+// refined, every later one is followed by one for its residual. The session
+// stops after two of those, and is then bit-identical to one without.
+TEST(IpmRefine, AutoStopsWhenTheCallerRefines) {
+    for (const CscLower &A : {refinable(1), stalling(1)}) {
+        IpmSession off, s;
+        ASSERT_EQ(off.analyse(A, A.values, careless(), refining(IpmRefine::Off)), ErrorCode::Success);
+        ASSERT_EQ(s.analyse(A, A.values, careless(), refining(IpmRefine::Auto)), ErrorCode::Success);
+        long steps = 0;
+        for (int k = 0; k < 8; ++k) {
+            const std::vector<double> b = ones(A);
+            std::vector<double> x = b, y = b;
+            ASSERT_EQ(off.factor(A.values), IpmFactorStatus::Ok);
+            ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+            EXPECT_EQ(s.stats().refine_active, k < 3) << k;
+            ASSERT_EQ(off.solve(x.data(), A.n, 1), 0);
+            ASSERT_EQ(s.solve(y.data(), A.n, 1), 0);
+            if (k == 0) continue;
+            if (k == 2) steps = s.stats().refine_steps;
+            if (k >= 3) EXPECT_EQ(x, y) << k;
+            std::vector<double> r = residual(A, b, y);
+            ASSERT_EQ(s.solve(r.data(), A.n, 1), 0);
+        }
+        EXPECT_EQ(s.stats().refine_steps, steps); // none for the caller's own
+    }
+}
+
+// The decision is made once: a small right-hand side later, as IPOPT's
+// adaptive barrier strategy can have, does not end the refinement. Nor does a
+// second right-hand side of the same size count as one at the start.
+TEST(IpmRefine, AutoDecidesOnce) {
+    const CscLower A = refinable(1);
+    IpmSession s;
+    ASSERT_EQ(s.analyse(A, A.values, careless(), refining(IpmRefine::Auto)), ErrorCode::Success);
+    for (int k = 0; k < 10; ++k) {
+        ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+        for (const double scale : {1.0, k < 4 ? 0.2 : 1e-12}) {
+            std::vector<double> x(static_cast<std::size_t>(A.n), scale);
+            ASSERT_EQ(s.solve(x.data(), A.n, 1), 0);
+        }
+        EXPECT_TRUE(s.stats().refine_active) << k;
+    }
+}
+
+// Refinement stalls, the values are factored again with the raised threshold, and later factors keep it.
+TEST(IpmRefine, AStallRaisesThePivotingOnce) {
+    const CscLower A = stalling(1);
+    IpmSession off, s;
+    ASSERT_EQ(off.analyse(A, A.values, careless(), refining(IpmRefine::Off)), ErrorCode::Success);
+    ASSERT_EQ(s.analyse(A, A.values, careless(), refining(IpmRefine::On)), ErrorCode::Success);
+    const std::vector<double> b = ones(A);
+    std::vector<double> x = b;
+    ASSERT_EQ(off.factor(A.values), IpmFactorStatus::Ok);
+    ASSERT_EQ(off.solve(x.data(), A.n, 1), 0);
+    ASSERT_GT(residual_ratio(A, b, x), 1e-6);
+    ASSERT_NE(off.inertia().negative, 400); // and its inertia is wrong
+    for (int k = 0; k < 3; ++k) {
+        std::vector<double> y = b;
+        ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+        ASSERT_EQ(s.solve(y.data(), A.n, 1), 0);
+        EXPECT_LE(residual_ratio(A, b, y), 1e-10) << k;
+        EXPECT_EQ(s.stats().refine_raised, 1) << k;
+        EXPECT_EQ(s.inertia().negative, 400) << k;
+    }
+    EXPECT_EQ(s.stats().refine_contradicted, 1);
+    EXPECT_EQ(s.stats().refine_undone, 0);
+    // A new history starts without it.
+    ASSERT_TRUE(s.restart(careless()));
+    EXPECT_EQ(s.stats().refine_raised, 0);
+    EXPECT_TRUE(s.stats().refine_active); // On
+}
+
+TEST(IpmRefine, SeveralRightHandSidesEachMeetTheTolerance) {
+    const CscLower A = refinable(1);
+    const std::size_t n = static_cast<std::size_t>(A.n);
+    IpmSession s;
+    ASSERT_EQ(s.analyse(A, A.values, careless(), refining(IpmRefine::On)), ErrorCode::Success);
+    ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+    std::vector<double> b(3 * n);
+    for (std::size_t i = 0; i < b.size(); ++i) b[i] = std::sin(static_cast<double>(i)) * (i < n ? 1.0 : 1e-5);
+    std::vector<double> x = b;
+    ASSERT_EQ(s.solve(x.data(), A.n, 3), 0);
+    for (std::size_t k = 0; k < 3; ++k) {
+        const auto col = [&](const std::vector<double> &v) {
+            return std::vector<double>(v.begin() + static_cast<std::ptrdiff_t>(k * n),
+                                       v.begin() + static_cast<std::ptrdiff_t>((k + 1) * n));
+        };
+        EXPECT_LE(residual_ratio(A, col(b), col(x)), 1e-10) << k;
+    }
+}
+
+// An accurate factor costs one residual and changes nothing; a right-hand side
+// that is not finite does not raise the pivoting.
+TEST(IpmRefine, NothingToDo) {
+    const CscLower A = inaccurate_kkt(40, 0.0, 0.0, 1);
+    Control c = careless();
+    c.pivot_u = 0.01;
+    IpmSession off, s;
+    ASSERT_EQ(off.analyse(A, A.values, c, refining(IpmRefine::Off)), ErrorCode::Success);
+    ASSERT_EQ(s.analyse(A, A.values, c, refining(IpmRefine::On)), ErrorCode::Success);
+    ASSERT_EQ(off.factor(A.values), IpmFactorStatus::Ok);
+    ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+    std::vector<double> x = ones(A), y = x;
+    ASSERT_EQ(off.solve(x.data(), A.n, 1), 0);
+    ASSERT_EQ(s.solve(y.data(), A.n, 1), 0);
+    EXPECT_EQ(x, y);
+    std::vector<double> bad = ones(A);
+    bad[0] = std::nan("");
+    EXPECT_EQ(s.solve(bad.data(), A.n, 1), 0);
+    EXPECT_EQ(s.stats().refine_steps, 0);
+    EXPECT_EQ(s.stats().refine_raised, 0);
+}
+
+// When the raised pivoting leaves no factor (here: its delays pass the cascade
+// stop) the session goes back to the one it had, and does not try again. Which
+// limits stop only the raised one depends on the ordering: try a range.
+TEST(IpmRefine, AnUnusableRaisedFactorIsUndone) {
+    const CscLower A = stalling(1);
+    IpmControl ipm = refining(IpmRefine::On);
+    ipm.refine_pivot_u = 0.5;
+    int undone = 0;
+    for (double limit = 1.01; limit < 20.0; limit *= 1.1) {
+        Control c = careless();
+        c.cascade_stop_ratio = limit;
+        c.cascade_stop_min_work = 1.0;
+        IpmSession s;
+        ASSERT_EQ(s.analyse(A, A.values, c, ipm), ErrorCode::Success);
+        if (s.factor(A.values) != IpmFactorStatus::Ok) continue; // stopped already
+        const int negative = s.inertia().negative;
+        std::vector<double> x = ones(A), y = x;
+        ASSERT_EQ(s.solve(x.data(), A.n, 1), 0) << limit;
+        EXPECT_EQ(s.stats().refine_raised, 1) << limit;
+        if (s.stats().refine_undone == 0) continue;
+        ++undone;
+        EXPECT_EQ(s.inertia().negative, negative) << limit;
+        EXPECT_LT(residual_ratio(A, ones(A), x), 1.0) << limit;
+        ASSERT_EQ(s.solve(y.data(), A.n, 1), 0) << limit;
+        EXPECT_EQ(x, y) << limit; // the same factor again
+        ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok) << limit;
+        ASSERT_EQ(s.solve(y.data(), A.n, 1), 0) << limit;
+        EXPECT_EQ(s.stats().refine_raised, 1) << limit;
+    }
+    EXPECT_GT(undone, 0);
+}
+
+// A caller that raises the threshold itself (IPOPT after a refinement that
+// failed) gets the scaling that belongs to it, also after Auto went passive.
+// Not with Off, and not for a threshold that never rose.
+TEST(IpmRefine, ACallersHigherThresholdIsEquilibrated) {
+    CscLower A = refinable(1);
+    // Badly scaled rows and columns: equilibration is visible in the factor.
+    for (std::size_t c = 0; c < static_cast<std::size_t>(A.n); ++c)
+        for (Int p = A.col_ptr[c]; p < A.col_ptr[c + 1]; ++p)
+            A.values[static_cast<std::size_t>(p)] *=
+                std::pow(4.0, static_cast<double>(c % 5) + static_cast<double>(A.row_idx[static_cast<std::size_t>(p)] % 5));
+    for (const IpmRefine mode : {IpmRefine::Off, IpmRefine::Auto, IpmRefine::On}) {
+        IpmSession s;
+        ASSERT_EQ(s.analyse(A, A.values, careless(), refining(mode)), ErrorCode::Success);
+        for (int k = 0; k < 6; ++k) {
+            Control c = careless();
+            if (k >= 4) c.pivot_u = 1e-6;
+            s.set_control(c);
+            ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+            const std::vector<double> b = ones(A);
+            std::vector<double> x = b;
+            ASSERT_EQ(s.solve(x.data(), A.n, 1), 0);
+            std::vector<double> r = residual(A, b, x);
+            ASSERT_EQ(s.solve(r.data(), A.n, 1), 0); // the caller refines
+            const bool raised = k >= 4 && mode != IpmRefine::Off;
+            if (mode != IpmRefine::On) EXPECT_EQ(!s.factor_keep().scale.empty(), raised) << k;
+            EXPECT_EQ(s.stats().refine_equilibrated, raised ? k - 3 : 0) << k;
+        }
+        ASSERT_TRUE(s.restart(careless()));
+        ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+        EXPECT_EQ(s.stats().refine_equilibrated, 0);
+    }
+}

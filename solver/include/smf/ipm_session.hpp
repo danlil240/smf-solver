@@ -22,6 +22,10 @@ namespace smf {
 
 enum class StaticMode { Off, Fallback, Regularized };
 
+/// Feature 5, whether the session refines its full solves (IpmSession).
+/// Auto: unless the caller is seen to refine them itself.
+enum class IpmRefine { Off, Auto, On };
+
 /// Interior-point options of an IpmSession.
 ///
 /// abort_on_wrong_inertia and reanalyse default to false. The original
@@ -54,6 +58,13 @@ struct IpmControl {
   int        scalar_confirm_every   = 5;     // and then this many in a row are checked once
   int        scalar_max_failures    = 3;     // failures before the pattern stays multifrontal
   double     scalar_max_work        = 5e7;   // ScalarLdlt::factor_work() above which it is not used
+  // Feature 5, refined solves; see IpmSession. The tolerance and the step
+  // limit are IPOPT's (residual_ratio_max, max_refinement_steps), the raised
+  // threshold is what IPOPT makes of ma97_u = 1e-8 after a failed refinement.
+  IpmRefine  refine                 = IpmRefine::Off;
+  double     refine_tol             = 1e-10; // residual ratio a solve must reach
+  int        refine_max_steps       = 10;    // refinement steps it gets for that
+  double     refine_pivot_u         = 1e-6;  // Control::pivot_u from the first stalled refinement on
 };
 
 enum class IpmFactorStatus { Ok, WrongInertia, Singular, Error };
@@ -73,6 +84,13 @@ struct IpmStats {
   int scalar_stalled = 0;          // a solve whose refinement missed the target: refactored
   int scalar_contradicted = 0;     // refactored for a solve, with another inertia than factor() reported
   long scalar_refine_steps = 0;
+  // Feature 5.
+  bool refine_active = false;      // the session refines its solves (Auto: as decided so far)
+  long refine_steps = 0;
+  int refine_raised = 0;           // 1 after a stall raised the pivoting (once per history)
+  int refine_undone = 0;           // 1 when the raised pivoting left no usable factor
+  int refine_contradicted = 0;     // the raised factor has another inertia than factor() reported
+  long refine_equilibrated = 0;    // factorizations equilibrated because the caller raised pivot_u
 };
 
 /// One KKT pattern factorized repeatedly by an interior-point method.
@@ -166,6 +184,40 @@ struct IpmStats {
 /// with a scaling to be computed, diagonal regularization (Control::
 /// reg_diag_sign), a slack plan, re-analysis or a static mode. A scale passed
 /// for reuse is not applied to the scalar factor.
+///
+/// Feature 5, IpmControl::refine: full solves refined for a caller that does
+/// not do it. IPOPT normally refines every step against its full system and,
+/// when that stalls, asks for a higher pivot threshold; with its option
+/// fast_step_computation it does neither, and an inaccurate step goes
+/// unnoticed. When active:
+///  - every full solve is refined against the factored values until |b - A x|
+///    / (min(|x|, 1e6 |b|) + |b|) <= refine_tol (inf norms, FP64), at most
+///    refine_max_steps steps and only while a step halves the ratio. A solve
+///    that meets it at once costs one residual;
+///  - the first solve that stalls above refine_tol raises the pivoting: the
+///    same values are factored again with pivot_u at least refine_pivot_u and
+///    equilibration scaling, the solve is repeated, and the better solution
+///    is returned. All later factorizations of the history keep both. The
+///    scaling belongs to the threshold: without it the higher one runs into
+///    delay cascades on badly scaled KKT systems. The inertia may then differ
+///    from the one factor() reported: handled as for a contradicted scalar
+///    factor (Feature 4);
+///  - a caller that raises Control::pivot_u itself, above the one the history
+///    began with, gets the equilibration scaling too (IPOPT raises ma97_u
+///    after a refinement that fails, and leaves the scaling as it was). This
+///    holds in Auto also after the session stopped refining.
+/// IpmRefine::Auto starts like On and decides once, from the right-hand sides
+/// of the first factors. A caller that refines follows every solve with one
+/// for its residual on the same factor, which after a refined solve is tiny.
+/// kRefineFollowed solved factors in a row with such a follow-up: the caller
+/// refines, and the session stops refining and gives up the raised pivoting
+/// for the rest of the history. kRefineUnfollowed in a row without: it does
+/// not, and the session goes on. (One is no evidence: IPOPT does not refine
+/// its first solve, the initial multipliers.) Waiting passively for that
+/// evidence instead loses the gain: the first steps count most. A caller that
+/// refines pays for the first few solves.
+/// Not used for positive definite matrices, in the static modes or on the
+/// scalar path.
 ///
 /// Control::pivoting = Pivoting::Static (the opt-in fast mode, any static
 /// mode): every full solve with a static-path factor (FactorKeep::
@@ -293,6 +345,30 @@ class IpmSession {
   bool try_scalar();
   bool scalar_solve(double* b, int nrhs);
   void scalar_failure();
+  // Feature 5. watch_factor: at the start of factor(), count the last factor
+  // for or against a caller that refines. follows_up: whether a right-hand
+  // side of norm bn is one for the last solve's residual. refine_column:
+  // refine one solution in place, return its residual ratio. refine_full:
+  // refine nrhs solutions x of refine_rhs_, raising the pivoting on a stall.
+  static constexpr int kRefineFollowed = 2;
+  static constexpr int kRefineUnfollowed = 3;
+  void reset_refinement();
+  void watch_factor();
+  bool follows_up(double bn) const;
+  double refine_column(const double* rhs, double* x);
+  double refine_columns(double* x, int nrhs);
+  void refine_full(double* x, int nrhs);
+  void raise_pivoting(Control& ctrl) const;
+  bool refine_active_ = false;
+  bool refine_raised_ = false;         // factor() raises the pivoting
+  bool refine_raise_tried_ = false;    // never again in this history
+  bool refine_watching_ = false;       // Auto, not decided yet
+  double refine_first_u_ = -1.0;       // Control::pivot_u of the history's first factor
+  bool watch_solved_ = false;          // the last factor was solved with
+  bool watch_followed_ = false;        // and one solve was a refinement
+  int watch_run_ = 0;                  // solved factors in a row: > 0 with, < 0 without one
+  double watch_b_ = 0.0, watch_x_ = 0.0;  // norms of the last solve with it
+  std::vector<double> refine_x_, refine_r_, refine_kept_;
   ScalarLdlt scalar_;                  // analysed on ak_->cleaned's pattern
   bool scalar_analysed_ = false;       // scalar_ holds this pattern's analysis
   bool scalar_unusable_ = false;       // its analysis failed or is too large: off for every history
