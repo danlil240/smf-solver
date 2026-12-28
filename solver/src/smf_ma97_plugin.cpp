@@ -312,6 +312,8 @@ struct PluginStats
         ipm.refine_undone += st.refine_undone;
         ipm.refine_contradicted += st.refine_contradicted;
         ipm.refine_equilibrated += st.refine_equilibrated;
+        ipm.cascade_retried += st.cascade_retried;
+        ipm.cascade_rescued += st.cascade_rescued;
     }
     ~PluginStats()
     {
@@ -346,9 +348,10 @@ struct PluginStats
                      "[smf_ma97] scalar: kept=%d breakdowns=%d wrong_inertia=%d (checked %d) stalled=%d contradicted=%d refine_steps=%ld\n",
                      ipm.scalar_kept, ipm.scalar_breakdowns, ipm.scalar_wrong_inertia, ipm.scalar_checked, ipm.scalar_stalled,
                      ipm.scalar_contradicted, ipm.scalar_refine_steps);
-        std::fprintf(stderr, "[smf_ma97] refine: sessions=%ld steps=%ld raised=%d undone=%d contradicted=%d equilibrated=%ld\n",
+        std::fprintf(stderr, "[smf_ma97] refine: sessions=%ld steps=%ld raised=%d undone=%d contradicted=%d equilibrated=%ld "
+                     "cascades retried=%d rescued=%d\n",
                      refine_sessions, ipm.refine_steps, ipm.refine_raised, ipm.refine_undone, ipm.refine_contradicted,
-                     ipm.refine_equilibrated);
+                     ipm.refine_equilibrated, ipm.cascade_retried, ipm.cascade_rescued);
     }
 };
 static PluginStats g_stats;
@@ -1031,7 +1034,8 @@ extern "C"
         }
 
         // A delay cascade stopped at Control::cascade_stop_ratio
-        // (kPluginCascadeStopRatio): no factor, and the session refuses a
+        // (kPluginCascadeStopRatio), with equilibration too when the session
+        // may use it (IpmControl::refine): no factor, and the session refuses a
         // solve with it. Reported as MA97's singular warning (flag 7): IPOPT
         // then raises its regularization and refactors without solving.
         // A KKT matrix with a large null space (a zero Hessian on variables

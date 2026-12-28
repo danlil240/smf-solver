@@ -91,6 +91,8 @@ struct IpmStats {
   int refine_undone = 0;           // 1 when the raised pivoting left no usable factor
   int refine_contradicted = 0;     // the raised factor has another inertia than factor() reported
   long refine_equilibrated = 0;    // factorizations equilibrated because the caller raised pivot_u
+  int cascade_retried = 0;         // a cascade stop factored again with equilibration (once per history)
+  int cascade_rescued = 0;         // 1 when that gave a factor
 };
 
 /// One KKT pattern factorized repeatedly by an interior-point method.
@@ -206,6 +208,13 @@ struct IpmStats {
 ///    began with, gets the equilibration scaling too (IPOPT raises ma97_u
 ///    after a refinement that fails, and leaves the scaling as it was). This
 ///    holds in Auto also after the session stopped refining.
+///  - a factorization that stops at Control::cascade_stop_ratio is run once
+///    more with the equilibration scaling before it is reported singular: the
+///    delays often come from the scaling, and the shift a caller adds to a
+///    singular matrix does not help then. If that gives a factor, the history
+///    keeps the scaling. If it stops too (a matrix with a large null space),
+///    no later stop of the history is retried. Holds in Auto also after the
+///    session stopped refining.
 /// IpmRefine::Auto starts like On and decides once, from the right-hand sides
 /// of the first factors. A caller that refines follows every solve with one
 /// for its residual on the same factor, which after a refined solve is tiny.
@@ -359,11 +368,15 @@ class IpmSession {
   double refine_columns(double* x, int nrhs);
   void refine_full(double* x, int nrhs);
   void raise_pivoting(Control& ctrl) const;
+  static void equilibrate(Control& ctrl);
+  bool may_equilibrate() const;
   bool refine_active_ = false;
   bool refine_raised_ = false;         // factor() raises the pivoting
   bool refine_raise_tried_ = false;    // never again in this history
   bool refine_watching_ = false;       // Auto, not decided yet
   double refine_first_u_ = -1.0;       // Control::pivot_u of the history's first factor
+  bool cascade_retried_ = false;       // a cascade stop was factored again, equilibrated
+  bool cascade_equilibrate_ = false;   // and that helped: factor() equilibrates from now on
   bool watch_solved_ = false;          // the last factor was solved with
   bool watch_followed_ = false;        // and one solve was a refinement
   int watch_run_ = 0;                  // solved factors in a row: > 0 with, < 0 without one
