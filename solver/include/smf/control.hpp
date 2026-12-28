@@ -828,6 +828,12 @@ struct Control {
     // solve has no matrix and never checks; the IPOPT plugin does not either
     // (IPOPT refines its solves itself).
     bool           check_solution                = true;
+    // The check excuses rows of pure roundoff, which very sparse right-hand
+    // sides leave (check_and_refine(), BackwardError::omega_safeguarded).
+    // False: every row has to meet the componentwise gate. For a solution
+    // that is added to another one, whose rows are not roundoff there: a
+    // caller's correction solve.
+    bool           check_safeguard               = true;
     // Refinement method (see RefineMethod and refinement.hpp). Fgmres / Auto:
     // classical steps plus FGMRES iterations together never exceed
     // refine_max_steps; FGMRES restarts every fgmres_restart iterations.

@@ -65,9 +65,9 @@ std::unique_ptr<FactorKeep> Solver::factor_solve(const CscLower &A,
     std::vector<double> summed;
     RefinementResult rr;
     if (check && ak->input_clean)
-      rr = check_and_refine(A, A.values, fkeep, ctrl, rhs, x, nrhs, sws);
+      rr = check_and_refine(*ak, A.values, fkeep, ctrl, rhs, x, nrhs, sws);
     else if (check && cleaned_values(*ak, A.values, summed))
-      rr = check_and_refine(ak->cleaned, summed, fkeep, ctrl, rhs, x, nrhs, sws);
+      rr = check_and_refine(*ak, summed, fkeep, ctrl, rhs, x, nrhs, sws);
     else
       rr = refine(A, fkeep, ctrl, rhs, x, nrhs, sws);
     const auto tr1 = std::chrono::steady_clock::now();

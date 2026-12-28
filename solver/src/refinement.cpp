@@ -440,6 +440,7 @@ struct ExtendedSystem {
     int n;
     const std::vector<RefineEntry> &entries;
     long double norm_A_inf;
+    static constexpr bool kStopOnStall = false;
 
     // The residual and both backward errors of x; false when not finite.
     bool errors(std::span<const double> b, std::span<const double> x, std::vector<double> &r,
@@ -457,6 +458,10 @@ struct ExtendedSystem {
 // errors of the true residual are checked: it stops as soon as both meet the
 // gate, after `budget` iterations, on a breakdown with no improvement, a
 // failed solve, or a restart cycle that did not improve the best iterate.
+// With System::kStopOnStall also after two successive iterations that reduce
+// the least-squares residual by less than kStall each: what is left of the
+// residual is out of the factor's reach (a singular system whose right-hand
+// side is inconsistent), and more iterations do not change it.
 // force_step (refine_core's growth-triggered safeguard): one iteration even
 // when the starting iterate already meets the target (counted, kept only if
 // it improves on the start).
@@ -469,6 +474,9 @@ struct ExtendedSystem {
 // lambda(A + E) / lambda(A), beyond 1e8 only when A is numerically singular.
 // x_col is left at the best iterate; returns the iterations used.
 constexpr double kMaxGrowth = 1e8;
+// kkt_nsct (n 60566) passes through four iterations of 0.1% to 0.4% each and
+// then converges, so a slow iteration is no reason to stop.
+constexpr double kStall = 1e-4;
 
 template <class System>
 int fgmres_column(const System &system,
@@ -533,6 +541,7 @@ int fgmres_column(const System &system,
         const int m = std::min(m_max, budget - used);
         bool improved = false;
         bool stop = false;
+        int stalled = 0;
         for (int j = 0; j < m; ++j) {
             const double *vj = V.data() + static_cast<std::size_t>(j) * un;
             double *zj = Z.data() + static_cast<std::size_t>(j) * un;
@@ -574,7 +583,9 @@ int fgmres_column(const System &system,
             sn[sj] = hnext / rho;
             h(j, j) = rho;
             h(j + 1, j) = 0.0;
+            const double before = std::fabs(g[sj]);
             g[sj + 1] = -sn[sj] * g[sj];
+            stalled = std::fabs(g[sj + 1]) > (1.0 - kStall) * before ? stalled + 1 : 0;
             g[sj] = cs[sj] * g[sj];
 
             // Least-squares solution of the k = j + 1 column problem and the
@@ -612,6 +623,10 @@ int fgmres_column(const System &system,
             }
             if (forced_only) {
                 done = true;
+                break;
+            }
+            if (System::kStopOnStall && stalled == 2) {
+                stop = true;
                 break;
             }
             if (hnext <= 0.0) break;  // breakdown: the Krylov space is invariant
@@ -787,6 +802,8 @@ double residual_pass(int n, const Int *cp, const Int *ri, const double *v, const
     for (int i = 0; i < n; ++i) {
         const double r = std::fabs(rd[2 * static_cast<std::size_t>(i)]);
         const double den = rd[2 * static_cast<std::size_t>(i) + 1];
+        // Overflow in the row; inf <= omega * inf would hide it.
+        if (!(den < inf)) return inf;
         if (!(r <= omega * den)) {
             const double q = r / den;
             if (!(q < inf)) return inf;
@@ -820,24 +837,35 @@ double normwise(double r_inf, double a_inf, double x_inf, double b_inf) noexcept
     return r_inf == 0.0 ? 0.0 : std::numeric_limits<double>::infinity();
 }
 
-// The backward errors of one column after residual_pass gave omega, for a
-// comparison with the gate: eta_inf <= omega always (|r|_i <= omega (|A||x| +
-// |b|)_i), and it is at most ||r||inf / max_i (|A||x| + |b|)_i. ||A||inf, a
-// second pass, is needed only when neither bound decides.
-BackwardError against_gate(double omega, int n, const Int *cp, const Int *ri, const double *v,
-                           const double *b, const double *x, const std::vector<double> &rd,
-                           std::vector<double> &scratch) {
-    if (omega <= kTargetEtaInf || !std::isfinite(omega)) return {omega, omega};
-    double r_inf = 0.0;
-    double den = 0.0;
-    for (int i = 0; i < n; ++i) {
-        r_inf = std::max(r_inf, std::fabs(rd[2 * static_cast<std::size_t>(i)]));
-        den = std::max(den, rd[2 * static_cast<std::size_t>(i) + 1]);
+// The componentwise error with the safeguard of Arioli, Demmel and Duff
+// (1989) for rows whose denominator is itself roundoff: where (|A||x| +
+// |b|)_i <= 1000 n eps (||A_i||_1 ||x||inf + |b_i|), it is replaced with
+// (|A||x|)_i + ||A_i||_1 ||x||inf. rd from residual_pass (finite), row_sum
+// the ||A_i||_1. Never above the plain omega.
+double safeguarded_omega(int n, const double *b, double x_inf, const std::vector<double> &rd,
+                         const std::vector<double> &row_sum) {
+    const double tau = 1000.0 * n * std::numeric_limits<double>::epsilon();
+    double omega = 0.0;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(n); ++i) {
+        const double r = std::fabs(rd[2 * i]);
+        if (r == 0.0) continue;
+        double den = rd[2 * i + 1];
+        const double b_i = std::fabs(b[i]);
+        const double reach = row_sum[i] * x_inf;
+        if (den <= tau * (reach + b_i) && std::isfinite(reach)) den = std::max(den, (den - b_i) + reach);
+        omega = std::max(omega, r / den);
     }
-    const double bound = r_inf / den;  // den > 0: omega > 0
-    if (bound <= kTargetEtaInf) return {bound, omega};
-    return {normwise(r_inf, norm_inf_fp64(n, cp, ri, v, scratch), max_abs(x, n), max_abs(b, n)), omega};
+    return omega;
 }
+
+// A column whose worst row is off by more than this share of its own terms
+// after the plain steps holds rows without a correct digit, and is judged by
+// the safeguarded omega; any other by the plain one, which the factor can
+// still reach. Excusing roundoff rows in every column would stop kkt_nsct
+// with a dense right-hand side at a plain omega of 1.5e-5 (FGMRES reaches
+// 1e-10); excusing none, or only the rows above the limit, lets FGMRES use
+// its whole budget on that matrix with a unit vector, for nothing.
+constexpr double kNoDigits = 1e-2;
 
 // The matrix as stored, with FP64 residuals (check_and_refine()).
 struct CscSystem {
@@ -846,19 +874,56 @@ struct CscSystem {
     const Int *ri;
     const double *v;
     std::vector<double> &rd;
-    std::vector<double> &scratch;
+    // ||A_i||_1 of every row and their maximum, from a second pass over the
+    // matrix when a column first needs them.
+    mutable std::vector<double> row_sum = {};
+    mutable double a_inf = -1.0;
+    // Which omega errors() reports, and so what FGMRES works towards.
+    bool safeguard = false;
+    static constexpr bool kStopOnStall = true;
+
+    double norm_inf() const {
+        if (a_inf < 0.0) a_inf = norm_inf_fp64(n, cp, ri, v, row_sum);
+        return a_inf;
+    }
+
+    // The backward errors of one column, for a comparison with the gate:
+    // eta_inf <= omega always (|r|_i <= omega (|A||x| + |b|)_i), and it is at
+    // most ||r||inf / max_i (|A||x| + |b|)_i. ||A||inf is needed only when
+    // neither bound decides.
+    BackwardError plain(const double *b, const double *x) const {
+        const double omega = residual_pass(n, cp, ri, v, b, x, rd.data());
+        if (omega <= kTargetEtaInf || !std::isfinite(omega)) return {omega, omega, omega};
+        double r_inf = 0.0;
+        double den = 0.0;
+        for (int i = 0; i < n; ++i) {
+            r_inf = std::max(r_inf, std::fabs(rd[2 * static_cast<std::size_t>(i)]));
+            den = std::max(den, rd[2 * static_cast<std::size_t>(i) + 1]);
+        }
+        const double bound = r_inf / den;  // den > 0: omega > 0
+        if (bound <= kTargetEtaInf) return {bound, omega, omega};
+        return {normwise(r_inf, norm_inf(), max_abs(x, n), max_abs(b, n)), omega, omega};
+    }
+
+    // With the safeguarded omega as well, where the plain one misses.
+    BackwardError safeguarded(const double *b, const double *x) const {
+        BackwardError e = plain(b, x);
+        if (e.omega > kTargetOmega && std::isfinite(e.omega)) {
+            norm_inf();
+            e.omega_safeguarded = safeguarded_omega(n, b, max_abs(x, n), rd, row_sum);
+        }
+        return e;
+    }
 
     bool errors(std::span<const double> b, std::span<const double> x, std::vector<double> &r,
                 double &eta, double &omega) const {
-        const double om = residual_pass(n, cp, ri, v, b.data(), x.data(), rd.data());
-        const BackwardError e = against_gate(om, n, cp, ri, v, b.data(), x.data(), rd, scratch);
+        const BackwardError e = safeguard ? safeguarded(b.data(), x.data()) : plain(b.data(), x.data());
         eta = e.eta_inf;
-        omega = e.omega;
+        omega = safeguard ? e.omega_safeguarded : e.omega;
         r.resize(static_cast<std::size_t>(n));
         for (std::size_t i = 0; i < r.size(); ++i) r[i] = rd[2 * i];
-        return std::isfinite(om);
+        return std::isfinite(e.omega);
     }
-    double norm_inf() const { return norm_inf_fp64(n, cp, ri, v, scratch); }
     void matvec(const double *z, double *y) const {
         std::fill(y, y + n, 0.0);
         for (int j = 0; j < n; ++j) {
@@ -874,7 +939,7 @@ struct CscSystem {
     }
 };
 
-// What against_gate() needs of one column.
+// What CscSystem::plain() needs of one column.
 struct ColumnErrors {
     double omega = 0.0;
     double r_inf = 0.0;
@@ -955,6 +1020,8 @@ void block_pass(int n, const Int *cp, const Int *ri, const double *v, const doub
         }
     }
     for (int k = 0; k < K; ++k) {
+        // A row that overflowed: inf <= omega * inf let it through above.
+        if (!(den[k] < inf)) finite[k] = false;
         out[cols[k]] = {finite[k] ? omega[k] : inf, r_inf[k], den[k]};
         if (r == nullptr) continue;
         double *rk = r + static_cast<std::size_t>(pos[k]) * un;
@@ -979,12 +1046,16 @@ void check_columns(const CscSystem &sys, const Control &ctrl, const double *b, c
     }
     start.push_back(count);
     const int groups = static_cast<int>(start.size()) - 1;
+    // The first group is the largest. Its buffers are made here, on the
+    // calling thread: an allocation that fails in the pool ends the process.
+    const auto reserve = [&](SolveWorkspace &own) {
+        const std::size_t need = static_cast<std::size_t>(sys.n) * static_cast<std::size_t>(count > 0 ? start[1] : 0);
+        if (own.ilv.size() < need) own.ilv.resize(need);
+        if (own.check_rd.size() < 2 * need) own.check_rd.resize(2 * need);
+    };
     const auto run_group = [&](int g, SolveWorkspace &own) {
         const int c = start[static_cast<std::size_t>(g)];
         const int k = start[static_cast<std::size_t>(g) + 1] - c;
-        const std::size_t need = static_cast<std::size_t>(sys.n) * static_cast<std::size_t>(k);
-        if (own.ilv.size() < need) own.ilv.resize(need);
-        if (own.check_rd.size() < 2 * need) own.check_rd.resize(2 * need);
         const auto pass = k == 8 ? block_pass<8> : k == 4 ? block_pass<4> : k == 2 ? block_pass<2> : block_pass<1>;
         pass(sys.n, sys.cp, sys.ri, sys.v, b, x, cols.data() + c, own.ilv.data(), own.check_rd.data(),
              out.data(), r, pos.data() + c);
@@ -993,6 +1064,7 @@ void check_columns(const CscSystem &sys, const Control &ctrl, const double *b, c
     // a tenth of a millisecond of work to pay.
     const double work = static_cast<double>(sys.cp[sys.n]) * count;
     if (ctrl.num_threads <= 1 || groups <= 1 || work < 5e5) {
+        reserve(ws);
         for (int g = 0; g < groups; ++g) run_group(g, ws);
         return;
     }
@@ -1004,6 +1076,7 @@ void check_columns(const CscSystem &sys, const Control &ctrl, const double *b, c
     const int workers = std::min(ctrl.num_threads, groups);
     if (ws.column_ws.size() < static_cast<std::size_t>(workers))
         ws.column_ws.resize(static_cast<std::size_t>(workers));
+    for (int t = 0; t < workers; ++t) reserve(ws.column_ws[static_cast<std::size_t>(t)]);
     std::atomic<int> next{0};
     BlasIdleScope idle;
     pool.run([&](int tid) {
@@ -1029,6 +1102,23 @@ bool cleaned_values(const AnalysisKeep &ak, std::span<const double> values, std:
     return out.size() == ak.cleaned.row_idx.size();
 }
 
+namespace {
+
+// CscLower::validate_shape() without its values: columns in order, every row
+// in the lower triangle.
+bool valid_pattern(const CscLower &A) {
+    if (A.n <= 0 || A.col_ptr.size() != static_cast<std::size_t>(A.n) + 1 || A.col_ptr[0] != 0) return false;
+    for (Int j = 0; j < A.n; ++j)
+        if (A.col_ptr[static_cast<std::size_t>(j) + 1] < A.col_ptr[static_cast<std::size_t>(j)]) return false;
+    if (A.row_idx.size() != static_cast<std::size_t>(A.col_ptr.back())) return false;
+    for (Int j = 0; j < A.n; ++j)
+        for (Int p = A.col_ptr[static_cast<std::size_t>(j)]; p < A.col_ptr[static_cast<std::size_t>(j) + 1]; ++p)
+            if (const Int i = A.row_idx[static_cast<std::size_t>(p)]; i < j || i >= A.n) return false;
+    return true;
+}
+
+} // namespace
+
 BackwardError backward_error(const CscLower &A,
                              std::span<const double> values,
                              std::span<const double> b,
@@ -1037,29 +1127,30 @@ BackwardError backward_error(const CscLower &A,
     const double inf = std::numeric_limits<double>::infinity();
     const int n = static_cast<int>(A.n);
     const std::size_t un = static_cast<std::size_t>(std::max(n, 0));
-    if (n <= 0 || A.validate_shape() != ErrorCode::Success || values.size() < A.row_idx.size() ||
+    if (!valid_pattern(A) || values.size() != A.row_idx.size() ||
         b.size() < un || x.size() < un)
-        return {inf, inf};
+        return {inf, inf, inf};
     ws.check_rd.resize(2 * un);
-    const double omega = residual_pass(n, A.col_ptr.data(), A.row_idx.data(), values.data(), b.data(),
-                                       x.data(), ws.check_rd.data());
-    if (!std::isfinite(omega)) return {inf, inf};
+    const CscSystem system{n, A.col_ptr.data(), A.row_idx.data(), values.data(), ws.check_rd};
+    BackwardError e = system.safeguarded(b.data(), x.data());
+    if (!std::isfinite(e.omega)) return {inf, inf, inf};
     double r_inf = 0.0;
     for (std::size_t i = 0; i < un; ++i) r_inf = std::max(r_inf, std::fabs(ws.check_rd[2 * i]));
-    std::vector<double> sum;
-    return {normwise(r_inf, norm_inf_fp64(n, A.col_ptr.data(), A.row_idx.data(), values.data(), sum),
-                     max_abs(x.data(), n), max_abs(b.data(), n)),
-            omega};
+    e.eta_inf = normwise(r_inf, system.norm_inf(), max_abs(x.data(), n), max_abs(b.data(), n));
+    return e;
 }
 
-RefinementResult check_and_refine(const CscLower &A,
-                                  std::span<const double> values,
-                                  const FactorKeep &fkeep,
-                                  const Control &ctrl,
-                                  std::span<const double> b,
-                                  std::span<double> x,
-                                  int nrhs,
-                                  SolveWorkspace &ws) {
+namespace {
+
+// check_and_refine() on a pattern known to be valid.
+RefinementResult check_and_refine_valid(const CscLower &A,
+                                        std::span<const double> values,
+                                        const FactorKeep &fkeep,
+                                        const Control &ctrl,
+                                        std::span<const double> b,
+                                        std::span<double> x,
+                                        int nrhs,
+                                        SolveWorkspace &ws) {
     const double inf = std::numeric_limits<double>::infinity();
     const int n = static_cast<int>(A.n);
     const std::size_t un = static_cast<std::size_t>(std::max(n, 0));
@@ -1079,7 +1170,7 @@ RefinementResult check_and_refine(const CscLower &A,
 
     // Without the FGMRES fallback a slow step is followed by another one.
     const double enough = ctrl.refine_method == RefineMethod::Classical ? 1.0 : 0.5;
-    const CscSystem system{n, cp, ri, values.data(), ws.check_rd, ws.refine_r};
+    CscSystem system{n, cp, ri, values.data(), ws.check_rd};
 
     RefinementResult out;
     out.omega_start = 0.0;
@@ -1098,14 +1189,13 @@ RefinementResult check_and_refine(const CscLower &A,
         taken.assign(cols, 0);
         slow.assign(cols, 0);
         std::vector<ColumnErrors> raw(cols);
-        double a_inf = -1.0;  // ||A||inf, once a column needs it
         const auto judge = [&](int c) -> BackwardError {
             const ColumnErrors &e = raw[static_cast<std::size_t>(c)];
-            if (e.omega <= kTargetEtaInf || !std::isfinite(e.omega)) return {e.omega, e.omega};
-            if (e.r_inf / e.den <= kTargetEtaInf) return {e.r_inf / e.den, e.omega};
-            if (a_inf < 0.0) a_inf = norm_inf_fp64(n, cp, ri, values.data(), ws.refine_r);
+            if (e.omega <= kTargetEtaInf || !std::isfinite(e.omega)) return {e.omega, e.omega, e.omega};
+            if (e.r_inf / e.den <= kTargetEtaInf) return {e.r_inf / e.den, e.omega, e.omega};
             const std::size_t off = static_cast<std::size_t>(c) * un;
-            return {normwise(e.r_inf, a_inf, max_abs(x.data() + off, n), max_abs(b.data() + off, n)), e.omega};
+            return {normwise(e.r_inf, system.norm_inf(), max_abs(x.data() + off, n), max_abs(b.data() + off, n)),
+                    e.omega, e.omega};
         };
         std::vector<int> open(cols);
         for (int c = 0; c < nrhs; ++c) open[static_cast<std::size_t>(c)] = c;
@@ -1130,13 +1220,22 @@ RefinementResult check_and_refine(const CscLower &A,
                 std::copy_n(x.data() + static_cast<std::size_t>(open[k]) * un, un, ws.refine_best_x.data() + k * un);
             Info info;
             if (solver.solve(fkeep, ctrl, info, ws.refine_dx.data(), n, m, ws, SolveJob::Full) != 0) break;
+            std::vector<int> next;
+            next.reserve(open.size());
             for (std::size_t k = 0; k < open.size(); ++k) {
                 double *xk = x.data() + static_cast<std::size_t>(open[k]) * un;
                 const double *dx = ws.refine_dx.data() + k * un;
                 for (std::size_t i = 0; i < un; ++i) xk[i] += dx[i];
             }
-            check_columns(system, ctrl, b.data(), x.data(), open, raw, ws.refine_dx.data(), ws);
-            std::vector<int> next;
+            try {
+                check_columns(system, ctrl, b.data(), x.data(), open, raw, ws.refine_dx.data(), ws);
+                system.norm_inf();  // for judge(), which must not throw below
+            } catch (...) {
+                // Out of memory: no unchecked step stays in x.
+                for (std::size_t k = 0; k < open.size(); ++k)
+                    std::copy_n(ws.refine_best_x.data() + k * un, un, x.data() + static_cast<std::size_t>(open[k]) * un);
+                throw;
+            }
             for (std::size_t k = 0; k < open.size(); ++k) {
                 const int c = open[k];
                 BackwardError &e = errors[static_cast<std::size_t>(c)];
@@ -1163,10 +1262,7 @@ RefinementResult check_and_refine(const CscLower &A,
         const std::size_t off = static_cast<std::size_t>(c) * un;
         const std::span<const double> bc = b.subspan(off, un);
         const std::span<double> xc = x.subspan(off, un);
-        const auto check = [&] {
-            return against_gate(residual_pass(n, cp, ri, values.data(), bc.data(), xc.data(), ws.check_rd.data()), n, cp,
-                                ri, values.data(), bc.data(), xc.data(), ws.check_rd, ws.refine_r);
-        };
+        const auto check = [&] { return system.plain(bc.data(), xc.data()); };
         BackwardError e;
         int steps = 0;
         bool stalled = false;
@@ -1185,6 +1281,7 @@ RefinementResult check_and_refine(const CscLower &A,
         while (!stalled && !meets_gate(e.eta_inf, e.omega) && steps < cheap_steps && std::isfinite(e.omega)) {
             ws.refine_best_x.assign(xc.begin(), xc.end());
             ws.refine_dx.resize(un);
+            system.norm_inf();  // allocates now, not between the step and its check
             for (std::size_t i = 0; i < un; ++i) ws.refine_dx[i] = ws.check_rd[2 * i];
             Info info;
             if (solver.solve(fkeep, ctrl, info, ws.refine_dx.data(), n, 1, ws, SolveJob::Full) != 0) break;
@@ -1200,18 +1297,52 @@ RefinementResult check_and_refine(const CscLower &A,
             e = next;
             if (after > enough * before) break;
         }
-        if (!meets_gate(e.eta_inf, e.omega) && steps < budget && std::isfinite(e.omega) &&
+        // The safeguard comes only here: it reads the row sums, and a plain
+        // step often repairs rows that it would excuse.
+        system.safeguard = ctrl.check_safeguard && e.omega > kNoDigits && std::isfinite(e.omega);
+        if (system.safeguard) e = system.safeguarded(bc.data(), xc.data());
+        double judged = system.safeguard ? e.omega_safeguarded : e.omega;
+        if (!meets_gate(e.eta_inf, judged) && steps < budget && std::isfinite(e.omega) &&
             ctrl.refine_method != RefineMethod::Classical) {
             steps += fgmres_column(system, fkeep, ctrl, bc, xc, budget - steps, ctrl.fgmres_restart,
-                                   /*force_step=*/false, ws, e.eta_inf, e.omega);
+                                   /*force_step=*/false, ws, e.eta_inf, judged);
+            e.omega = system.safeguard ? system.plain(bc.data(), xc.data()).omega : judged;
             out.method_used = RefineMethod::Fgmres;
         }
         out.iterations = std::max(out.iterations, steps);
         out.eta_inf = std::max(out.eta_inf, e.eta_inf);
         out.omega = std::max(out.omega, e.omega);
-        if (!meets_gate(e.eta_inf, e.omega)) out.status = ErrorCode::MaxIterations;
+        if (!meets_gate(e.eta_inf, judged)) out.status = ErrorCode::MaxIterations;
     }
     return out;
+}
+
+} // namespace
+
+RefinementResult check_and_refine(const CscLower &A,
+                                  std::span<const double> values,
+                                  const FactorKeep &fkeep,
+                                  const Control &ctrl,
+                                  std::span<const double> b,
+                                  std::span<double> x,
+                                  int nrhs,
+                                  SolveWorkspace &ws) {
+    if (!valid_pattern(A)) {
+        const double inf = std::numeric_limits<double>::infinity();
+        return RefinementResult{ErrorCode::IllegalValue, 0, inf, inf};
+    }
+    return check_and_refine_valid(A, values, fkeep, ctrl, b, x, nrhs, ws);
+}
+
+RefinementResult check_and_refine(const AnalysisKeep &ak,
+                                  std::span<const double> cleaned,
+                                  const FactorKeep &fkeep,
+                                  const Control &ctrl,
+                                  std::span<const double> b,
+                                  std::span<double> x,
+                                  int nrhs,
+                                  SolveWorkspace &ws) {
+    return check_and_refine_valid(ak.cleaned, cleaned, fkeep, ctrl, b, x, nrhs, ws);
 }
 
 } // namespace smf

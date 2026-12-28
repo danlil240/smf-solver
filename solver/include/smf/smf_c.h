@@ -103,6 +103,8 @@ typedef struct smf_ipm_session_s* smf_ipm_session_t;
 #define SMF_SOLVE_FORWARD  1   /**< Forward sweep only   (PLX = SB)         */
 #define SMF_SOLVE_DIAGONAL 2   /**< Diagonal solve only  (DX = B)           */
 #define SMF_SOLVE_BACKWARD 3   /**< Backward sweep only  ((PL)^T S^{-1}X=B) */
+#define SMF_SOLVE_FULL_UNCHECKED 4   /**< smf_solve() only: SMF_SOLVE_FULL without the
+                                          accuracy check and without refinement */
 
 /* -------------------------------------------------------------------------
  * Pivoting policy  (passed to smf_set_pivoting / smf_ipm_control_t)
@@ -173,6 +175,19 @@ SMF_C_API int  smf_set_pivoting(smf_analysis_t analysis, int pivoting);
  * that misses normwise 1e-10 or componentwise 1e-8 is refined, the others
  * keep their solution bit for bit. enabled = 0: neither the copy nor the
  * check; only a factor with forced static pivots is refined.
+ *
+ * Cost: the values copy per factor (one double per matrix entry), a copy of
+ * the right-hand sides per solve (n * nrhs doubles) and one pass over the
+ * matrix per right-hand side. A right-hand side that misses takes at most 10
+ * further solves, each with another pass, on every smf_solve() that misses
+ * again. Refinement ends earlier when it makes no progress, but a factor too
+ * poor to correct with can use all 10. smf_solve() returns SMF_OK also when
+ * the limits are not reached; the solution is then the best one found. Too
+ * little memory for the copies or the check skips the check only.
+ *
+ * A caller that refines the solutions itself should turn the check off, or
+ * pass SMF_SOLVE_FULL_UNCHECKED for its correction solves: otherwise every
+ * correction is checked and refined as a solution of its own.
  */
 SMF_C_API int  smf_set_solve_check(smf_analysis_t analysis, int enabled);
 /**

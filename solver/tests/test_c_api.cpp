@@ -586,6 +586,11 @@ TEST(CApiTest, FullSolveIsCheckedAndRefinedOnAMiss) {
             std::vector<double> values = A.values;
             ASSERT_EQ(smf_factor(ah, values.data(), SMF_INDEF, &fh), SMF_OK);
             std::fill(values.begin(), values.end(), 0.0);  /* the factor keeps its own copy */
+            if (check) {  /* one solve without the check: as with it turned off */
+                std::vector<double> y = b;
+                ASSERT_EQ(smf_solve(ah, fh, 2, y.data(), SMF_SOLVE_FULL_UNCHECKED), SMF_OK);
+                EXPECT_EQ(y, x[0]);
+            }
             ASSERT_EQ(smf_solve(ah, fh, 2, x[check].data(), SMF_SOLVE_FULL), SMF_OK);
             smf_free_factor(&fh);
         }
