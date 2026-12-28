@@ -10,10 +10,11 @@ import pathlib
 
 HERE = pathlib.Path(__file__).resolve().parent
 FONT = "system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
+# Nothing is painted in the page's colour, because GitHub has several dark backgrounds.
 THEMES = {
-    "light": dict(surface="#ffffff", ink="#1f2328", muted="#59636e", grid="#e4e7eb", axis="#b7bec6",
+    "light": dict(ink="#1f2328", muted="#59636e", grid="#1f23281f", axis="#1f232852",
                   smf="#257de0", other="#f47230", rival="#9aa2ab"),
-    "dark": dict(surface="#0d1117", ink="#f0f6fc", muted="#9198a1", grid="#262c34", axis="#4a525c",
+    "dark": dict(ink="#f0f6fc", muted="#9198a1", grid="#f0f6fc1f", axis="#f0f6fc52",
                  smf="#338ced", other="#e76624", rival="#6d7682"),
 }
 WIDTH = 880
@@ -30,11 +31,6 @@ class Svg:
     def text(self, x, y, s, size=12, color="muted", anchor="start", weight=400, extra=""):
         self.parts.append(f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" fill="{self.c[color]}" '
                           f'text-anchor="{anchor}" font-weight="{weight}"{extra}>{s}</text>')
-
-    def halo(self, x, y, s, **kw):
-        """Text that stays readable on top of lines."""
-        ring = f' stroke="{self.c["surface"]}" stroke-width="4" stroke-linejoin="round" paint-order="stroke"'
-        self.text(x, y, s, extra=ring, **kw)
 
     def line(self, x1, y1, x2, y2, color="grid", width=1, extra=""):
         self.parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
@@ -55,8 +51,7 @@ class Svg:
                           f'stroke-linejoin="round" stroke-linecap="round"/>')
 
     def dot(self, x, y, color):
-        self.parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" fill="{self.c[color]}" '
-                          f'stroke="{self.c["surface"]}" stroke-width="2"/>')
+        self.parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5.5" fill="{self.c[color]}"/>')
 
     def save(self, path):
         path.write_text("\n".join(self.parts + ["</svg>"]) + "\n", encoding="utf-8", newline="\n")
@@ -108,7 +103,7 @@ def draw_ipopt(data, theme, path):
     svg.text(left - 7, y(1) + 4, "1×", anchor="end", color="ink")
     first = left + (pitch + width) / 2
     svg.text(first + 6, y(data[0][0]) + 11, f"{data[0][0]:.0f}×", size=13, color="ink", weight=600)
-    svg.halo(right - 2 - pitch, y(data[-1][0]) + 5, f"MA57 faster: {1 / data[-1][0]:.1f}×", size=12, color="ink",
+    svg.text(right - 2 - pitch, y(data[-1][0]) + 5, f"MA57 faster: {1 / data[-1][0]:.1f}×", size=12, color="ink",
              anchor="end", weight=600)
     svg.text(right, y(50) + 35, f"{twice} of {len(data)}", size=30, color="ink", anchor="end", weight=600)
     svg.text(right, y(20) + 20, "problems at least twice as fast", size=13, anchor="end")
@@ -143,13 +138,13 @@ def share(ratios, factor, total):
 
 
 # Where each rival's name sits on its curve: time factor per thread count.
-LABEL_AT = {1: {"ma57": 1.45, "ma97": 1.75, "ma27": 2.6, "mumps": 3.1, "pardiso": 4.4, "ssids": 7.5},
+LABEL_AT = {1: {"ma57": 1.45, "ma97": 3.3, "ma27": 2.4, "mumps": 3.1, "pardiso": 4.4, "ssids": 7.5},
             8: {"ma57": 1.42, "ma97": 1.22, "ma27": 2.7, "pardiso": 3.3, "mumps": 5, "ssids": 8}}
 
 
 def draw_profile(table, threads, theme, path):
     ratios, total = profiles(table, threads)
-    factors = [50 ** (i / 200) for i in range(201)]
+    factors = [50 ** (i / 400) for i in range(401)]
     curves = {s: [share(ratios[s], f, total) for f in factors] for s in SOLVERS}
     assert all(curves["smf"][i] > curves[s][i] for s in SOLVERS if s != "smf" for i in range(len(factors)))
     title = "smf is accurate and close to the fastest solver more often than any other"
@@ -177,11 +172,20 @@ def draw_profile(table, threads, theme, path):
         svg.text(x(v), y(0) + 19, f"{v}×", anchor="middle")
     svg.text((left + right) / 2, y(0) + 40, "time ÷ the fastest solver's time on the same system (log scale)",
              anchor="middle")
+    labels = {s: (x(f), y(share(ratios[s], f, total))) for s, f in LABEL_AT[threads].items()}
     for s in reversed(SOLVERS):
-        svg.path([(x(f), y(v)) for f, v in zip(factors, curves[s])], "smf" if s == "smf" else "rival",
-                 3 if s == "smf" else 1.75)
-    for s, f in LABEL_AT[threads].items():
-        svg.halo(x(f), y(share(ratios[s], f, total)) + 4, SOLVERS[s], anchor="middle")
+        piece = []
+        for f, v in zip(factors, curves[s]):
+            # The curves leave a gap where a rival's name stands.
+            if any(abs(x(f) - cx) < 4 + 3.8 * len(SOLVERS[q]) and abs(y(v) - cy) < 9 for q, (cx, cy) in labels.items()):
+                if len(piece) > 1:
+                    svg.path(piece, "rival", 1.75)
+                piece = []
+            else:
+                piece.append((x(f), y(v)))
+        svg.path(piece, "smf" if s == "smf" else "rival", 3 if s == "smf" else 1.75)
+    for s, (cx, cy) in labels.items():
+        svg.text(cx, cy + 4, SOLVERS[s], anchor="middle")
     two = share(ratios["smf"], 2, total)
     svg.dot(x(2), y(two), "smf")
     svg.text(x(2) - 5, y(two) - 9, f"smf: {two:.0%} within 2×", size=13, color="ink", anchor="end", weight=600)

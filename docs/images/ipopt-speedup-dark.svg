@@ -3,17 +3,17 @@
 <desc id="d">Column chart of MA57's time divided by smf's time per problem, on a logarithmic scale, from 81 times faster to 1.4 times slower.</desc>
 <text x="14.0" y="24.0" font-size="18" fill="#f0f6fc" text-anchor="start" font-weight="600">IPOPT is faster with smf than with MA57 on 40 of 41 problems</text>
 <text x="14.0" y="45.0" font-size="12.5" fill="#9198a1" text-anchor="start" font-weight="400">MA57's solve time ÷ smf's, 1 thread each, on the public AMPL-NLP benchmark problems that both solve. Core i9-12900K, log scale.</text>
-<line x1="46.0" y1="288.9" x2="866.0" y2="288.9" stroke="#262c34" stroke-width="1"/>
+<line x1="46.0" y1="288.9" x2="866.0" y2="288.9" stroke="#f0f6fc1f" stroke-width="1"/>
 <text x="39.0" y="292.9" font-size="12" fill="#9198a1" text-anchor="end" font-weight="400">2×</text>
-<line x1="46.0" y1="240.9" x2="866.0" y2="240.9" stroke="#262c34" stroke-width="1"/>
+<line x1="46.0" y1="240.9" x2="866.0" y2="240.9" stroke="#f0f6fc1f" stroke-width="1"/>
 <text x="39.0" y="244.9" font-size="12" fill="#9198a1" text-anchor="end" font-weight="400">5×</text>
-<line x1="46.0" y1="204.6" x2="866.0" y2="204.6" stroke="#262c34" stroke-width="1"/>
+<line x1="46.0" y1="204.6" x2="866.0" y2="204.6" stroke="#f0f6fc1f" stroke-width="1"/>
 <text x="39.0" y="208.6" font-size="12" fill="#9198a1" text-anchor="end" font-weight="400">10×</text>
-<line x1="46.0" y1="168.3" x2="866.0" y2="168.3" stroke="#262c34" stroke-width="1"/>
+<line x1="46.0" y1="168.3" x2="866.0" y2="168.3" stroke="#f0f6fc1f" stroke-width="1"/>
 <text x="39.0" y="172.3" font-size="12" fill="#9198a1" text-anchor="end" font-weight="400">20×</text>
-<line x1="46.0" y1="120.3" x2="866.0" y2="120.3" stroke="#262c34" stroke-width="1"/>
+<line x1="46.0" y1="120.3" x2="866.0" y2="120.3" stroke="#f0f6fc1f" stroke-width="1"/>
 <text x="39.0" y="124.3" font-size="12" fill="#9198a1" text-anchor="end" font-weight="400">50×</text>
-<line x1="46.0" y1="84.0" x2="866.0" y2="84.0" stroke="#262c34" stroke-width="1"/>
+<line x1="46.0" y1="84.0" x2="866.0" y2="84.0" stroke="#f0f6fc1f" stroke-width="1"/>
 <text x="39.0" y="88.0" font-size="12" fill="#9198a1" text-anchor="end" font-weight="400">100×</text>
 <path d="M49.2 325.2V97.8Q49.2 94.8 52.2 94.8H59.8Q62.8 94.8 62.8 97.8V325.2Z" fill="#338ced"/>
 <text x="60.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 60.0 360.0)">gasoil_3200</text>
@@ -97,10 +97,10 @@
 <text x="840.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 840.0 360.0)">dtoc1nd</text>
 <path d="M849.2 325.2V339.4Q849.2 342.4 852.2 342.4H859.8Q862.8 342.4 862.8 339.4V325.2Z" fill="#e76624"/>
 <text x="860.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 860.0 360.0)">qcqp1500-1nc*</text>
-<line x1="46.0" y1="325.2" x2="866.0" y2="325.2" stroke="#4a525c" stroke-width="1.5"/>
+<line x1="46.0" y1="325.2" x2="866.0" y2="325.2" stroke="#f0f6fc52" stroke-width="1.5"/>
 <text x="39.0" y="329.2" font-size="12" fill="#f0f6fc" text-anchor="end" font-weight="400">1×</text>
 <text x="68.8" y="105.8" font-size="13" fill="#f0f6fc" text-anchor="start" font-weight="600">81×</text>
-<text x="844.0" y="347.4" font-size="12" fill="#f0f6fc" text-anchor="end" font-weight="600" stroke="#0d1117" stroke-width="4" stroke-linejoin="round" paint-order="stroke">MA57 faster: 1.4×</text>
+<text x="844.0" y="347.4" font-size="12" fill="#f0f6fc" text-anchor="end" font-weight="600">MA57 faster: 1.4×</text>
 <text x="866.0" y="155.3" font-size="30" fill="#f0f6fc" text-anchor="end" font-weight="600">20 of 41</text>
 <text x="866.0" y="188.3" font-size="13" fill="#9198a1" text-anchor="end" font-weight="400">problems at least twice as fast</text>
 <text x="14.0" y="462.0" font-size="11.5" fill="#9198a1" text-anchor="start" font-weight="400">* the two runs differ by more than 10% in iterations, so part of the ratio is not the linear solver's speed</text>
