@@ -509,6 +509,43 @@ TEST(Symbolic, FastPathMatchesReferenceOnRaggedInput) {
     }
 }
 
+// With threads, the keep's copy of a clean input and the permuted pattern's
+// memory are made beside the ordering: the keep is the serial one's.
+TEST(Symbolic, CopiesOnAThreadGiveTheSerialKeep) {
+    const Int m = 130; // 5-point grid, 50440 entries
+    CscLower A;
+    A.n = m * m;
+    A.col_ptr.push_back(0);
+    for (Int j = 0; j < A.n; ++j) {
+        const auto put = [&A](Int i, double v) {
+            A.row_idx.push_back(i);
+            A.values.push_back(v);
+        };
+        put(j, 4.0 + 1e-3 * (j % 7));
+        if ((j + 1) % m != 0) put(j + 1, -1.0);
+        if (j + m < A.n) put(j + m, -1.0);
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    for (const bool unsorted : {false, true}) {
+        // A column's rows out of order: the input is cleaned, not copied.
+        if (unsorted) std::swap(A.row_idx[1], A.row_idx[2]);
+        Control ctrl;
+        ctrl.matrix_type = MatrixType::RealSymmetricPositiveDefinite;
+        ctrl.ordering = OrderingMethod::AMD;
+        Info i1, i8;
+        Solver s1, s8;
+        ctrl.num_threads = 1;
+        const auto a = s1.analyse(A, ctrl, i1);
+        ctrl.num_threads = 8;
+        const auto b = s8.analyse(A, ctrl, i8);
+        ASSERT_NE(a, nullptr);
+        ASSERT_NE(b, nullptr);
+        EXPECT_EQ(b->input_clean, !unsorted);
+        EXPECT_EQ(b->cleaned.n, A.n);
+        expect_same_keep(*a, *b);
+    }
+}
+
 TEST(Symbolic, CheckInputFalseOnCleanInput) {
     std::vector<std::pair<std::string, CscLower>> mats;
     for (const char *name : kA1Cases) {
