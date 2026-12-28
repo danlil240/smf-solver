@@ -7,12 +7,14 @@
 // produce the same analysis, bit for bit.
 //
 // Usage: bench_analyse --list file [--trials T] [--min-ms M] [--threads N]
-//                      [--ipopt] [--case substring]
+//                      [--ipopt] [--case substring] [--ordering K]
+//                      [--amalgamation K] [--nemin K]
 //   file: one "<id> <path.mtx> [spd]" per line (indefinite without "spd").
 //   --trials T: at least T analyses per matrix (default 5; 1 = hash only,
 //   no warm-up); --min-ms M: more until M ms are spent (default 0, at most
 //   2000 analyses).
 //   --ipopt: pivot threshold 1e-8 (the "ipopt" track of bench_replay).
+//   --ordering, --amalgamation, --nemin: the Control fields (enum values).
 // Output, tab-separated: id n nnz hash trials total check ordering matching
 // etree_counts amalgamate assembly_tree keep_build (ms).
 
@@ -159,6 +161,7 @@ double median(std::vector<double> &v) {
 int main(int argc, char **argv) {
     std::string list, filter;
     int trials = 5, threads = 1;
+    int ordering = -1, amalgamation = -1, nemin = -1;  // -1: Control's default
     double min_ms = 0.0;
     bool ipopt = false;
     for (int i = 1; i < argc; ++i) {
@@ -166,6 +169,9 @@ int main(int argc, char **argv) {
         if (a == "--list" && i + 1 < argc) list = argv[++i];
         else if (a == "--trials" && i + 1 < argc) trials = std::max(1, std::atoi(argv[++i]));
         else if (a == "--min-ms" && i + 1 < argc) min_ms = std::atof(argv[++i]);
+        else if (a == "--ordering" && i + 1 < argc) ordering = std::atoi(argv[++i]);
+        else if (a == "--amalgamation" && i + 1 < argc) amalgamation = std::atoi(argv[++i]);
+        else if (a == "--nemin" && i + 1 < argc) nemin = std::atoi(argv[++i]);
         else if (a == "--threads" && i + 1 < argc) threads = std::max(1, std::atoi(argv[++i]));
         else if (a == "--case" && i + 1 < argc) filter = argv[++i];
         else if (a == "--ipopt") ipopt = true;
@@ -173,7 +179,8 @@ int main(int argc, char **argv) {
     std::ifstream in(list);
     if (!in) {
         std::fprintf(stderr, "usage: bench_analyse --list file [--trials T] [--min-ms M] "
-                             "[--threads N] [--ipopt] [--case s]\n");
+                             "[--threads N] [--ipopt] [--case s] "
+                             "[--ordering K] [--amalgamation K] [--nemin K]\n");
         return 2;
     }
     int bad = 0;
@@ -199,6 +206,9 @@ int main(int argc, char **argv) {
                                          : smf::MatrixType::RealSymmetricIndefinite;
         ctrl.num_threads = threads;
         if (ipopt) ctrl.pivot_u = 1e-8;
+        if (ordering >= 0) ctrl.ordering = static_cast<smf::OrderingMethod>(ordering);
+        if (amalgamation >= 0) ctrl.amalgamation = static_cast<smf::Amalgamation>(amalgamation);
+        if (nemin >= 0) ctrl.nemin = nemin;
         smf::Solver solver;
         std::array<std::vector<double>, 8> ms;
         std::uint64_t hash = 0;
