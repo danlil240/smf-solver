@@ -94,13 +94,15 @@ struct Control {
     bool candidate_parallel_nd = true;
     // Skip-trial gate (on by default). On IPOPT-style
     // factorizations (pivot_u <= skip_trial_max_pivot_u: IPOPT drives HSL
-    // solvers at u = 1e-8) whose base AMD factor is cheap, the auto matching
+    // solvers at u = 1e-8), and with skip_trial_fallback below at every
+    // pivot_u, whose base AMD factor is cheap, the auto matching
     // trial costs more analysis time than its verdict saves: analyse()
     // skips it when the base AMD ordering's predicted flops per row (sum of
     // squared exact column counts / n, not times expected_refactors) lie in
-    // [skip_trial_min_flops_per_row, skip_trial_max_flops_per_row]. The
-    // matcher's initial phase still runs (its diagonal verdict and partial
-    // scale, MatchingTrial::Diagonal, are kept); only a non-diagonal trial
+    // [skip_trial_min_flops_per_row, skip_trial_max_flops_per_row]. A
+    // diagonal verdict and its partial scale (MatchingTrial::Diagonal) are
+    // kept: the matcher's initial phase still runs for it, except where a
+    // serial analysis proves it away first; only a non-diagonal trial
     // is skipped, and the analysis then keeps AMD with no matching scale
     // (AnalysisKeep::matching_rejected set, as for a rejected trial).
     // Info::matching_trial_skipped and Info::matching_gate_flops_per_row
@@ -158,7 +160,24 @@ struct Control {
     // ordering stands. Negative ratio: only
     // zero pivots lead to a new analysis. analyse() decides by its own
     // Control: a factor() with one that cannot run the fallback, on a skip
-    // that only the fallback allowed, runs the trial first (once).
+    // that only the fallback allowed, runs the trial first (once). The new
+    // analysis uses the analysis' Control, its num_threads included (in
+    // deterministic mode the factorization's).
+    // Only front work and zero pivots are watched, not accuracy: a matrix
+    // that the trial would have scaled can be factored unscaled with a few
+    // digits less at u = 0.01 (qp_DTOC3 7e-14 -> 9e-7, c-54 1e-8 -> 2e-8
+    // backward error; one refinement step restores both). A caller that
+    // solves without refinement or a check of its own and needs those digits
+    // should turn this off.
+    // The decision belongs to the analysis: when several threads factor it
+    // with different values, the first to need the fallback decides the
+    // ordering of all later ones. In deterministic mode each FactorKeep
+    // decides from its own factorizations instead (and pays for its own new
+    // analysis).
+    // Zero pivots are confirmed for one set of values: a matrix that is
+    // singular with new values each time costs up to three factorizations
+    // and two matchings per call. MatchingTrigger::RealizedDelays given to
+    // factor() alone has no effect on a skipped analysis.
     // The ratio separates two groups at u = 0.01: at most 5.8 on 38 rescued
     // problems (PGLib OPF, lowThrust, ncvxqp9, c-*), where the base ordering
     // is still the faster one, and 9.6 to 10.9 on CONT-100, CONT-101 and
@@ -713,6 +732,9 @@ struct Control {
     // ignored. Exception: on a factorization aborted early
     // (max_negative_pivots, InertiaExceeded) the status is deterministic but
     // the partial inertia reported can depend on thread timing.
+    // skip_trial_fallback then decides per FactorKeep, not per analysis:
+    // the results depend on what was factored into that FactorKeep before,
+    // never on another thread's.
     bool           deterministic = false;
     uint64_t       memory_budget_bytes = 0; // 0 = unbounded
     int64_t        factor_parallel_min_flops = 10000;

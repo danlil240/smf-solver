@@ -40,6 +40,7 @@ struct SolveWorkspace;
 /// Result of SPD or indefinite multifrontal factorization.
 struct SlackFactor;
 struct ScalarFactor; // scalar_ldlt.hpp
+struct SkipTrialFallback; // analysis.hpp
 
 struct FactorKeep {
   /// A factorization through the analysis' slack plan (slack_elimination.hpp):
@@ -230,6 +231,11 @@ struct FactorKeep {
   /// Control::scale_on_delay_carry starts from a new matching scaling
   /// without a try (delay_scale is empty).
   bool delay_next = false;
+  /// Control::skip_trial_fallback in deterministic mode: what the
+  /// factorizations of the analysis skip_fallback_analysis (serial) into this
+  /// FactorKeep found out. It may own the analysis `analysis` points to.
+  std::shared_ptr<SkipTrialFallback> skip_fallback;
+  std::uint64_t skip_fallback_analysis = 0;
   // keep the analysis tree for the solve phase
   const AnalysisKeep *analysis = nullptr;
 };

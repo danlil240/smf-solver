@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <vector>
 
@@ -155,7 +156,10 @@ struct AnalysisKeep {
 };
 
 /// What factor() found out about an analysis whose matching trial was
-/// skipped (Control::skip_trial_fallback): decided at most once.
+/// skipped (Control::skip_trial_fallback): decided at most once. The
+/// analysis' own (AnalysisKeep::skip_fallback) serves every factorization of
+/// it; in deterministic mode each FactorKeep has one (its `owed` and
+/// `control` unused), so that no result depends on which came first.
 struct SkipTrialFallback {
     std::mutex mutex;
     bool decided = false;
