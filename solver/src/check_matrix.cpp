@@ -1,5 +1,6 @@
 #include "smf/check_matrix.hpp"
 
+#include "prefault.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <vector>
@@ -85,6 +86,8 @@ CleanedPattern clean_lower_csc(const CscLower& A, Info& info, bool check) {
 
     if (clean) {
         result.clean.n = n;
+        reserve_prefaulted(result.clean.row_idx, nnz_sz);
+        reserve_prefaulted(result.clean.values, nnz_sz);
         result.clean.col_ptr = A.col_ptr;
         result.clean.row_idx = A.row_idx;
         result.clean.values = A.values;

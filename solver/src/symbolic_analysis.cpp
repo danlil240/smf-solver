@@ -13,6 +13,7 @@
 #include "smf/solver.hpp"
 #include "smf/supernode.hpp"
 #include "smf/sym_graph.hpp"
+#include "prefault.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -456,6 +457,7 @@ namespace smf
             max_width = std::max(max_width, width);
             max_depth = std::max(max_depth, depth);
         }
+        reserve_prefaulted(front_row_idx, static_cast<std::size_t>(front_row_ptr[nsn]));
         front_row_idx.resize(static_cast<std::size_t>(front_row_ptr[nsn]));
         for (std::size_t s = 0; s < nsn; ++s)
         {
@@ -621,6 +623,7 @@ namespace smf
         {
             analyse_arena_.reset(new Int[work_need]);
             analyse_arena_size_ = work_need;
+            prefault(analyse_arena_.get(), work_need * sizeof(Int));
         }
         Int *xadj = analyse_arena_.get();        // n + 1
         Int *adj = xadj + sn_sz + 1;             // nz_adj
@@ -1295,6 +1298,8 @@ namespace smf
         std::vector<Int> otp;
         if (!identity_final)
         {
+            reserve_prefaulted(A_perm.row_idx, nnz_c);
+            reserve_prefaulted(otp, nnz_c);
             A_perm.row_idx.resize(nnz_c);
             otp.resize(nnz_c);
             const Int *cp = C.col_ptr.data();
