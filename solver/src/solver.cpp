@@ -59,11 +59,17 @@ std::unique_ptr<FactorKeep> Solver::factor_solve(const CscLower &A,
         static_cast<std::size_t>(n) * static_cast<std::size_t>(nrhs);
     const std::span<const double> rhs(b_orig.data(), total_len);
     const std::span<double> x(b, total_len);
-    // The check takes the matrix as given (clean input: no duplicates).
-    const RefinementResult rr =
-        ctrl.check_solution && ak->input_clean && !refinement_advised(fkeep)
-            ? check_and_refine(A, A.values, fkeep, ctrl, rhs, x, nrhs, sws)
-            : refine(A, fkeep, ctrl, rhs, x, nrhs, sws);
+    // The check reads every position once: clean input as given, other input
+    // (duplicates, unsorted rows) through the analysis' cleaned pattern.
+    const bool check = ctrl.check_solution && !refinement_advised(fkeep);
+    std::vector<double> summed;
+    RefinementResult rr;
+    if (check && ak->input_clean)
+      rr = check_and_refine(A, A.values, fkeep, ctrl, rhs, x, nrhs, sws);
+    else if (check && cleaned_values(*ak, A.values, summed))
+      rr = check_and_refine(ak->cleaned, summed, fkeep, ctrl, rhs, x, nrhs, sws);
+    else
+      rr = refine(A, fkeep, ctrl, rhs, x, nrhs, sws);
     const auto tr1 = std::chrono::steady_clock::now();
     info.refinement_seconds += std::chrono::duration<double>(tr1 - tr0).count();
     info.refinement_iterations = rr.iterations;

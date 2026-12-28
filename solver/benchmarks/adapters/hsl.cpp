@@ -365,6 +365,7 @@ public:
         }
         values_ = values;
         refine_values_set_ = false;
+        summed_set_ = false;
 
         Info info;
         const auto t0 = Clock::now();
@@ -446,7 +447,7 @@ public:
         const bool do_refine = refinement_advised(fk_) || refine_always_;
         // Any other solve is checked, and refined on a miss, as the library's
         // own full solves are (Control::check_solution).
-        const bool do_check = !do_refine && !correction_ && ctrl_.check_solution && ak_->input_clean;
+        const bool do_check = !do_refine && !correction_ && ctrl_.check_solution;
         if (do_refine || do_check) rhs_copy_.assign(b_and_x.begin(), b_and_x.begin() + static_cast<std::ptrdiff_t>(n) * nrhs);
         int rc = solver_.solve(fk_, ctrl_, info, b_and_x.data(), n, nrhs, sws_);
         stats_.refine_iterations = -1;
@@ -477,8 +478,11 @@ public:
             stats_.refine_iterations = rr.iterations;
             stats_.refine_fgmres = rr.method_used == RefineMethod::Fgmres;
             stats_.refine_omega_start = rr.omega_start;
-        } else if (rc == 0 && do_check) {
-            const RefinementResult rr = check_and_refine(*pattern_, values_, fk_, ctrl_, rhs_copy_,
+        } else if (rc == 0 && do_check && (ak_->input_clean || summed_values_ready())) {
+            const bool clean = ak_->input_clean;
+            const RefinementResult rr = check_and_refine(clean ? *pattern_ : ak_->cleaned,
+                                                         clean ? values_ : std::span<const double>(summed_),
+                                                         fk_, ctrl_, rhs_copy_,
                                                          b_and_x.first(static_cast<std::size_t>(n) * nrhs), nrhs, sws_);
             stats_.refine_iterations = rr.iterations;
             stats_.refine_fgmres = rr.method_used == RefineMethod::Fgmres;
@@ -496,11 +500,15 @@ public:
         return Outcome::Success;
     }
 
-    // Not checked, as the IPOPT plugin's solves are not: a correction only has
-    // to reduce the error. Refining each one to the accuracy of a full solve
-    // took kineticBatchReactor_6 11 more steps (whole solve 8.5 -> 12.9 ms).
-    // After a solve that needed FGMRES they are checked: plain corrections
-    // with such a factor diverge (kkt_nsct: omega 1e-9 -> 2e-5).
+    // Not checked. The harness' refinement loop computes the backward errors
+    // of every iterate itself, as IPOPT does around its linear solver, and a
+    // correction only has to reduce them. Checking each correction as well
+    // doubled the residual work and refined corrections to an accuracy nobody
+    // needs: kineticBatchReactor_6 took 1.5 times as long (8.5 -> 12.9 ms).
+    // Exception: when the full solve needed FGMRES, plain steps with this
+    // factor do not reduce the error, so the corrections are checked and
+    // refined too. Without it the loop undoes the refined solution of
+    // kkt_nsct (omega 1e-9 -> 1.5e-5).
     Outcome solve_correction(std::span<double> r) override {
         const bool weak_factor = needed_fgmres_;
         correction_ = !weak_factor;
@@ -513,6 +521,15 @@ public:
     AdapterStats stats() const override { return stats_; }
 
 private:
+    // values_ on ak_->cleaned's pattern, for input with duplicates or unsorted
+    // rows; set once per factor.
+    bool summed_values_ready() {
+        if (!summed_set_) summed_set_ = cleaned_values(*ak_, values_, summed_);
+        return summed_set_;
+    }
+
+    std::vector<double> summed_;
+    bool summed_set_ = false;
     bool correction_ = false;     // this solve is an unchecked correction
     bool needed_fgmres_ = false;  // the last full solve's check fell back to FGMRES
     Control ctrl_{};

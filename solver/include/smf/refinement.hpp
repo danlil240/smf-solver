@@ -1,5 +1,6 @@
 #pragma once
 
+#include "smf/analysis.hpp"
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
 #include "smf/error.hpp"
@@ -111,6 +112,10 @@ RefinementResult refine(const RefineMatrix &original,
                         int nrhs,
                         SolveWorkspace &ws);
 
+/// `values` (the entry order of the matrix given to analyse()) in the order of
+/// ak.cleaned's pattern, duplicates summed. False when the sizes do not fit.
+bool cleaned_values(const AnalysisKeep &ak, std::span<const double> values, std::vector<double> &out);
+
 /// Both backward errors of one computed solution (definitions: refine()).
 struct BackwardError {
     double eta_inf = 0.0;  ///< normwise
@@ -120,7 +125,8 @@ struct BackwardError {
 /// The backward errors of x (one right-hand side) in FP64, from one pass over
 /// the matrix as stored: pattern A (its values are ignored), `values` in its
 /// entry order, every position at most once (duplicates would be taken as
-/// separate entries of |A|: pass AnalysisKeep::cleaned for such input). FP64
+/// separate entries of |A|: pass AnalysisKeep::cleaned and cleaned_values()
+/// for such input). FP64
 /// moves omega by at most about 1e-16 times the entries of a row, far below
 /// the 1e-8 it is compared with. Infinite when x, b or a product is not
 /// finite. Leaves b - A x in ws.check_rd (residual, denominator pairs).
