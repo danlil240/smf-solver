@@ -224,9 +224,16 @@ int smf_factor(smf_analysis_t analysis,
         const smf::AnalysisKeep& ak = *analysis->keep;
         const bool advised = fkeep->static_path && smf::refinement_advised(*fkeep);
         std::vector<double> cv;
-        if ((advised || analysis->check) && !smf::cleaned_values(ak, {values, static_cast<std::size_t>(analysis->nnz)}, cv)) {
-            if (advised) return SMF_ERR_INTERNAL;
-            cv.clear();  // no check
+        if (advised || analysis->check) {
+            bool ok = false;
+            try {
+                ok = smf::cleaned_values(ak, {values, static_cast<std::size_t>(analysis->nnz)}, cv);
+            } catch (const std::bad_alloc&) {
+            }
+            if (!ok) {
+                if (advised) return SMF_ERR_INTERNAL;
+                cv = {};  // the factor stands, its solves are not checked
+            }
         }
         std::unique_ptr<smf::RefineMatrix> refine;
         if (advised) {
@@ -266,7 +273,8 @@ int smf_solve(smf_analysis_t analysis,
 
     smf::SolveJob sjob;
     switch (job) {
-    case SMF_SOLVE_FULL:     sjob = smf::SolveJob::Full;     break;
+    case SMF_SOLVE_FULL:
+    case SMF_SOLVE_FULL_UNCHECKED: sjob = smf::SolveJob::Full; break;
     case SMF_SOLVE_FORWARD:  sjob = smf::SolveJob::Forward;  break;
     case SMF_SOLVE_DIAGONAL: sjob = smf::SolveJob::DiagOnly; break;
     case SMF_SOLVE_BACKWARD: sjob = smf::SolveJob::Backward; break;
@@ -278,14 +286,19 @@ int smf_solve(smf_analysis_t analysis,
         smf::Info    info;
         smf::Solver  solver;
 
-        const bool refine = factor->refine != nullptr && sjob == smf::SolveJob::Full &&
+        const bool refine = factor->refine != nullptr && job == SMF_SOLVE_FULL &&
                             factor->refine->n == analysis->n;
         const std::size_t len = static_cast<std::size_t>(analysis->n > 0 ? analysis->n : 0) *
                                 static_cast<std::size_t>(nrhs);
-        const bool check = !refine && !factor->values.empty() && sjob == smf::SolveJob::Full &&
-                           factor->analysis_serial == analysis->keep->serial;
+        bool check = !refine && !factor->values.empty() && job == SMF_SOLVE_FULL &&
+                     factor->analysis_serial == analysis->keep->serial;
         std::vector<double> b;
-        if (refine || check) b.assign(rhs, rhs + len);
+        try {
+            if (refine || check) b.assign(rhs, rhs + len);
+        } catch (const std::bad_alloc&) {
+            if (refine) return SMF_ERR_INTERNAL;
+            check = false;
+        }
 
         smf::SolveWorkspace ws;
         int rc = solver.solve(*factor->keep, ctrl, info,
@@ -299,8 +312,12 @@ int smf_solve(smf_analysis_t analysis,
             smf::refine(*factor->refine, *factor->keep, ctrl, b,
                         std::span<double>(rhs, len), nrhs, ws);
         } else if (check) {
-            smf::check_and_refine(analysis->keep->cleaned, factor->values, *factor->keep, ctrl, b,
-                                  std::span<double>(rhs, len), nrhs, ws);
+            try {
+                smf::check_and_refine(*analysis->keep, factor->values, *factor->keep, ctrl, b,
+                                      std::span<double>(rhs, len), nrhs, ws);
+            } catch (const std::bad_alloc&) {
+                // No memory to check with: the solution stands as it is.
+            }
         }
         return SMF_OK;
     } catch (...) {

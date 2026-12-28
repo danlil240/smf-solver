@@ -26,14 +26,20 @@ The library itself reads no environment variables. Only the plugin and the harne
 
 ## Accuracy check of full solves
 
-A full solve through `Solver::factor_solve` or the C API's `smf_solve(SMF_SOLVE_FULL)` is checked: one pass over the matrix gives the normwise and componentwise backward errors of every right-hand side's solution. A solution that misses normwise 1e-10 or componentwise 1e-8 is refined with the same factor; one that meets them is returned bit for bit as the solve left it. With several right-hand sides each is judged on its own, and the ones that miss are refined together. The check costs about one product with the matrix per right-hand side: about 1% of a whole solve with one right-hand side on average, up to 7% on a few matrices. It can double the time of the solve phase itself, which shows with many right-hand sides. The C API keeps a copy of the values in the factor for this.
+A full solve through `Solver::factor_solve` or the C API's `smf_solve(SMF_SOLVE_FULL)` is checked: one pass over the matrix gives the normwise and componentwise backward errors of every right-hand side's solution. A solution that misses normwise 1e-10 or componentwise 1e-8 is refined with the same factor; one that meets them is returned bit for bit as the solve left it. With several right-hand sides each is judged on its own, and the ones that miss are refined together. The check costs about one product with the matrix per right-hand side: about 1% of a whole solve with one right-hand side on average, up to 7% on a few matrices. It can double the time of the solve phase itself, which shows with many right-hand sides. The C API keeps a copy of the values in the factor for this, and `smf_solve` copies the right-hand sides (`n * nrhs` doubles) on every checked solve. If there is no memory for the copies or the check, the check is skipped and the solution stands.
 
-`Solver::solve` has no matrix, so it does not check: call `smf::check_and_refine()` after it. The IPOPT plugin does not check either, because IPOPT refines its solves itself.
+A right-hand side that misses costs more: at most `refine_max_steps` (10) further solves, each with another pass over the matrix, and again on every solve that misses. Most misses need one step. Refinement stops early when it makes no progress, for example on a singular matrix with an inconsistent right-hand side, but a factor too poor to correct with can use all 10 steps. The C API returns `SMF_OK` even then, with the best solution found.
+
+With a very sparse right-hand side some rows hold nothing but roundoff, and their componentwise error is near 1 however good the solution is. A solution whose componentwise error is still above 1e-2 after its plain steps is therefore judged with the safeguard of Arioli, Demmel and Duff: a row whose `(|A||x| + |b|)_i` is below `1000 n eps (||A_i||_1 ||x|| + |b_i|)` is compared with `(|A||x|)_i + ||A_i||_1 ||x||` instead. Such a solve usually costs one or two extra steps instead of all ten. `ctrl.check_safeguard = false` turns the safeguard off.
+
+A caller that refines the solutions itself should turn the check off (`smf_set_solve_check(analysis, 0)`), or pass `SMF_SOLVE_FULL_UNCHECKED` for its correction solves. Otherwise every correction is checked and refined as a solution of its own, which made one refinement loop 1.5 times as slow.
+
+`Solver::solve` has no matrix, so it does not check. To check it, keep a copy of the right-hand sides (the solve overwrites them) and call `smf::check_and_refine(*ak, values, fkeep, ctrl, b, x, nrhs, ws)` after it, with the analysis `ak` and the values from `smf::cleaned_values(*ak, A.values, values)`, which sums duplicate entries and drops entries outside the lower triangle. The IPOPT plugin does not check either, because IPOPT refines its solves itself.
 
 | Interface | To turn it off |
 |---|---|
 | C++ | `ctrl.check_solution = false;` (`factor_solve` then runs `refine()` on every solve, `refinement_max_iters = 0` turns that off too) |
-| C API | `smf_set_solve_check(analysis, 0);` before `smf_factor()` |
+| C API | `smf_set_solve_check(analysis, 0);` before `smf_factor()`, or `SMF_SOLVE_FULL_UNCHECKED` for one `smf_solve()` |
 | Benchmark harness | `SMF_BENCH_SOLVE_CHECK=0` |
 
 ## Opt-in slack-pair elimination
