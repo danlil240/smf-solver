@@ -882,7 +882,10 @@ TEST(SkipTrialFallback, ConcurrentFactorizationsOfOneAnalysis) {
 }
 
 // Two threads that factor one analysis with different values: correct in any
-// order; in deterministic mode also bitwise what each gives alone.
+// order; in deterministic mode one after the other also bitwise what each
+// gives alone. Not checked for two at once: OpenBLAS's thread count is
+// process-wide, and the call that ends first gives the caller's count back
+// while the other one still runs, so its BLAS may round differently.
 TEST(SkipTrialFallback, ConcurrentFactorizationsOfDifferentValues) {
     const CscLower hard = control_kkt(80, 4.1, 1e-9);
     CscLower easy = hard;
@@ -928,7 +931,9 @@ TEST(SkipTrialFallback, ConcurrentFactorizationsOfDifferentValues) {
                 std::vector<double> x = rhs_ones(*mats[t]);
                 ASSERT_EQ(s.solve(fk[t], on, si, x.data(), static_cast<int>(hard.n)), 0);
                 EXPECT_LE(omega_of(*mats[t], x), 1e-8) << order;
-                if (det) EXPECT_EQ(x, alone[t]) << "order " << order << " matrix " << t;
+                if (det && order > 0) {
+                    EXPECT_EQ(x, alone[t]) << "order " << order << " matrix " << t;
+                }
             }
         }
     }
