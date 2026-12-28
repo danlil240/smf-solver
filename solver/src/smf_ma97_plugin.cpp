@@ -943,9 +943,13 @@ extern "C"
             if (!analysed_before)
                 g_stats.add_first_factor(analyse_s, factor_s);
         }
-        // A successful SPD factor reports no inertia counts of its own.
+        // The pivots of a positive definite factor that were raised from
+        // rounding level (Control::posdef_pivot_tol) are zero eigenvalues.
         const bool pd = ak->ctrl.matrix_type == smf::MatrixType::RealSymmetricPositiveDefinite &&
                         fs == smf::FactorStatus::Success;
+        const int num_pos = pd ? ak->n - si.static_pivots : si.num_positive;
+        const int num_neg = pd ? 0 : si.num_negative;
+        const int num_zero = pd ? si.static_pivots : si.num_zero;
         // Per-factorization trace (SMF_PLUGIN_STATS>=2); corr=1 when the previous
         // call on this session (akeep) was also a factorization (IPOPT inertia
         // correction); other sessions' calls do not count, and a new analysis
@@ -967,8 +971,8 @@ extern "C"
                          "scaling=%d scale=%s u=%.1e ordering=%d(req %d) nemin=%d two=%d abort=%d flops=%.6e "
                          "skipped=%.6e work=%.2f(prev %.2f) ra=%d/%d/%d\n",
                          state.last_factor_id, state.last_call_was_factor ? 1 : 0, si.delayed_pivots,
-                         si.static_pivots, pd ? ak->n : si.num_positive, pd ? 0 : si.num_negative,
-                         pd ? 0 : si.num_zero, static_cast<long long>(si.actual_factor_entries),
+                         si.static_pivots, num_pos, num_neg,
+                         num_zero, static_cast<long long>(si.actual_factor_entries),
                          std::chrono::duration<double>(std::chrono::steady_clock::now() - t_factor).count() - analyse_s,
                          ctrl ? ctrl->scaling : -1,
                          unit_scale ? "unit"
@@ -1050,9 +1054,6 @@ extern "C"
             return;
         }
 
-        const int num_pos = pd ? ak->n : si.num_positive;
-        const int num_neg = pd ? 0 : si.num_negative;
-        const int num_zero = pd ? 0 : si.num_zero;
         const int inertia_total = num_pos + num_neg + num_zero;
         if (inertia_total != static_cast<int>(session.analysis_keep()->n))
         {
@@ -1084,7 +1085,9 @@ extern "C"
         if (unit_scale && scale)
             std::fill(scale, scale + ak->n, 1.0);
 
-        if (status == smf::IpmFactorStatus::Singular)
+        // A semidefinite matrix factored as positive definite is singular
+        // too, whatever the static mode.
+        if (status == smf::IpmFactorStatus::Singular || (pd && num_zero > 0))
         {
             info->flag = 7;
             *fkeep = fw;
@@ -1100,9 +1103,8 @@ extern "C"
         // modes (SMF_IPM_STATIC=fallback|regularized, off by default) perturb
         // pivots on purpose and report their inertia by their own
         // (hybrid / static_as_zero) accounting, unchanged. With the defaults
-        // (no static mode, delay_budget -1) only a positive definite matrix
-        // that is singular to working precision (Control::posdef_pivot_tol)
-        // gets here.
+        // (no static mode, delay_budget -1) no pivot is ever static, so the
+        // guard never fires.
         if (!si.inertia_exact && ak->ipm_ctrl.static_mode == smf::StaticMode::Off)
         {
             if (g_stats.trace)

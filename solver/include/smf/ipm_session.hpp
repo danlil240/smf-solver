@@ -201,12 +201,17 @@ class IpmSession {
 
   /// Factor new values in the pattern's entry order with the current
   /// Control (set_control / set_user_scale). Ok also covers
-  /// FactorStatus::MaxPivotDelays; Singular is a factor with zero pivots
-  /// (ErrorCode::SingularMatrix); every other failure, including a failed
-  /// deferred analysis (then analysis_keep() is null), is Error.
+  /// FactorStatus::MaxPivotDelays; Singular is an indefinite factor with
+  /// zero pivots (ErrorCode::SingularMatrix). A positive definite
+  /// factorization of a matrix that is singular to working precision
+  /// (Control::posdef_pivot_tol) is Ok, with inertia().zero > 0 and a usable
+  /// factor; a matrix that is not positive definite is Error. Every other
+  /// failure, including a failed deferred analysis (then analysis_keep() is
+  /// null), is Error.
   /// info().factor_status is the engine's FactorStatus of this call.
   /// info().inertia_exact is false whenever a pivot was static-pivoted
-  /// (the static modes, Control::static_pivot_tol or delay_budget); the
+  /// (the static modes, Control::static_pivot_tol or delay_budget) or raised
+  /// from rounding level (Control::posdef_pivot_tol); the
   /// session reports it and does not act on it (the MA97 plugin turns it
   /// into a failure outside its own static modes).
   ///
@@ -231,7 +236,8 @@ class IpmSession {
   /// scale of that factor() call and no negative-pivot limit.
   int solve(double* b, int n, int nrhs, SolveJob job = SolveJob::Full);
 
-  /// Inertia of the last factor (n positive for a successful SPD factor).
+  /// Inertia of the last factor. A successful SPD factor has no negative
+  /// eigenvalue; its raised pivots (Control::posdef_pivot_tol) count as zero.
   InertiaCounts inertia() const;
   /// Statistics of the analysis and the last factor (solves keep their own).
   /// analyse_seconds is the analysis' wall time, also when it ran inside

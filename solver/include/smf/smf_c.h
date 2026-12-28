@@ -82,7 +82,8 @@ typedef struct smf_ipm_session_s* smf_ipm_session_t;
 
 #define SMF_OK                   0   /**< Success                                          */
 #define SMF_ERR_INVALID_ARG      1   /**< Null pointer or bad argument                     */
-#define SMF_ERR_SINGULAR         2   /**< Matrix is singular or not positive definite      */
+#define SMF_ERR_SINGULAR         2   /**< Singular matrix; smf_factor: also not positive definite,
+                                          smf_ipm_factor: the factor is usable (see there) */
 #define SMF_ERR_INTERNAL         3   /**< Unexpected internal error                        */
 #define SMF_ERR_WRONG_INERTIA    4   /**< Factor aborted early after exceeding target negs */
 #define SMF_ERR_INEXACT_INERTIA  5   /**< Static pivot perturbed inertia; regularize       */
@@ -164,6 +165,14 @@ typedef struct {
 
 SMF_C_API int  smf_analyse(const smf_csc_t* csc, smf_analysis_t* out);
 SMF_C_API int  smf_set_pivoting(smf_analysis_t analysis, int pivoting);
+/**
+ * Factorize. SMF_POSDEF: a matrix that is not positive definite gives
+ * SMF_ERR_SINGULAR and no factor. A positive semidefinite matrix, singular to
+ * working precision, gives SMF_OK: its zero pivots are raised to rounding
+ * level, and smf_inertia() reports them as zero eigenvalues. Check
+ * smf_inertia_t::zero where a singular matrix matters. SMF_INDEF: a singular
+ * matrix gives SMF_ERR_SINGULAR and no factor.
+ */
 SMF_C_API int  smf_factor(smf_analysis_t analysis,
                           const double*  values,
                           int            mtype,
@@ -173,6 +182,7 @@ SMF_C_API int  smf_solve(smf_analysis_t analysis,
                          int            nrhs,
                          double*        rhs,
                          int            job);
+/** Inertia of a factor; zero > 0 only for a semidefinite SMF_POSDEF factor. */
 SMF_C_API int  smf_inertia(smf_factor_t factor, smf_inertia_t* inertia);
 SMF_C_API void smf_free_analysis(smf_analysis_t* handle);
 SMF_C_API void smf_free_factor(smf_factor_t* handle);
@@ -273,6 +283,11 @@ SMF_C_API int smf_ipm_analyse(smf_ipm_session_t        session,
  *                 SMF_SCALE_AUTO or unscaled factorizations.
  * @return SMF_OK, SMF_ERR_SINGULAR, SMF_ERR_INEXACT_INERTIA,
  *         SMF_ERR_WRONG_INERTIA, SMF_ERR_INVALID_ARG, or SMF_ERR_INTERNAL.
+ *         SMF_ERR_SINGULAR: a factor with zero pivots (info->num_zero > 0);
+ *         smf_ipm_solve() accepts it. For SMF_POSDEF it means a positive
+ *         semidefinite matrix, singular to working precision; a matrix that
+ *         is not positive definite gives SMF_ERR_INTERNAL and no factor
+ *         (smf_factor() reports that case as SMF_ERR_SINGULAR).
  */
 SMF_C_API int smf_ipm_factor(smf_ipm_session_t        session,
                              int                      mtype,

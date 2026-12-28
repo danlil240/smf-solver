@@ -400,7 +400,8 @@ constexpr std::size_t kRootBlockMinEntries = std::size_t{1} << 12;
 
 // Control::posdef_pivot_tol: the value that replaces the rejected pivot
 // F(k, k) of an SPD front whose columns [0, k) are eliminated, or 0 when the
-// matrix is not positive definite. With tol = rel_tol * A(k, k), a pivot in
+// matrix is not positive definite. With tol = rel_tol * A(k, k) (finite: an
+// overflowed diagonal has no rounding level), a pivot in
 // [-tol, 0] is rounding error if what is left of its column is too: in a
 // semidefinite matrix a zero pivot has a zero column. The new value is the
 // size of that error (the largest of |F(k, k)|, eps * A(k, k) and the
@@ -419,7 +420,8 @@ double raised_posdef_pivot(const FactorContext &cx, const double *F, int f, int 
   const double *const col = F + static_cast<std::size_t>(k) * static_cast<std::size_t>(f);
   const double akk = diagonal(rows[k]);
   const double tol = rel_tol * akk;
-  if (!(tol > 0.0) || !(col[k] >= -tol)) return 0.0;  // a NaN pivot too
+  if (!(tol > 0.0) || !std::isfinite(tol) || !(col[k] >= -tol && col[k] <= 0.0))
+    return 0.0;  // a NaN pivot too
   double v = std::max(-col[k], std::numeric_limits<double>::epsilon() * akk);
   for (int i = k + 1; i < f; ++i) {
     if (col[i] == 0.0) continue;
@@ -932,6 +934,7 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
         F[static_cast<std::size_t>(k) * sf + k] = d;
         const LdltKernelResult r =
             ldlt_factor_front(F, f, num_elig, rows, *prm, tags, work, k, P.work->size());
+        if (r.num_accepted <= k) break;  // the raised pivot was rejected too
         kr.num_accepted = r.num_accepted;
         kr.inertia.positive += r.inertia.positive - 1;
         ++kr.inertia.zero;

@@ -326,12 +326,29 @@ FactorStatus factor_posdef(const AnalysisKeep &keep, const CscLower &updated,
   return factor_posdef(keep, values, ctrl, info, fkeep, ws);
 }
 
+namespace {
+
+// Counts of a successful factorization; `raised` pivots were zero to working
+// precision (Control::posdef_pivot_tol) and count as zero eigenvalues.
+void set_posdef_inertia(Info &info, Int n, int raised) {
+  info.static_pivots = raised;
+  info.inertia_exact = raised == 0;
+  info.num_positive = static_cast<int>(n) - raised;
+  info.num_negative = 0;
+  info.num_zero = raised;
+  info.numerical_rank = static_cast<int>(n) - raised;
+}
+
+} // namespace
+
 FactorStatus factor_posdef(const AnalysisKeep &keep, const FactorValues &values,
                           const Control &ctrl, Info &info,
                           FactorKeep &fkeep, NumericWorkspace &ws) {
   const auto t0 = std::chrono::steady_clock::now();
   info.factor_status = FactorStatus::Success;
   info.static_pivots = 0;
+  info.inertia_exact = true;
+  info.num_positive = info.num_negative = info.num_zero = info.numerical_rank = 0;
   info.parallel_subtrees = 0;
   info.top_part_fronts = 0;
   info.top_part_queue_pops = 0;
@@ -435,6 +452,7 @@ FactorStatus factor_posdef(const AnalysisKeep &keep, const FactorValues &values,
   if (ctrl.ordering == OrderingMethod::AutoParallel &&
       try_factor_banded_spd(n, ap_col_ptr.data(), ap_row_idx.data(),
                             ws.perm_values.data(), fkeep)) {
+    set_posdef_inertia(info, n, 0);
     info.actual_factor_entries = static_cast<LongInt>(fkeep.band_factor.size());
     const auto t1 = std::chrono::steady_clock::now();
     info.factor_seconds = std::chrono::duration<double>(t1 - t0).count();
@@ -451,6 +469,7 @@ FactorStatus factor_posdef(const AnalysisKeep &keep, const FactorValues &values,
     BlasSerialGuard blas_guard;
     const FactorStatus ps = factor_posdef_parallel(keep, ctrl, fkeep, Ap);
     if (ps == FactorStatus::Success) {
+      set_posdef_inertia(info, n, 0);
       info.actual_factor_entries =
           static_cast<LongInt>(fkeep.factor_values.used());
       build_solve_steps(keep, ctrl, fkeep);
@@ -483,9 +502,7 @@ FactorStatus factor_posdef(const AnalysisKeep &keep, const FactorValues &values,
   info.threads_used = st.threads_used;
   info.solve_layout_reused = st.solve_layout_reused;
   info.two_by_two_pivots = st.two_by_two_pivots;
-  // Pivots raised from rounding level (Control::posdef_pivot_tol).
-  info.static_pivots = st.static_pivots;
-  info.inertia_exact = st.static_pivots == 0;
+  set_posdef_inertia(info, n, st.static_pivots);
   fkeep.static_pivots = st.static_pivots;
   info.factor_store_regathers = st.factor_store_regathers;
   info.subtree_seconds = st.subtree_seconds;

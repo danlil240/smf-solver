@@ -454,11 +454,17 @@ struct Control {
     // one front kernel and +2.9e-13 with the other. A pivot in [-tol, 0],
     // tol = posdef_pivot_tol * n * eps * A(k,k), whose remaining column is at
     // that level as well is therefore raised to a positive value of at most
-    // tol instead of failing the factorization. The backward error is about
-    // twice the size of the negative pivot (3e-14 on uni_chimera_i3), at most
-    // 2 tol. Raised pivots count in Info::static_pivots and clear
-    // Info::inertia_exact; a factorization without a failed pivot is not
-    // touched. 0: every pivot that is not positive gives NotPositiveDefinite.
+    // tol instead of failing the factorization. The factor is then that of
+    // A + D (up to the usual rounding), D diagonal, 0 <= D <= 2 tol on the
+    // raised entries and 0 elsewhere: the backward error is about twice the
+    // size of the negative pivot (3e-14 on uni_chimera_i3). So an indefinite
+    // matrix can pass only if, scaled to a unit diagonal, its smallest
+    // eigenvalue is above about -2 posdef_pivot_tol n eps (-4 n eps with the
+    // default, -9e-11 at n = 1e5). A(k,k) must be positive: an all-zero row
+    // still fails. Raised pivots count in Info::static_pivots and
+    // Info::num_zero and clear Info::inertia_exact; a factorization without a
+    // failed pivot is not touched. 0: every pivot that is not positive gives
+    // NotPositiveDefinite.
     //
     // 2: grid and random graph Laplacians of 10 to 490,000 unknowns needed up
     // to 0.4 with random weights and up to 1.6 with equal weights of 0.1,
