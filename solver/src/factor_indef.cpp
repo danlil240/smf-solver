@@ -670,8 +670,17 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
   // (CallBlasGuard).
   const CallBlasGuard call_blas(ctrl);
 
-  if (!check_analysis_storage_bounds(
-          keep, std::min(ctrl.max_factor_entries, kMaxFactorStorageEntries))) {
+  const LongInt max_entries = std::min(ctrl.max_factor_entries, kMaxFactorStorageEntries);
+  auto &plan = ws.symbolic_plan;
+  if (plan.checked_analysis != keep.serial || plan.checked_max_entries != max_entries) {
+    plan.checked_analysis = 0;
+    if (check_analysis_storage_bounds(keep, max_entries)) {
+      plan.free_work = delay_free_front_work(keep);
+      plan.checked_max_entries = max_entries;
+      plan.checked_analysis = keep.serial;
+    }
+  }
+  if (plan.checked_analysis == 0) {
     fkeep.factor_values.clear();
     fkeep.status = FactorStatus::Singular;
     info.factor_status = FactorStatus::Singular;
@@ -735,7 +744,7 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
       !keep.matching_scale_partial && ws.clean_values == keep.cleaned.values)
     work_limit = -1.0;
   // Control::cascade_stop_ratio: the tighter of the two limits stands.
-  const double cascade_limit = cascade_stop_limit(keep, ctrl);
+  const double cascade_limit = cascade_stop_limit(plan.free_work, ctrl);
   if (cascade_limit >= 0.0 && (work_limit < 0.0 || cascade_limit < work_limit)) work_limit = cascade_limit;
 
   fkeep.scale.clear();
@@ -836,9 +845,12 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
     fkeep.perm.assign(keep.perm.begin(), keep.perm.end());
     fkeep.iperm.assign(keep.iperm.begin(), keep.iperm.end());
   }
-  fkeep.num_perm.resize(static_cast<std::size_t>(keep.n));
-  std::iota(fkeep.num_perm.begin(), fkeep.num_perm.end(), 0);
-  fkeep.num_iperm = fkeep.num_perm;
+  if (!setup_reuse || fkeep.num_perm.size() != keep.perm.size() ||
+      fkeep.num_iperm.size() != keep.perm.size()) {
+    fkeep.num_perm.resize(static_cast<std::size_t>(keep.n));
+    std::iota(fkeep.num_perm.begin(), fkeep.num_perm.end(), 0);
+    fkeep.num_iperm = fkeep.num_perm;
+  }
   fkeep.analysis = &keep;
   fkeep.is_posdef = false;
   fkeep.static_pivots = 0;
@@ -1218,9 +1230,9 @@ double delay_free_front_work(const AnalysisKeep &keep) {
   return total;
 }
 
-double cascade_stop_limit(const AnalysisKeep &keep, const Control &ctrl) {
+double cascade_stop_limit(double free_work, const Control &ctrl) {
   if (!(ctrl.cascade_stop_ratio >= 0.0)) return -1.0;
-  return std::floor(std::max(ctrl.cascade_stop_ratio * delay_free_front_work(keep), ctrl.cascade_stop_min_work));
+  return std::floor(std::max(ctrl.cascade_stop_ratio * free_work, ctrl.cascade_stop_min_work));
 }
 
 FactorStatus factor_indef(const AnalysisKeep &keep, const Control &ctrl,

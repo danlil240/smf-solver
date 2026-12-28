@@ -1401,12 +1401,34 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     front_cost_model.per_front = ctrl.thread_cost_per_front;
   }
   double tree_cost = 0.0;
+  // A function of the analysis and the parameters below: refactorizations take
+  // it from ws.symbolic_plan (the pass over the supernodes was 1.7% of the
+  // factor time at one thread on 31 IPOPT-type problems). The ws.cb_* entries it
+  // fills are its own scratch: every front writes its entries before its
+  // parent reads them.
+  auto &sp = ws.symbolic_plan;
+  const int plan_aptp_nb = aptp != nullptr ? aptp->nb : 0;
+  const int plan_aptp_ib = aptp != nullptr ? aptp->ib : 0;
+  const int plan_aptp_min = aptp != nullptr ? aptp_min_elig : 0;
+  const bool plan_cached =
+      sp.analysis == keep.serial && sp.nb == prm.nb &&
+      sp.blocked_min_front == prm.blocked_min_front && sp.aptp_nb == plan_aptp_nb &&
+      sp.aptp_ib == plan_aptp_ib && sp.aptp_min_elig == plan_aptp_min &&
+      sp.front_costs == front_costs && sp.per_front_entry == front_cost_model.per_front_entry &&
+      sp.per_front == front_cost_model.per_front;
   ws.cb_value_off.resize(ns);
   ws.cb_row_off.resize(ns);
   ws.cb_size.resize(ns);
   ws.cb_delayed.resize(ns);
   ws.cb_owner.assign(ns, 0);
-  {
+  if (plan_cached) {
+    max_f = sp.max_front;
+    max_work = sp.max_work;
+    pred_factor = sp.factor_entries;
+    pred_rows = sp.factor_rows;
+    tree_work = sp.tree_work;
+    tree_cost = sp.tree_cost;
+  } else {
     std::size_t vtop = 0, rtop = 0, vpeak = 0, rpeak = 0;
     for (const Int s : keep.postorder) {
       const std::size_t si = static_cast<std::size_t>(s);
@@ -1445,9 +1467,26 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         ws.cb_size[si] = 0;
       }
     }
-    cb_values_peak = vpeak;
-    cb_rows_peak = rpeak;
+    sp.analysis = keep.serial;
+    sp.nb = prm.nb;
+    sp.blocked_min_front = prm.blocked_min_front;
+    sp.aptp_nb = plan_aptp_nb;
+    sp.aptp_ib = plan_aptp_ib;
+    sp.aptp_min_elig = plan_aptp_min;
+    sp.front_costs = front_costs;
+    sp.per_front_entry = front_cost_model.per_front_entry;
+    sp.per_front = front_cost_model.per_front;
+    sp.max_front = max_f;
+    sp.max_work = max_work;
+    sp.factor_entries = pred_factor;
+    sp.factor_rows = pred_rows;
+    sp.stack_values = vpeak;
+    sp.stack_rows = rpeak;
+    sp.tree_work = tree_work;
+    sp.tree_cost = tree_cost;
   }
+  cb_values_peak = sp.stack_values;
+  cb_rows_peak = sp.stack_rows;
   // Front costs price only trees the flops model sends to one thread (below
   // its floor: many tiny fronts, PGLib's shape). Above it the fitted flops
   // plan stands: priced, mid-size subtree fronts weighed more than the top's

@@ -124,6 +124,35 @@ struct NumericWorkspace {
     std::uint64_t realized_analysis = 0;
     bool realized_valid = false;
 
+    /// What a factorization reads off the assembly tree alone before its first
+    /// front: the storage check, the delay-free front work, and the sizes the
+    /// engine reserves, with every input they depend on. Refactorizations of
+    /// the same analysis skip these passes over the supernodes. analysis 0:
+    /// none yet (AnalysisKeep::serial is never 0).
+    struct SymbolicPlanCache {
+        std::uint64_t checked_analysis = 0;  ///< passed the storage check; free_work is its
+        LongInt checked_max_entries = 0;     ///< the check's limit (Control::max_factor_entries)
+        double free_work = 0.0;              ///< delay_free_front_work
+        std::uint64_t analysis = 0;          ///< the fields below
+        int nb = 0;
+        int blocked_min_front = 0;
+        int aptp_nb = 0;                     ///< 0: no APTP fronts
+        int aptp_ib = 0;
+        int aptp_min_elig = 0;
+        bool front_costs = false;
+        double per_front_entry = 0.0;
+        double per_front = 0.0;
+        std::size_t max_front = 1;
+        std::size_t max_work = 1;
+        std::size_t factor_entries = 0;
+        std::size_t factor_rows = 0;
+        std::size_t stack_values = 0;        ///< peak of the contribution stack without delays
+        std::size_t stack_rows = 0;
+        double tree_work = 0.0;
+        double tree_cost = 0.0;
+    };
+    SymbolicPlanCache symbolic_plan;
+
     int warmup_calls = 0;
     int64_t front_heap_allocations_last_call = 0;
     int64_t capacity_growths_last_call = 0;

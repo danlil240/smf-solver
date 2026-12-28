@@ -104,29 +104,25 @@ void build_inline_dinv(FactorKeep &fkeep, bool usable, const RangeRunner &run = 
     off += fkeep.solve_steps[k].p;
   }
   if (diag_in_order) {
-    LongInt covered = 0;
-    for (const DiagSolveEntry &e : fkeep.diag_entries) covered += e.tag == 2 ? 2 : 1;
-    if (covered == total) {
-      double *d = fkeep.dinv.data();
-      std::int8_t *kind = fkeep.dinv_kind.data();
-      for (const DiagSolveEntry &e : fkeep.diag_entries) {
-        if (e.tag != 2) {
-          put_dinv_1x1(d, kind, e.d00);
-          d += 3;
-          kind += 1;
-          continue;
-        }
-        if (e.d10 != 0.0) {
-          put_dinv_2x2(d, kind, e.d00, e.d10, e.d11);
-        } else {  // a zero (c, c + 1) slot reads as two 1x1 pivots
-          put_dinv_1x1(d, kind, e.d00);
-          put_dinv_1x1(d + 3, kind + 1, e.d11);
-        }
-        d += 6;
-        kind += 2;
+    double *const d = fkeep.dinv.data();
+    std::int8_t *const kind = fkeep.dinv_kind.data();
+    LongInt c = 0;  // columns covered so far
+    for (const DiagSolveEntry &e : fkeep.diag_entries) {
+      const LongInt w = e.tag == 2 ? 2 : 1;
+      if (c + w > total) {
+        c = total + 1;
+        break;
       }
-      return;
+      if (w == 2 && e.d10 != 0.0) {
+        put_dinv_2x2(d + 3 * c, kind + c, e.d00, e.d10, e.d11);
+      } else {
+        put_dinv_1x1(d + 3 * c, kind + c, e.d00);
+        // A 2x2 block with a zero (c, c + 1) slot reads as two 1x1 pivots.
+        if (w == 2) put_dinv_1x1(d + 3 * (c + 1), kind + c + 1, e.d11);
+      }
+      c += w;
     }
+    if (c == total) return;  // else the entries are not these steps' pivots
   }
   const auto fill = [&fkeep](std::size_t k0, std::size_t k1) {
     for (std::size_t k = k0; k < k1; ++k) {

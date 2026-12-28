@@ -59,7 +59,8 @@ double delay_free_kernel_flops(const AnalysisKeep &keep);
 double delay_free_front_work(const AnalysisKeep &keep);
 
 /// The front-work limit Control::cascade_stop_ratio and
-/// Control::cascade_stop_min_work set for `keep`, or -1 when it is off.
-double cascade_stop_limit(const AnalysisKeep &keep, const Control &ctrl);
+/// Control::cascade_stop_min_work set for an analysis whose
+/// delay_free_front_work is `free_work`, or -1 when it is off.
+double cascade_stop_limit(double free_work, const Control &ctrl);
 
 } // namespace smf
