@@ -65,6 +65,9 @@ struct IpmControl {
   double     refine_tol             = 1e-10; // residual ratio a solve must reach
   int        refine_max_steps       = 10;    // refinement steps it gets for that
   double     refine_pivot_u         = 1e-6;  // Control::pivot_u from the first stalled refinement on
+  // Feature 6, equilibration scaling where unscaled pivoting breaks down; see
+  // IpmSession. Independent of refine.
+  bool       rescue_scaling         = false;
 };
 
 enum class IpmFactorStatus { Ok, WrongInertia, Singular, Error };
@@ -203,18 +206,7 @@ struct IpmStats {
 ///    scaling belongs to the threshold: without it the higher one runs into
 ///    delay cascades on badly scaled KKT systems. The inertia may then differ
 ///    from the one factor() reported: handled as for a contradicted scalar
-///    factor (Feature 4);
-///  - a caller that raises Control::pivot_u itself, above the one the history
-///    began with, gets the equilibration scaling too (IPOPT raises ma97_u
-///    after a refinement that fails, and leaves the scaling as it was). This
-///    holds in Auto also after the session stopped refining.
-///  - a factorization that stops at Control::cascade_stop_ratio is run once
-///    more with the equilibration scaling before it is reported singular: the
-///    delays often come from the scaling, and the shift a caller adds to a
-///    singular matrix does not help then. If that gives a factor, the history
-///    keeps the scaling. If it stops too (a matrix with a large null space),
-///    no later stop of the history is retried. Holds in Auto also after the
-///    session stopped refining.
+///    factor (Feature 4).
 /// IpmRefine::Auto starts like On and decides once, from the right-hand sides
 /// of the first factors. A caller that refines follows every solve with one
 /// for its residual on the same factor, which after a refined solve is tiny.
@@ -232,6 +224,20 @@ struct IpmStats {
 /// mode): every full solve with a static-path factor (FactorKeep::
 /// static_path) is refined the same way, against the factored values, to
 /// Control::refine_omega_target (the backward-error trigger).
+///
+/// Feature 6, IpmControl::rescue_scaling: equilibration scaling where
+/// pivoting without it breaks down. It is independent of Feature 5 and does
+/// nothing to a history that meets neither case:
+///  - a caller that raises Control::pivot_u above the one the history began
+///    with gets the scaling too (IPOPT raises ma97_u after a refinement that
+///    fails, and leaves the scaling as it was);
+///  - a factorization that stops at Control::cascade_stop_ratio is run once
+///    more with the scaling before it is reported singular: the delays often
+///    come from the scaling, and the shift a caller adds to a singular matrix
+///    does not help then. If that gives a factor, the history keeps the
+///    scaling. If it stops too (a matrix with a large null space), no later
+///    stop of the history is retried.
+/// Not for positive definite matrices or in the static modes.
 class IpmSession {
  public:
   /// Store the pattern (lower CSC; its own values are ignored) and start a

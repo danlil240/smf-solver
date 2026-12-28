@@ -1,8 +1,23 @@
 # Refined solves for IPOPT with `fast_step_computation=yes`
 
 Date: 2026-12-28
-Code: `IpmControl::refine` (`ipm_session.hpp`), `SMF_IPM_REFINE` in the MA97 plugin
+Code: `IpmControl::refine` and `rescue_scaling` (`ipm_session.hpp`), `SMF_IPM_REFINE` and `SMF_IPM_RESCALE` in the MA97 plugin
 Machine: 4 cores of a 2.3 GHz Xeon (cloud VM), one thread per run, OpenBLAS, IPOPT 3.14 from the CasADi 3.8.2 wheel
+
+## Decision
+
+The refinement is off by default (`SMF_IPM_REFINE=auto` turns it on). The scaling rules further down are on
+(`SMF_IPM_RESCALE=off` turns them off). Both were one switch, on by default, when the numbers below were measured, so
+"after" means `auto` with the scaling.
+
+What decided it is a larger test by the maintainer of AeroSandbox (#143): `main` at 7a22ef9 on AeroSandbox 5.0, option
+set to `yes`, one thread, 16 to 144 starts per problem. With `auto` the same problems were solved, but the time per
+iteration rose by 3 to 7% on climb and solar problems, 16 to 21% on a point-mass trajectory, 24 to 27% on the flip at
+2,000 points and 1.6 to 2.1 times on the flip at 5,000 points. There the iterations fell, but the median CPU time over
+144 starts was 22% higher than with 0.3.5. The 16 starts below were too few to see that.
+
+With `no`, the rule for a raised threshold did what it should on that machine too: starts of the flip at 5,000 points
+with "singular" reports went from 29 to 2 of 144, and the median CPU time from 10.6 s to 8.8 s.
 
 ## Summary
 
@@ -102,6 +117,9 @@ The flip has no such stop at IPOPT's default threshold (96 starts, option `yes`)
 | | after | 0 | 0 | 12 (12 s) | 3.3 s | 6.2 s |
 
 All 96 runs were solved. At the default threshold 26 of 26 starts take the same iterations with and without the change.
+
+The same test without the refinement (today's default), option `yes`, 60 further starts: 272 stops with
+`SMF_IPM_RESCALE=off` and none with it on, mean CPU time 9.0 s and 2.7 s, 59 of 60 solved either way.
 
 - The first cascade is still paid for: about a second here before it stops.
 - A matrix that is singular whatever the scaling (a zero Hessian) costs one more stopped factorization per solve.

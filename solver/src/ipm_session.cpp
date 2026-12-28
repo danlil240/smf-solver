@@ -764,7 +764,7 @@ void IpmSession::equilibrate(Control& ctrl) {
 }
 
 bool IpmSession::may_equilibrate() const {
-  return ipm_.refine != IpmRefine::Off && ipm_.static_mode == StaticMode::Off &&
+  return ipm_.rescue_scaling && ipm_.static_mode == StaticMode::Off &&
          factor_ctrl_.matrix_type != MatrixType::RealSymmetricPositiveDefinite;
 }
 

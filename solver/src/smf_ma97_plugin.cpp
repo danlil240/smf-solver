@@ -194,9 +194,11 @@ struct SmfFkeep
 //                        the held-out outcome gate (new failures, iterations).
 //   SMF_IPM_STATIC_ZERO=1  static pivots count as zero eigenvalues instead of
 //                        by the hybrid rule (IpmControl::static_as_zero), default 0.
-//   SMF_IPM_REFINE=off|auto|on  refined solves (Feature 5), default auto: past
-//                        the first few factors only when IPOPT does not refine
-//                        its steps itself (fast_step_computation).
+//   SMF_IPM_REFINE=off|auto|on  refined solves (Feature 5), default off. auto:
+//                        past the first few factors only when IPOPT does not
+//                        refine its steps itself (fast_step_computation).
+//   SMF_IPM_RESCALE=off  no equilibration scaling after a raised threshold or
+//                        a delay cascade (Feature 6), default on.
 // The plugin's IpmControl: smf::ipopt_plugin_ipm_control()
 // (smf/ipopt_plugin_control.hpp), shared with bench_replay's ipopt-plugin
 // track, reads the variables above.
@@ -581,6 +583,7 @@ static std::string analyse_options(const ma97_control_d* ctrl, int base, const s
     smf::append_option(s, ipm.static_as_zero);
     smf::append_option(s, ipm.scalar_shift);
     smf::append_option(s, ipm.refine);
+    smf::append_option(s, ipm.rescue_scaling);
     return s;
 }
 
@@ -1043,7 +1046,7 @@ extern "C"
 
         // A delay cascade stopped at Control::cascade_stop_ratio
         // (kPluginCascadeStopRatio), with equilibration too when the session
-        // may use it (IpmControl::refine): no factor, and the session refuses a
+        // may use it (IpmControl::rescue_scaling): no factor, and the session refuses a
         // solve with it. Reported as MA97's singular warning (flag 7): IPOPT
         // then raises its regularization and refactors without solving.
         // A KKT matrix with a large null space (a zero Hessian on variables
