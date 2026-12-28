@@ -51,8 +51,11 @@ constexpr double kReuseOmegaFloor = 1e-14;
 
 // `values` in the cleaned entry order of ak.
 std::vector<double> cleaned_values(const AnalysisKeep &ak, const FactorValues &values) {
-  if (!values.original_layout || ak.orig_to_clean_idx.empty())
-    return std::vector<double>(values.data, values.data + values.size);
+  if (!values.original_layout || ak.orig_to_clean_idx.empty()) {
+    std::vector<double> same(values.data, values.data + values.size);
+    for (double &v : same) v = 0.0 + v;  // -0.0 becomes 0.0, as in the sums below
+    return same;
+  }
   if (values.size != ak.orig_to_clean_idx.size()) return {};
   std::vector<double> cv(ak.cleaned.row_idx.size(), 0.0);
   for (std::size_t k = 0; k < values.size; ++k) {

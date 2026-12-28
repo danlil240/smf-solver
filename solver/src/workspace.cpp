@@ -126,6 +126,12 @@ bool resolve_factor_values(const AnalysisKeep &ak, const CscLower &updated,
            updated.values.size() == ak.cleaned.row_idx.size();
 }
 
+// out[b, e) = the values in the cleaned layout with the bits a zero-fill and
+// add gives, as an input with a cleaning map gets them: -0.0 becomes 0.0.
+static void store_values(const double *v, double *out, std::size_t b, std::size_t e) {
+    for (std::size_t k = b; k < e; ++k) out[k] = 0.0 + v[k];
+}
+
 ErrorCode map_values_to_permuted(const AnalysisKeep &ak, const FactorValues &values,
                                  NumericWorkspace &ws, bool need_clean, double *max_abs,
                                  bool perm_later, int threads) {
@@ -225,7 +231,7 @@ ErrorCode map_values_to_permuted(const AnalysisKeep &ak, const FactorValues &val
             ws.clean_values.resize(nv);
             double *cv = ws.clean_values.data();
             parallel_ranges(ws, T, nv, 0, [&](int, std::size_t b, std::size_t e) {
-                std::copy(uv + b, uv + e, cv + b);
+                store_values(uv, cv, b, e);
             });
         }
         return ErrorCode::Success;
@@ -251,9 +257,9 @@ ErrorCode map_values_to_permuted(const AnalysisKeep &ak, const FactorValues &val
             }
         }
     } else {
-        if (need_clean) ws.clean_values.assign(uv, uv + nv);
+        if (need_clean) store_values(uv, ws.clean_values.data(), 0, nv);
         if (ak.orig_to_perm_idx.empty()) {
-            std::copy(uv, uv + nv, pv);
+            store_values(uv, pv, 0, nv);
         } else if (perm_nnz == nv) {
             // The cleaned pattern has no duplicates: one entry per slot, so
             // ranges never share a slot (each still adds to its 0.0 as before).

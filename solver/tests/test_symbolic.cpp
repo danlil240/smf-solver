@@ -10,8 +10,11 @@
 #include "smf/ordering.hpp"
 #include "smf/supernode.hpp"
 #include "kkt_test_matrices.hpp"
+#include "smf/workspace.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <bit>
+#include <cstdint>
 #include <numeric>
 #include <filesystem>
 #include <random>
@@ -543,6 +546,64 @@ TEST(Symbolic, CopiesOnAThreadGiveTheSerialKeep) {
         EXPECT_EQ(b->input_clean, !unsorted);
         EXPECT_EQ(b->cleaned.n, A.n);
         expect_same_keep(*a, *b);
+    }
+}
+
+// A clean input carries no maps of its own (orig_* empty). Its values still
+// reach the factorization with the bits of a zero-fill and add, as those of
+// an input with maps do: a stored -0.0 becomes 0.0.
+TEST(Symbolic, CleanInputValuesMapLikeZeroFillAndAdd) {
+    const auto bits = [](const std::vector<double> &v) {
+        std::vector<std::uint64_t> b;
+        for (const double x : v) b.push_back(std::bit_cast<std::uint64_t>(x));
+        return b;
+    };
+    for (const bool identity : {false, true}) {
+        // Tridiagonal (kept in its order) or a 5-point grid (permuted).
+        const Int n = 3600, step = identity ? 1 : 60;
+        CscLower A;
+        A.n = n;
+        A.col_ptr.push_back(0);
+        for (Int j = 0; j < n; ++j) {
+            const auto put = [&A](Int i, double v) {
+                A.row_idx.push_back(i);
+                A.values.push_back(A.values.size() % 7 == 3 ? -0.0 : v);
+            };
+            put(j, j % 3 == 0 ? -4.5 : 4.0);
+            if (j + 1 < n && (identity || (j + 1) % step != 0)) put(j + 1, -1.0);
+            if (!identity && j + step < n) put(j + step, -1.0);
+            A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+        }
+        Control ctrl;
+        ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+        Info info;
+        Solver solver;
+        const auto ak = solver.analyse(A, ctrl, info);
+        ASSERT_NE(ak, nullptr);
+        ASSERT_TRUE(ak->input_clean);
+        ASSERT_TRUE(ak->orig_to_clean_idx.empty());
+        ASSERT_EQ(ak->orig_to_perm_idx.empty(), identity);
+        const std::size_t nnz = A.values.size();
+        std::vector<double> clean(nnz, 0.0), perm(nnz, 0.0);
+        for (std::size_t k = 0; k < nnz; ++k) {
+            clean[k] += A.values[k];
+            perm[identity ? k : static_cast<std::size_t>(ak->orig_to_perm_idx[k])] += A.values[k];
+        }
+        ASSERT_NE(bits(clean), bits(A.values)) << "premise: the input stores -0.0";
+        for (const bool original : {true, false})
+            for (const int threads : {1, 3}) {
+                const FactorValues v{A.values.data(), nnz, original};
+                NumericWorkspace ws;
+                double m = 0.0;
+                ASSERT_EQ(map_values_to_permuted(*ak, v, ws, false, &m, false, threads), ErrorCode::Success);
+                EXPECT_EQ(bits(ws.perm_values), bits(perm)) << "identity " << identity;
+                EXPECT_EQ(m, 4.5);
+                ASSERT_EQ(map_values_to_permuted(*ak, v, ws, true, &m, false, threads), ErrorCode::Success);
+                EXPECT_EQ(bits(ws.perm_values), bits(perm)) << "identity " << identity;
+                EXPECT_EQ(bits(ws.clean_values), bits(clean)) << "identity " << identity;
+                ASSERT_EQ(map_values_to_permuted(*ak, v, ws, true, &m, true, threads), ErrorCode::Success);
+                EXPECT_EQ(bits(ws.clean_values), bits(clean)) << "identity " << identity;
+            }
     }
 }
 
