@@ -415,12 +415,22 @@ struct Control {
     // counts), the matrix is factored again with everything below that
     // threshold taken as zero (twice the factor time), unless that would also
     // take genuine tiny pivots (1e15 leaves a -1e-15 beside it), or make the
-    // factorization fail (continue_on_singular off), and the first one solves
-    // a test system. The dependent constraints are then zero pivots
-    // (Info::num_zero). 0 turns this off. Not used with
+    // factorization fail (continue_on_singular off), or only correct the count
+    // (exact_zero_pivots off), and the first one solves a test system. The
+    // dependent constraints are then zero pivots (Info::num_zero). 0 turns
+    // this off. Not used with
     // static pivots, by the tree_parallel engine, or by the IPOPT plugin and
     // smf_ipm_*, where ma97_small and `small` alone decide.
     double         zero_pivot_tol = 1e-13;
+    // With continue_on_singular: factor again also when the first factor
+    // solves the test system, so that Info::num_zero counts the dependent
+    // constraints and the status is Singular. Within 1% at pivot_u = 0.01 on
+    // constraints that are mixtures of others; at 1e-8 it can still miss many.
+    // false: keep a first factor that solves, as with continue_on_singular
+    // off. CurlCurl_1 then takes half the factor time, but reports no zero
+    // pivots, not 28,587, and Success. For a caller that needs neither the
+    // rank nor a bounded solution when the system has none.
+    bool           exact_zero_pivots = true;
     // Static pivoting (PARDISO-style), off at 0: indefinite fronts never
     // delay; a column with no acceptable 1x1/2x2 pivot is taken as a 1x1
     // pivot, its |d| raised to static_pivot_tol * max|A| if smaller. The

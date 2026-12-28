@@ -309,6 +309,13 @@ public:
         // A singular matrix is factorized to the end and its answer checked
         // by the harness, as for the other solvers (see factor()).
         ctrl_.continue_on_singular = true;
+        // With continue_on_singular off, the library's default, a first
+        // factor with rounding-error pivots that solves is kept. It is on
+        // here only for the harness to get a factor to judge, so it must not
+        // add a second factorization that the default would not make.
+        // SMF_BENCH_EXACT_ZERO_PIVOTS=1 allows it.
+        const char *ez = std::getenv("SMF_BENCH_EXACT_ZERO_PIVOTS");
+        ctrl_.exact_zero_pivots = ez != nullptr && ez[0] == '1';
         // SMF_BENCH_REFINE_ALWAYS=1: refine every solve, not only after
         // static pivots (refinement experiments).
         const char *ra = std::getenv("SMF_BENCH_REFINE_ALWAYS");
