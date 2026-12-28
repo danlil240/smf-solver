@@ -124,7 +124,9 @@ public:
         id_.icntl[1] = -1;  // ICNTL(2)
         id_.icntl[2] = -1;  // ICNTL(3)
         id_.icntl[3] = 0;   // ICNTL(4): no messages
-        id_.icntl[23] = 1;  // ICNTL(24): detect null pivots -> INFOG(28)
+        // ICNTL(24) stays at its default 0: with null-pivot detection on, MUMPS
+        // treats tiny pivots of a nonsingular matrix as null and loses accuracy.
+        id_.icntl[23] = 0;  // ICNTL(24)
         // IPOPT's MUMPS interface default mumps_pivtol (CNTL(1)).
         if (track_ == "ipopt") id_.cntl[0] = 1e-6;
 
@@ -163,7 +165,7 @@ public:
         id_.job = 2;
         const auto t0 = Clock::now();
         dmumps_c(&id_);
-        for (int retry = 0; retry < 4 && (id_.infog[0] == -8 || id_.infog[0] == -9); ++retry) {
+        for (int retry = 0; retry < 9 && (id_.infog[0] == -8 || id_.infog[0] == -9); ++retry) {
             id_.icntl[13] = std::max<MUMPS_INT>(2 * id_.icntl[13], 100);  // ICNTL(14)
             dmumps_c(&id_);
         }
