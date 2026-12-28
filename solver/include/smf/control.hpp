@@ -19,7 +19,7 @@ struct Control {
     // rule's explicit zeros take the factor over it, analyse() merges again
     // with Amalgamation::Smf, then without any merge, and keeps the first
     // tree that fits (Info::amalgamation_reduced). Si34H36: 5.85e8 entries
-    // with CostModel, 4.99e8 without merges, limit 5.37e8.
+    // with CostModel, 5.02e8 with Smf, 5.00e8 without merges, limit 5.37e8.
     LongInt        max_factor_entries = kMaxFactorStorageEntries;
     // OrderingMethod::UserSupplied: user_perm[new] = old, length n, in
     // original index order; read by analyse() (null or not a permutation
