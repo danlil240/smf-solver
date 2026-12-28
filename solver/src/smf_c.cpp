@@ -214,6 +214,9 @@ int smf_factor(smf_analysis_t analysis,
             if (info.status == smf::ErrorCode::IllegalValue) {
                 return SMF_ERR_INVALID_ARG;
             }
+            if (info.status == smf::ErrorCode::AllocationError) {
+                return SMF_ERR_INTERNAL;
+            }
             if (fs == smf::FactorStatus::Singular ||
                 fs == smf::FactorStatus::NotPositiveDefinite) {
                 return SMF_ERR_SINGULAR;
@@ -460,6 +463,7 @@ static bool validate_and_apply_ipm_control(const smf_ipm_control_t* c,
                           : smf::MatrixType::RealSymmetricIndefinite;
     out.pivot_u = c->u;
     out.small_pivot = c->small;
+    out.zero_pivot_tol = 0.0;  // `small` is the zero threshold
     out.nemin = c->nemin;
     out.factor_memory_multiplier = c->multiplier;
     out.continue_on_singular = (c->continue_on_singular != 0);

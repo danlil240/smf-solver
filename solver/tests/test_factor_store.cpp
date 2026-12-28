@@ -7,7 +7,9 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <utility>
+#include <vector>
 
 using namespace smf;
 
@@ -140,6 +142,47 @@ TEST(FactorStore, ReservationFailureFallsBackToDetached) {
 #endif
 }
 
+// Limited address space: a refused range is tried again smaller, and taken
+// only with as much left free. The reduced range is kept between
+// factorizations; a slice that outgrows it still falls back to private memory.
+TEST(FactorStore, RefusedReservationRetriesSmaller) {
+    const auto limit = [](const char *bytes) {
+#ifdef _WIN32
+        _putenv_s("SMF_TEST_STORE_MAX_RESERVE", bytes);
+#else
+        if (*bytes) setenv("SMF_TEST_STORE_MAX_RESERVE", bytes, 1);
+        else unsetenv("SMF_TEST_STORE_MAX_RESERVE");
+#endif
+    };
+    // 4 slices of 1 MiB asked, with 0.75 MiB to stay free, and 3 MiB at most:
+    // 9/16 of the request (4 * 0.5625 + 0.75 = 3) is the first step that fits.
+    constexpr std::size_t want = kMiB / sizeof(double);
+    limit("3145728");
+    FactorStore<double> exact;
+    EXPECT_FALSE(exact.reserve_slices(4, want));  // not asked for less
+    FactorStore<double> s;
+    ASSERT_TRUE(s.reserve_slices(4, want, true));
+    EXPECT_EQ(s.slice_offset(1), want / 16 * 9);
+    const double *base = s.data();
+    for (int t = 0; t < 4; ++t) ASSERT_TRUE(s.slice(t).grow(want / 2));
+    EXPECT_TRUE(s.all_attached());
+    s.slice(3).data()[0] = 7.0;
+    const FactorStore<double> copy(s);
+    EXPECT_EQ(copy.data()[copy.slice_offset(3)], 7.0);
+    ASSERT_TRUE(s.reserve_slices(4, want, true));  // next factorization: kept
+    EXPECT_EQ(s.data(), base);
+    EXPECT_EQ(s.used(), 0u);
+    ASSERT_TRUE(s.slice(1).grow(want / 4 * 3));
+    EXPECT_TRUE(s.slice(1).detached());
+    limit("1048576");  // not even the smallest step fits: private memory
+    FactorStore<double> none;
+    EXPECT_FALSE(none.reserve_slices(4, want, true));
+    limit("");
+    ASSERT_TRUE(s.reserve_slices(4, want, true));  // outgrown: asked in full again
+    ASSERT_TRUE(s.slice(1).grow(want));
+    EXPECT_TRUE(s.all_attached());
+}
+
 // A one-slice store whose slice outgrows its reservation (the serial engine's
 // factor when delays exceed the reserved 4x prediction): data() is the
 // slice's new memory, so offsets from data() stay valid without a regather.
@@ -261,4 +304,41 @@ TEST(FactorStore, NewRequestIgnoresStillDetachedOutgrowth) {
     EXPECT_FALSE(s.slice(0).detached());
     ASSERT_TRUE(s.slice(0).grow(100000));
     EXPECT_TRUE(s.slice(0).detached());  // not a 125000-element reservation
+}
+
+// No memory for the array the slices are gathered into: bad_alloc, and the
+// slices keep their values. The same for the other ways to grow a store.
+TEST(FactorStore, OutOfMemoryThrows) {
+    const auto env = [](const char *name, const char *value) {
+#ifdef _WIN32
+        _putenv_s(name, value);
+#else
+        if (*value) setenv(name, value, 1);
+        else unsetenv(name);
+#endif
+    };
+    env("SMF_TEST_STORE_FAIL_RESERVE", "1");
+    FactorStore<double> s;
+    EXPECT_FALSE(s.reserve_slices(2, 1000));
+    ASSERT_TRUE(s.slice(0).grow(500));
+    ASSERT_TRUE(s.slice(1).grow(500));
+    for (std::size_t k = 0; k < 500; ++k) s.slice(1).data()[k] = static_cast<double>(k);
+    env("SMF_TEST_STORE_FAIL_PRIVATE", "10000");  // the slices took 8000 bytes each
+    EXPECT_THROW(s.regather(), std::bad_alloc);
+    EXPECT_THROW(s.resize(2000), std::bad_alloc);
+    EXPECT_EQ(s.used(), 1000u);
+    EXPECT_EQ(s.slice(1).data()[499], 499.0);
+    FactorStore<double> one;
+    EXPECT_THROW(one.assign(1000, 1.0), std::bad_alloc);
+    EXPECT_THROW(one = std::vector<double>(1000, 1.0), std::bad_alloc);
+    one.assign(400, 1.0);
+    const std::vector<double> more(700, 2.0);
+    EXPECT_THROW(one.insert(one.end(), more.begin(), more.end()), std::bad_alloc);
+    env("SMF_TEST_STORE_FAIL_PRIVATE", "");
+    s.regather();
+    EXPECT_EQ(s.data()[999], 499.0);
+    env("SMF_TEST_STORE_FAIL_PRIVATE", "10000");
+    EXPECT_THROW(FactorStore<double> copy(s), std::bad_alloc);
+    env("SMF_TEST_STORE_FAIL_PRIVATE", "");
+    env("SMF_TEST_STORE_FAIL_RESERVE", "");
 }

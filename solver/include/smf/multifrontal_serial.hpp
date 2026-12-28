@@ -8,6 +8,7 @@
 #include "smf/factor_posdef.hpp"
 #include "smf/types.hpp"
 #include "smf/workspace.hpp"
+#include <vector>
 
 namespace smf {
 
@@ -34,6 +35,9 @@ struct SerialFactorStats {
   int plan_from_realized = 0;
   int factor_store_regathers = 0;  // Info::factor_store_regathers
   int two_by_two_pivots = 0;       // Info::two_by_two_pivots
+  // Supernodes whose fronts have a vanishing_pivot() by
+  // NumericWorkspace::tiny_pivot_below, in no particular order.
+  std::vector<Int> tiny_pivot_fronts;
   int solve_layout_reused = 0;     // Info::solve_layout_reused
   // Subtree engine phases in seconds (0 when serial): 1 the subtrees, 2 the top
   // part (task DAG), 3 the gather of the per-thread factors.

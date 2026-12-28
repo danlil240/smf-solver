@@ -341,6 +341,7 @@ FactorStatus factor_posdef(const AnalysisKeep &keep, const FactorValues &values,
   info.factor_store_regathers = 0;
   info.two_by_two_pivots = 0;
   info.solve_layout_reused = 0;
+  info.roundoff_refactors = 0;
   info.subtree_seconds = 0.0;
   info.top_seconds = 0.0;
   info.gather_seconds = 0.0;

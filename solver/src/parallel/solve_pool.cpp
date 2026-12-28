@@ -15,10 +15,11 @@ inline void cpu_relax() { solve_pool_relax(); }
 
 std::atomic<long long> g_threads_started{0};
 
-// Runs one thread's share of a job. An exception cannot propagate: the other
-// threads still run the job on the caller's stack (and wait on its mutexes),
-// which unwinding would destroy. Fail fast, as an exception escaping a plain
-// std::thread did before the pool.
+// Runs one thread's share of a job. A job that can fail catches its own
+// exceptions (the factorization's do) and tells the other threads. One that
+// escapes a job cannot propagate: the other threads still run the job on the
+// caller's stack (and wait on its mutexes), which unwinding would destroy.
+// Fail fast, as an exception escaping a plain std::thread did before the pool.
 inline void run_share(const std::function<void(int)> &job, int tid) noexcept {
     try {
         job(tid);
@@ -41,15 +42,24 @@ template <class Pred> bool spin_until(Pred ready) {
 SolvePool::SolvePool(int threads) {
     const int extra = threads > 1 ? threads - 1 : 0;
     workers_.reserve(static_cast<std::size_t>(extra));
-    for (int t = 1; t <= extra; ++t) {
-        workers_.emplace_back(&SolvePool::worker, this, t);
-        g_threads_started.fetch_add(1, std::memory_order_relaxed);
+    try {
+        for (int t = 1; t <= extra; ++t) {
+            workers_.emplace_back(&SolvePool::worker, this, t);
+            g_threads_started.fetch_add(1, std::memory_order_relaxed);
+        }
+    } catch (...) {
+        // No memory (or no thread) for all of them: end the started ones, or
+        // destroying their std::thread objects would end the process.
+        stop_workers();
+        throw;
     }
 }
 
 long long SolvePool::threads_started() { return g_threads_started.load(std::memory_order_relaxed); }
 
-SolvePool::~SolvePool() {
+SolvePool::~SolvePool() { stop_workers(); }
+
+void SolvePool::stop_workers() {
     {
         std::lock_guard<std::mutex> lk(mtx_);
         stop_ = true;

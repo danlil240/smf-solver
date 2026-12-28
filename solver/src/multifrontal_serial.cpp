@@ -24,6 +24,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <thread>
 #include <utility>
@@ -68,19 +69,31 @@ struct TreeParallelBuffers {
     std::mutex mtx;
     std::vector<std::pair<std::size_t, std::unique_ptr<double[]>>> free;
     std::unique_ptr<double[]> acquire(std::size_t need, std::size_t &cap) {
+      std::unique_ptr<double[]> outgrown;
       {
         std::lock_guard<std::mutex> lk(mtx);
-        std::size_t best = free.size();
-        for (std::size_t i = 0; i < free.size(); ++i)
+        std::size_t best = free.size(), largest = free.size();
+        for (std::size_t i = 0; i < free.size(); ++i) {
           if (free[i].first >= need && (best == free.size() || free[i].first < free[best].first))
             best = i;
+          if (largest == free.size() || free[i].first > free[largest].first) largest = i;
+        }
         if (best < free.size()) {
           cap = free[best].first;
           auto buf = std::move(free[best].second);
           free.erase(free.begin() + static_cast<std::ptrdiff_t>(best));
           return buf;
         }
+        // None is large enough: the largest one goes before the new one
+        // comes, so there are never more buffers than blocks live at once.
+        // Up the tree blocks grow, and every smaller buffer kept would stay
+        // unused for the rest of the factorization.
+        if (largest < free.size()) {
+          outgrown = std::move(free[largest].second);
+          free.erase(free.begin() + static_cast<std::ptrdiff_t>(largest));
+        }
       }
+      outgrown.reset();  // outside the lock: returning pages takes time
       cap = need;
       return std::unique_ptr<double[]>(new double[need]);
     }
@@ -1075,6 +1088,10 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
       if (tag == -1) Lc[c - 1] = d10;
     }
     diag.resize(static_cast<std::size_t>(de - diag.data()));
+    if (ws.tiny_pivot_below > 0.0 &&
+        std::any_of(diag.begin() + static_cast<std::ptrdiff_t>(diag0), diag.end(),
+                    [&](const DiagSolveEntry &e) { return vanishing_pivot(e, ws.tiny_pivot_below); }))
+      st.tiny_pivot_fronts.push_back(s);
     copy_tags(tags, fkeep.pivot_types[si], static_cast<std::size_t>(p_store));
   }
   fkeep.factor_col_ptr[si] = static_cast<LongInt>(P.fo);
@@ -1171,6 +1188,8 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
 
 void add_stats(SerialFactorStats &to, const SerialFactorStats &from) {
   to.two_by_two_pivots += from.two_by_two_pivots;
+  to.tiny_pivot_fronts.insert(to.tiny_pivot_fronts.end(), from.tiny_pivot_fronts.begin(),
+                              from.tiny_pivot_fronts.end());
   to.inertia.positive += from.inertia.positive;
   to.inertia.negative += from.inertia.negative;
   to.inertia.zero += from.inertia.zero;
@@ -1348,6 +1367,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
   // f^2 p, tree_view's unit) for plan_is_serial.
   std::size_t max_f = 1;
   std::size_t max_work = 1;
+  std::size_t cb_values_peak = 0, cb_rows_peak = 0;
   std::size_t pred_factor = 0;
   std::size_t pred_rows = 0;
   double tree_work = 0.0;
@@ -1403,8 +1423,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         ws.cb_size[si] = 0;
       }
     }
-    reserve_plan(ws.cb_values, vpeak);
-    reserve_plan(ws.cb_rows, rpeak);
+    cb_values_peak = vpeak;
+    cb_rows_peak = rpeak;
   }
   // Front costs price only trees the flops model sends to one thread (below
   // its floor: many tiny fronts, PGLib's shape). Above it the fitted flops
@@ -1418,10 +1438,6 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
   }
 
   if (ws.row_pos.size() != n) ws.row_pos.assign(n, -1);
-  reserve_plan(ws.front_rows, max_f);
-  reserve_plan(ws.child_map, max_f);
-  reserve_plan(ws.pivot_tags, max_f);
-  reserve_plan(ws.kernel_work, max_work);
 
   // The FactorKeep's factor: slices reserved for 4x the predicted factor plus
   // the largest front each (delays grow fronts; past it a slice moves to
@@ -1439,8 +1455,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
   FactorSlice<double> *fv_slice = nullptr;
   FactorSlice<Int> *sri_slice = nullptr;
   const auto bind_store = [&](int slices) {
-    fkeep.factor_values.reserve_slices(slices, fv_cap);
-    fkeep.solve_row_indices.reserve_slices(slices, sri_cap);
+    fkeep.factor_values.reserve_slices(slices, fv_cap, /*allow_less=*/true);
+    fkeep.solve_row_indices.reserve_slices(slices, sri_cap, /*allow_less=*/true);
     fv_slice = &fkeep.factor_values.slice(0);
     sri_slice = &fkeep.solve_row_indices.slice(0);
   };
@@ -1718,6 +1734,16 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     bind_store(threads);
   }
   if (threads <= 1) {
+    // The serial pass's stack and scratch. The tree-parallel passes have
+    // their own (TreeParallelBuffers::Thread), and resize() writes zeros to
+    // every page, so these are sized only where they are used: on a large 3D
+    // problem the stack alone is a fifth of the factor.
+    reserve_plan(ws.cb_values, cb_values_peak);
+    reserve_plan(ws.cb_rows, cb_rows_peak);
+    reserve_plan(ws.front_rows, max_f);
+    reserve_plan(ws.child_map, max_f);
+    reserve_plan(ws.pivot_tags, max_f);
+    reserve_plan(ws.kernel_work, max_work);
     if (det_tc != nullptr) {
       if (!ws.tree_par) ws.tree_par = std::make_shared<TreeParallelBuffers>();
       main.tiles = &ws.tree_par->serial_tiles;
@@ -1782,8 +1808,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         P.sri = &fkeep.solve_row_indices.slice(t);
       } else {
         if (b.fv.slices() == 0) {  // once: reserved like the FactorKeep's
-          b.fv.reserve_slices(1, fv_cap);
-          b.sri.reserve_slices(1, sri_cap);
+          b.fv.reserve_slices(1, fv_cap, /*allow_less=*/true);
+          b.sri.reserve_slices(1, sri_cap, /*allow_less=*/true);
         }
         P.fv = &b.fv.slice(0);
         P.sri = &b.sri.slice(0);
@@ -1840,6 +1866,15 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       BlasIdleScope idle;
       const std::function<void(int)> job(std::cref(fn));
       ws.ensure_pool(threads).run(job, /*workers_count_blas=*/false);
+    };
+
+    // Out of memory on a worker: every thread stops, as for a front's error,
+    // and the call returns AllocationError. Nothing may be thrown out of a
+    // pool job (SolvePool). Everything a front allocates, its own thread
+    // allocates before or after the front's parallel sections, whose tasks
+    // allocate nothing: no thread is left waiting for the one that failed.
+    const auto out_of_memory = [&failed] {
+      failed.store(static_cast<int>(ErrorCode::AllocationError));
     };
 
     // Phase 1: subtrees (budget regions, or partition_tasks' tasks of
@@ -1920,17 +1955,21 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
           node_budget[static_cast<std::size_t>(keep.postorder[hi])] = budget;
         subtree_steps[static_cast<std::size_t>(tid)].emplace_back(first_step, P.steps->size());
       };
-      if (own < dealt && running() && claim(own)) run_task(own);
-      while (running()) {
-        const std::size_t i = next.fetch_add(1, std::memory_order_relaxed);
-        if (i >= subtrees.size()) break;
-        run_task(i);
-      }
-      for (std::size_t i = 0; i < dealt && running(); ++i)
-        if (claim(i)) {
-          g_dealt_tasks_taken_over.fetch_add(1, std::memory_order_relaxed);
+      try {
+        if (own < dealt && running() && claim(own)) run_task(own);
+        while (running()) {
+          const std::size_t i = next.fetch_add(1, std::memory_order_relaxed);
+          if (i >= subtrees.size()) break;
           run_task(i);
         }
+        for (std::size_t i = 0; i < dealt && running(); ++i)
+          if (claim(i)) {
+            g_dealt_tasks_taken_over.fetch_add(1, std::memory_order_relaxed);
+            run_task(i);
+          }
+      } catch (const std::bad_alloc &) {
+        out_of_memory();
+      }
     });
     st.subtree_seconds = seconds_since(phase1_start);
     main.growths += static_cast<int64_t>(ws.tree_par->root_values.growths() +
@@ -2041,7 +2080,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         // false stops every thread: an error here, or a stop raised by
         // another thread (an error, or a limit crossed by the counts).
         int &lane = lane_of[static_cast<std::size_t>(tid)];
-        const auto run = [&](Int local, int blas_threads, int) {
+        const auto run_front = [&](Int local, int blas_threads) {
           if (failed.load() != static_cast<int>(ErrorCode::Success)) return false;
           const Int s = top_nodes[static_cast<std::size_t>(local)];
           // The front's rows at most (its children's delays are final), and
@@ -2084,6 +2123,16 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
           if (budget_regions) node_budget[static_cast<std::size_t>(s)] = top_state;
           // The counts above may have raised the stop.
           return failed.load() == static_cast<int>(ErrorCode::Success);
+        };
+        // The failure goes through the scheduler (false), which wakes the
+        // threads that wait for this front.
+        const auto run = [&](Int local, int blas_threads, int) {
+          try {
+            return run_front(local, blas_threads);
+          } catch (const std::bad_alloc &) {
+            out_of_memory();
+            return false;
+          }
         };
         sched.work(tid, run, [&](int) {
           lanes.release(lane);

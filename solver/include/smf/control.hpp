@@ -396,6 +396,23 @@ struct Control {
     // Pivoting
     double         pivot_u       = 0.01;    // threshold pivoting parameter
     double         small_pivot   = 1e-20;   // zero-pivot threshold
+    // Rounding errors are not pivots. Linearly dependent constraints that are
+    // mixtures of others cancel to values around 1e-16, not to exact zeros,
+    // and a factorization that pivots on those can return a wrong solution.
+    // After an indefinite factorization that took tiny pivots (below
+    // zero_pivot_tol times the smallest column maximum of the scaled matrix),
+    // each is compared with the terms it is the difference of: below
+    // zero_pivot_tol times those it is a rounding error. If there are such
+    // pivots (of a 2x2 pivot, what is left after eliminating its largest entry
+    // counts), the matrix is factored again with everything below that
+    // threshold taken as zero (twice the factor time), unless that would also
+    // take genuine tiny pivots (1e15 leaves a -1e-15 beside it), or make the
+    // factorization fail (continue_on_singular off), and the first one solves
+    // a test system. The dependent constraints are then zero pivots
+    // (Info::num_zero). 0 turns this off. Not used with
+    // static pivots, by the tree_parallel engine, or by the IPOPT plugin and
+    // smf_ipm_*, where ma97_small and `small` alone decide.
+    double         zero_pivot_tol = 1e-13;
     // Static pivoting (PARDISO-style), off at 0: indefinite fronts never
     // delay; a column with no acceptable 1x1/2x2 pivot is taken as a 1x1
     // pivot, its |d| raised to static_pivot_tol * max|A| if smaller. The

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <new>
 #include <span>
 #include <vector>
 
@@ -92,6 +93,20 @@ struct LiveMemoryTracker {
   std::atomic<int> throttled_waits{0};
   std::atomic<int> tasks_spawned{0};
   std::atomic<int> coarsened_subtrees{0};
+  // A task ran out of memory: no node is run any more (its ancestors would
+  // read contributions that were never written).
+  std::atomic<bool> out_of_memory{false};
+
+  // In a parallel run: records the failure instead of throwing, so that a
+  // task never unwinds while tasks it created are running.
+  void run_node(const std::function<void(Int)> &fn, Int s) {
+    if (out_of_memory.load(std::memory_order_acquire)) return;
+    try {
+      fn(s);
+    } catch (const std::bad_alloc &) {
+      out_of_memory.store(true, std::memory_order_release);
+    }
+  }
 
   void on_node_complete(Int s,
                         const AnalysisKeep &ak,
@@ -133,13 +148,18 @@ static void execute_subtree_iterative(
     } else {
       const Int finished = nd;
       stk.pop_back();
-      fn(finished);
+      tracker.run_node(fn, finished);
       tracker.on_node_complete(finished, ak, cm);
     }
   }
 }
 
 #ifdef SMF_PARALLEL
+static void costed_task(
+    Int node, int depth, const AnalysisKeep &ak, const CostModel &cm,
+    const ExecutionPolicy &policy, LiveMemoryTracker &tracker,
+    const std::function<void(Int)> &fn) noexcept;
+
 static void costed_task_impl(
     Int node,
     int depth,
@@ -211,7 +231,7 @@ static void costed_task_impl(
           // throttle and cap live contribution tracking to budget while executing children.
           tracker.throttled_waits.fetch_add(1, std::memory_order_relaxed);
           for (Int sc : par_children) {
-            fn(sc);
+            tracker.run_node(fn, sc);
           }
           {
             std::lock_guard<std::mutex> lock(tracker.mtx);
@@ -232,14 +252,27 @@ static void costed_task_impl(
       const int next_depth = depth + 1;
 #pragma omp task firstprivate(child, next_depth)                               \
     shared(ak, cm, policy, tracker, fn) default(none)
-      costed_task_impl(child, next_depth, ak, cm, policy, tracker, fn);
+      costed_task(child, next_depth, ak, cm, policy, tracker, fn);
     }
 
 #pragma omp taskwait
   }
 
-  fn(node);
+  tracker.run_node(fn, node);
   tracker.on_node_complete(node, ak, cm);
+}
+
+// Nothing may be thrown out of an OpenMP task. What costed_task_impl itself
+// allocates, it allocates before it creates a task.
+static void costed_task(
+    Int node, int depth, const AnalysisKeep &ak, const CostModel &cm,
+    const ExecutionPolicy &policy, LiveMemoryTracker &tracker,
+    const std::function<void(Int)> &fn) noexcept {
+  try {
+    costed_task_impl(node, depth, ak, cm, policy, tracker, fn);
+  } catch (const std::bad_alloc &) {
+    tracker.out_of_memory.store(true, std::memory_order_release);
+  }
 }
 #endif // SMF_PARALLEL
 
@@ -279,20 +312,23 @@ TaskScheduleStats run_costed_postorder(
         for (const Int root : roots) {
           if (cm.subtree_flops[static_cast<std::size_t>(root)] <
               policy.min_task_flops) {
-            tracker.coarsened_subtrees.fetch_add(1, std::memory_order_relaxed);
-            execute_subtree_iterative(
-                root, ak, cm, tracker, process_node);
+            // Coarsened: runs the whole subtree in this thread (counted there
+            // unless it is a single node).
+            if (ak.children(root).empty())
+              tracker.coarsened_subtrees.fetch_add(1, std::memory_order_relaxed);
+            costed_task(root, 0, ak, cm, policy, tracker, process_node);
           } else {
             tracker.tasks_spawned.fetch_add(1, std::memory_order_relaxed);
 #pragma omp task firstprivate(root)                                            \
     shared(ak, cm, policy, tracker, process_node) default(none)
-            costed_task_impl(
+            costed_task(
                 root, 0, ak, cm, policy, tracker, process_node);
           }
         }
       }
     }
 
+    if (tracker.out_of_memory.load()) throw std::bad_alloc();
     stats.tasks_spawned = tracker.tasks_spawned.load();
     stats.coarsened_subtrees = tracker.coarsened_subtrees.load();
     stats.peak_live_contrib_bytes = tracker.peak_bytes;

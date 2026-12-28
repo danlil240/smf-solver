@@ -24,8 +24,10 @@
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
+#include <system_error>
 #include <vector>
 
 namespace smf {
@@ -990,6 +992,8 @@ static bool factor_slack(const Solver &solver, const AnalysisKeep &ak, std::vect
   if (!ws.slack_ws) ws.slack_ws = std::make_shared<NumericWorkspace>();
   const Info before = info;
   st = solver.factor(*plan.reduced, std::span<const double>(ws.slack_values), rc, info, fkeep, *ws.slack_ws);
+  // The full matrix needs more memory still.
+  if (st != FactorStatus::Success && info.status == ErrorCode::AllocationError) return true;
   // Only a clean factorization of the reduced matrix stands: the pairs'
   // accumulated updates can make it numerically singular (or fail it
   // otherwise) where the full matrix factors cleanly, so any other outcome
@@ -1178,10 +1182,49 @@ int scalar_solve(const FactorKeep &fkeep, const Control &ctrl, Info &info, doubl
   return 0;
 }
 
+// A factorization that ran out of memory: gives the memory back (the
+// workspace's buffers, which the caller may need to go on) and leaves no
+// factor and nothing half-built for the next factorization to reuse.
+// Allocates nothing.
+FactorStatus out_of_memory(Info &info, FactorKeep &fkeep, NumericWorkspace *ws) {
+  if (ws) *ws = NumericWorkspace{};
+  fkeep.slack.reset();
+  fkeep.scalar.reset();
+  fkeep.scalar_active = false;
+  fkeep.scalar_analysis = 0;
+  fkeep.analysis = nullptr;
+  fkeep.setup_analysis = 0;
+  fkeep.top_layout_gen = 0;
+  fkeep.delay_analysis = 0;
+  fkeep.delay_next = false;
+  fkeep.delay_static = false;
+  fkeep.delay_scale.clear();
+  fkeep.use_banded_spd = false;
+  fkeep.band_factor.clear();
+  fkeep.factor_values.clear();
+  fkeep.solve_row_indices.clear();
+  fkeep.solve_steps.clear();
+  fkeep.solve_subtrees.clear();
+  fkeep.solve_threads = 1;
+  fkeep.solve_speedup = 1.0;
+  fkeep.diag_entries.clear();
+  fkeep.diag_merge.reset();
+  fkeep.inv_diag.clear();
+  fkeep.inv_diag_offset.clear();
+  fkeep.dinv.clear();
+  fkeep.dinv_kind.clear();
+  fkeep.dinv_offset.clear();
+  fkeep.status = FactorStatus::Singular;
+  info.status = ErrorCode::AllocationError;
+  info.factor_status = FactorStatus::Singular;
+  return FactorStatus::Singular;
+}
+
 } // namespace
 
 FactorStatus Solver::factor(const AnalysisKeep &ak_in, const Control &ctrl,
-                            Info &info, FactorKeep &fkeep) const {
+                            Info &info, FactorKeep &fkeep) const try {
+  info.status = ErrorCode::Success;
   info.scaling_used = 0;
   info.delay_rescales = 0;
   info.skip_trial_rescues = 0;
@@ -1217,13 +1260,20 @@ FactorStatus Solver::factor(const AnalysisKeep &ak_in, const Control &ctrl,
       return factor_indef(k, c, info, fkeep, limit, early);
     });
   }
+  if (st != FactorStatus::Success && info.status == ErrorCode::AllocationError)
+    return out_of_memory(info, fkeep, nullptr);
   build_inverse_diag(fkeep, ctrl, info);
   return st;
+} catch (const std::bad_alloc &) {
+  return out_of_memory(info, fkeep, nullptr);
+} catch (const std::system_error &) {  // no memory for a thread's stack
+  return out_of_memory(info, fkeep, nullptr);
 }
 
 FactorStatus Solver::factor(const AnalysisKeep &ak_in, const CscLower &updated,
                             const Control &ctrl, Info &info,
-                            FactorKeep &fkeep, NumericWorkspace &ws) const {
+                            FactorKeep &fkeep, NumericWorkspace &ws) const try {
+  info.status = ErrorCode::Success;
   info.scaling_used = 0;
   info.delay_rescales = 0;
   info.skip_trial_rescues = 0;
@@ -1270,14 +1320,21 @@ FactorStatus Solver::factor(const AnalysisKeep &ak_in, const CscLower &updated,
       return factor_indef(k, updated, c, info, fkeep, ws, limit, early);
     });
   }
+  if (st != FactorStatus::Success && info.status == ErrorCode::AllocationError)
+    return out_of_memory(info, fkeep, &ws);
   build_inverse_diag(fkeep, ctrl, info);
   return st;
+} catch (const std::bad_alloc &) {
+  return out_of_memory(info, fkeep, &ws);
+} catch (const std::system_error &) {  // no memory for a thread's stack
+  return out_of_memory(info, fkeep, &ws);
 }
 
 FactorStatus Solver::factor(const AnalysisKeep &ak_in, std::span<const double> values,
                             const Control &ctrl, Info &info,
-                            FactorKeep &fkeep, NumericWorkspace &ws) const {
+                            FactorKeep &fkeep, NumericWorkspace &ws) const try {
   const FactorValues fv{values.data(), values.size(), true};
+  info.status = ErrorCode::Success;
   info.scaling_used = 0;
   info.delay_rescales = 0;
   info.skip_trial_rescues = 0;
@@ -1311,8 +1368,14 @@ FactorStatus Solver::factor(const AnalysisKeep &ak_in, std::span<const double> v
       return factor_indef(k, fv, c, info, fkeep, ws, limit, early);
     });
   }
+  if (st != FactorStatus::Success && info.status == ErrorCode::AllocationError)
+    return out_of_memory(info, fkeep, &ws);
   build_inverse_diag(fkeep, ctrl, info);
   return st;
+} catch (const std::bad_alloc &) {
+  return out_of_memory(info, fkeep, &ws);
+} catch (const std::system_error &) {  // no memory for a thread's stack
+  return out_of_memory(info, fkeep, &ws);
 }
 
 namespace {

@@ -124,6 +124,22 @@ TEST(FactorStoreEngine, OverflowRegathers) {
     EXPECT_TRUE(same_bits(off.x, on.x));
 }
 
+// Limited address space: the threads' slices get smaller shares, and the
+// factor is still written in place (no gather into a second copy).
+TEST(FactorStoreEngine, LimitedAddressSpaceStaysInPlace) {
+    const CscLower A = grid(200);
+    const Out free_run = fresh(A, base(8, true));
+    ASSERT_GT(free_run.info.threads_used, 1) << "premise: tree-parallel at 8 threads";
+    // 16 times the factor: refused for 8 slices of 4 times the factor each.
+    const auto most = 16 * sizeof(double) * static_cast<std::size_t>(free_run.info.actual_factor_entries);
+    set_env("SMF_TEST_STORE_MAX_RESERVE", std::to_string(most).c_str());
+    const Out on = fresh(A, base(8, true));
+    set_env("SMF_TEST_STORE_MAX_RESERVE", "");
+    ASSERT_EQ(on.status, FactorStatus::Success);
+    EXPECT_EQ(on.info.factor_store_regathers, 0);
+    EXPECT_TRUE(same_bits(free_run.x, on.x));
+}
+
 TEST(FactorStoreEngine, ReservationFailureRegathers) {
     const CscLower A = grid(200);
     const Out off = fresh(A, base(8, false));

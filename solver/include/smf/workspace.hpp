@@ -60,6 +60,9 @@ struct NumericWorkspace {
     std::vector<double> slack_values;
     std::vector<double> clean_values;
     std::vector<double> perm_values;
+    /// Control::zero_pivot_tol: the factorization reports the fronts with a
+    /// pivot below this in SerialFactorStats::tiny_pivot_fronts; 0: off.
+    double tiny_pivot_below = 0.0;
     /// Control::parallel_value_prep: whether the analysis' original-to-
     /// cleaned map hits every cleaned slot at most once (no duplicate input
     /// entries), so its scatter can run over ranges; checked once per analysis.
