@@ -79,6 +79,7 @@ struct smf_analysis_s {
     int                                n;      ///< matrix order (cached)
     std::size_t                        nnz;    ///< entries of the analysed matrix
     smf::Pivoting                      pivoting = smf::Pivoting::Threshold;
+    bool                               check = true;  ///< smf_set_solve_check
 };
 
 struct smf_factor_s {
@@ -87,7 +88,29 @@ struct smf_factor_s {
     int                                neg;    ///< negative eigenvalue count
     int                                zero;   ///< zero     eigenvalue count
     std::unique_ptr<smf::RefineMatrix> refine; ///< static-path refinement matrix
+    /// The factored values in the order of the analysis' cleaned pattern, for
+    /// the accuracy check of full solves (empty: no check). Never written
+    /// after smf_factor: solves of one factor may run concurrently.
+    std::vector<double>                values;
+    std::uint64_t                      analysis_serial = 0; ///< AnalysisKeep::serial of that pattern
 };
+
+// `values` (the caller's entry order) in the order of the analysis' cleaned
+// pattern, duplicates summed. False when the sizes do not fit.
+static bool cleaned_values(const smf::AnalysisKeep& ak, const double* values, std::size_t nnz,
+                           std::vector<double>& out) {
+    if (ak.orig_to_clean_idx.empty()) {
+        out.assign(values, values + nnz);
+    } else {
+        if (ak.orig_to_clean_idx.size() != nnz) return false;
+        out.assign(ak.cleaned.row_idx.size(), 0.0);
+        for (std::size_t k = 0; k < nnz; ++k) {
+            const smf::Int c = ak.orig_to_clean_idx[k];
+            if (c >= 0) out[static_cast<std::size_t>(c)] += values[k];
+        }
+    }
+    return out.size() == ak.cleaned.row_idx.size();
+}
 
 static int map_error(smf::ErrorCode ec) noexcept {
     switch (ec) {
@@ -167,6 +190,14 @@ int smf_set_pivoting(smf_analysis_t analysis, int pivoting) {
     }
 }
 
+int smf_set_solve_check(smf_analysis_t analysis, int enabled) {
+    if (!analysis) {
+        return SMF_ERR_INVALID_ARG;
+    }
+    analysis->check = enabled != 0;
+    return SMF_OK;
+}
+
 int smf_factor(smf_analysis_t analysis,
                const double*  values,
                int            mtype,
@@ -207,28 +238,22 @@ int smf_factor(smf_analysis_t analysis,
             return SMF_ERR_INTERNAL;
         }
 
+        const smf::AnalysisKeep& ak = *analysis->keep;
+        const bool advised = fkeep->static_path && smf::refinement_advised(*fkeep);
+        std::vector<double> cv;
+        if ((advised || analysis->check) && !cleaned_values(ak, values, analysis->nnz, cv)) {
+            if (advised) return SMF_ERR_INTERNAL;
+            cv.clear();  // no check
+        }
         std::unique_ptr<smf::RefineMatrix> refine;
-        if (fkeep->static_path && smf::refinement_advised(*fkeep)) {
-            const smf::AnalysisKeep& ak = *analysis->keep;
-            std::vector<double> cv;
-            if (ak.orig_to_clean_idx.empty()) {
-                cv.assign(values, values + analysis->nnz);
-            } else {
-                if (ak.orig_to_clean_idx.size() != analysis->nnz) {
-                    return SMF_ERR_INTERNAL;
-                }
-                cv.assign(ak.cleaned.row_idx.size(), 0.0);
-                for (std::size_t k = 0; k < analysis->nnz; ++k) {
-                    const smf::Int c = ak.orig_to_clean_idx[k];
-                    if (c >= 0) cv[static_cast<std::size_t>(c)] += values[k];
-                }
-            }
+        if (advised) {
             refine = std::make_unique<smf::RefineMatrix>();
             if (smf::prepare_refine_matrix(ak.cleaned, *refine) != smf::ErrorCode::Success ||
                 cv.size() != refine->slot.size()) {
                 return SMF_ERR_INTERNAL;
             }
             smf::set_refine_values(cv, *refine);
+            cv = {};
         }
 
         auto* h   = new smf_factor_s;
@@ -237,6 +262,8 @@ int smf_factor(smf_analysis_t analysis,
         h->neg    = info.num_negative;
         h->zero   = info.num_zero;
         h->refine = std::move(refine);
+        h->values = std::move(cv);
+        h->analysis_serial = ak.serial;
 
         *out = h;
         return SMF_OK;
@@ -272,20 +299,25 @@ int smf_solve(smf_analysis_t analysis,
                             factor->refine->n == analysis->n;
         const std::size_t len = static_cast<std::size_t>(analysis->n > 0 ? analysis->n : 0) *
                                 static_cast<std::size_t>(nrhs);
+        const bool check = !refine && !factor->values.empty() && sjob == smf::SolveJob::Full &&
+                           factor->analysis_serial == analysis->keep->serial;
         std::vector<double> b;
-        if (refine) b.assign(rhs, rhs + len);
+        if (refine || check) b.assign(rhs, rhs + len);
 
+        smf::SolveWorkspace ws;
         int rc = solver.solve(*factor->keep, ctrl, info,
-                              rhs, analysis->n, nrhs, sjob);
+                              rhs, analysis->n, nrhs, ws, sjob);
         if (rc != 0) {
             return info.status == smf::ErrorCode::IllegalValue
                        ? SMF_ERR_INVALID_ARG
                        : SMF_ERR_INTERNAL;
         }
         if (refine) {
-            smf::SolveWorkspace ws;
             smf::refine(*factor->refine, *factor->keep, ctrl, b,
                         std::span<double>(rhs, len), nrhs, ws);
+        } else if (check) {
+            smf::check_and_refine(analysis->keep->cleaned, factor->values, *factor->keep, ctrl, b,
+                                  std::span<double>(rhs, len), nrhs, ws);
         }
         return SMF_OK;
     } catch (...) {

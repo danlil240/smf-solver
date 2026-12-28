@@ -164,6 +164,16 @@ typedef struct {
 
 SMF_C_API int  smf_analyse(const smf_csc_t* csc, smf_analysis_t* out);
 SMF_C_API int  smf_set_pivoting(smf_analysis_t analysis, int pivoting);
+/**
+ * Accuracy check of full solves (on by default) for the factors made from
+ * `analysis` after this call. With it, smf_factor() keeps a copy of the
+ * values, and smf_solve(SMF_SOLVE_FULL) computes the backward errors of every
+ * right-hand side's solution from one pass over the matrix; a right-hand side
+ * that misses normwise 1e-10 or componentwise 1e-8 is refined, the others
+ * keep their solution bit for bit. enabled = 0: neither the copy nor the
+ * check; only a factor with forced static pivots is refined.
+ */
+SMF_C_API int  smf_set_solve_check(smf_analysis_t analysis, int enabled);
 SMF_C_API int  smf_factor(smf_analysis_t analysis,
                           const double*  values,
                           int            mtype,

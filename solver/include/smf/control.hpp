@@ -341,7 +341,7 @@ struct Control {
     //    smf_solve (SMF_SOLVE_FULL) and the IPOPT plugin refine such a
     //    factor; after Solver::factor + Solver::solve, call refine() when
     //    refinement_advised(fkeep). One that forced no pivot is a threshold
-    //    factorization and is solved without refinement.
+    //    factorization: only the accuracy check (check_solution) applies.
     // Positive definite factorizations ignore it. Set it from a string with
     // parse_pivoting(); the IPOPT plugin reads SMF_PIVOTING=threshold|static
     // and the C API has smf_set_pivoting(). Fast mode is reported apart from
@@ -736,6 +736,19 @@ struct Control {
     // Classical refinement steps (refine(), factor_solve); 0 disables
     // refinement for every refine_method.
     int            refinement_max_iters          = 5;
+    // The accuracy check of a full solve (check_and_refine()): where the
+    // library has the matrix at hand (factor_solve, the C API's smf_solve),
+    // the backward errors of every solution are computed in FP64 from one
+    // pass over the matrix, and only a solution that misses the accuracy gate
+    // (normwise 1e-10, componentwise 1e-8) is refined. Threshold pivoting at
+    // u = 0.01 bounds the normwise error, not the componentwise one: badly
+    // scaled KKT systems solved without scaling miss 1e-8 by up to 100x, and
+    // one step brings them to 1e-13. False: factor_solve refines every solve
+    // with refine() (which checks in extended precision, on a sorted copy of
+    // the matrix) and smf_solve only refinement_advised() factors. Solver::
+    // solve has no matrix and never checks; the IPOPT plugin does not either
+    // (IPOPT refines its solves itself).
+    bool           check_solution                = true;
     // Refinement method (see RefineMethod and refinement.hpp). Fgmres / Auto:
     // classical steps plus FGMRES iterations together never exceed
     // refine_max_steps; FGMRES restarts every fgmres_restart iterations.
