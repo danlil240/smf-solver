@@ -6,6 +6,8 @@ include(joinpath(YGGDRASIL_DIR, "platforms", "macos_sdks.jl"))
 
 name = "smf"
 version = v"0.2.3"
+# For a release after v0.3.5, also install solver/third_party/LICENSE-hsl_ma97d.txt
+# below; earlier sources do not contain it.
 
 sources = [
     GitSource("https://github.com/danlil240/smf-solver.git",

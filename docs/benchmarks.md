@@ -45,3 +45,5 @@ What still loses by more than 1.1x (November 20 MKL board):
   - `acopf_grid_80`, `acopf_grid_160`, `helm3d01`, `G3_circuit`, `bratu3d`, and `ncvxqp5` all flipped from losses to wins.
 
 The OpenBLAS parity write-up is `docs/performance/2026-11-20-openblas-parity.md`. Earlier write-ups include `docs/performance/2026-11-02-auction-matching.md`, `docs/performance/2026-11-02-factor-side-delays.md`, and the full Ryzen scoreboard with every rival in `docs/performance/2026-10-30-scoreboard.md`.
+
+The solvers compared here are cited in the README, under [Acknowledgements](../README.md#acknowledgements).

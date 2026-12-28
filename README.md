@@ -105,8 +105,22 @@ smf factors positive-definite matrices with Cholesky and indefinite matrices wit
 
 Please open an [issue](https://github.com/danlil240/smf-solver/issues) if smf fails, is slower than your current solver, or gives IPOPT a different result. A matrix or a small model that shows it helps most.
 
+## Acknowledgements
+
+The benchmarks in this repository would not be possible without the solvers smf is compared with. The authors of these ask for a citation:
+
+- **HSL (MA27, MA57, MA97):** HSL, a collection of Fortran codes for large-scale scientific computation. See https://www.hsl.rl.ac.uk
+- **MUMPS:**
+  - P. R. Amestoy, I. S. Duff, J. Koster and J.-Y. L'Excellent, "A fully asynchronous multifrontal solver using distributed dynamic scheduling", SIAM Journal on Matrix Analysis and Applications 23(1), 15-41, 2001.
+  - P. R. Amestoy, A. Buttari, J.-Y. L'Excellent and T. Mary, "Performance and scalability of the block low-rank multifrontal factorization on multicore architectures", ACM Transactions on Mathematical Software 45(1), 2:1-2:26, 2019.
+- **Panua PARDISO:**
+  - O. Schenk and K. Gärtner, "Solving unsymmetric sparse systems of linear equations with PARDISO", Future Generation Computer Systems 20(3), 475-487, 2004.
+  - O. Schenk, K. Gärtner and W. Fichtner, "Efficient sparse LU factorization with left-right looking strategy on shared memory multiprocessors", BIT 40(1), 158-176, 2000.
+
 ## License
 
 MIT, see `LICENSE`. The vendored METIS 5.2.1 and GKlib in `solver/third_party/`
 (built into smf by default) keep their own licence, Apache-2.0, plus a few
 BSD-style headers. See `solver/third_party/README.md`.
+The MA97 plugin's C interface follows STFC's BSD-licensed header `hsl_ma97d.h`
+(`solver/third_party/LICENSE-hsl_ma97d.txt`); smf contains no HSL solver code.

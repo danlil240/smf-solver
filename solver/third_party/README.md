@@ -61,6 +61,10 @@ notices to `share/doc/smf/third_party`.
   `gklib/gk_ms_inttypes.h` (Alexander Chemeris; MSVC headers) and the
   MT19937-64 generator in `gklib/random.c` (Matsumoto and Nishimura; only with
   `USE_GKRAND`, which smf does not define).
+- **Modified BSD** (`LICENSE-hsl_ma97d.txt`): the C interface of HSL_MA97.
+  The structs and function signatures in `src/smf_ma97_plugin.cpp` follow
+  STFC's header `hsl_ma97d.h`, the one file of HSL_MA97 under this licence.
+  smf contains no other part of HSL.
 
 Nothing under the LGPL or GPL is left in this directory.
 
