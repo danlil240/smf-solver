@@ -134,6 +134,10 @@ struct Info {
     LongInt      actual_factor_entries  = 0;
     LongInt      predicted_factor_entries = 0;
     double       predicted_flops        = 0.0;
+    /// analyse(): the merge rule was too generous for
+    /// Control::max_factor_entries: 1 = Amalgamation::Smf used instead, 2 =
+    /// no merges. 0: Control::amalgamation as asked (also when nothing fits).
+    int          amalgamation_reduced   = 0;
     double       actual_flops           = 0.0;
     /// Indefinite factor(): sum over fronts of (fully summed columns) x
     /// (rows)^2 as factored, delayed columns included; without delays it is

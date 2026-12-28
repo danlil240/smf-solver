@@ -30,7 +30,7 @@ namespace {
 // scaling) of the fronts after the budget, sqrt(eps) scale as in MA57.
 constexpr double kDelayBudgetStaticTol = 1e-8;
 
-bool check_analysis_storage_bounds(const AnalysisKeep &keep) noexcept {
+bool check_analysis_storage_bounds(const AnalysisKeep &keep, LongInt max_entries) noexcept {
   LongInt total_predicted = 0;
   const std::size_t ns = keep.supernodes.size();
   if (ns > 0 && keep.front_row_ptr.size() < ns + 1) return false;
@@ -42,11 +42,11 @@ bool check_analysis_storage_bounds(const AnalysisKeep &keep) noexcept {
       return false;
     }
     LongInt panel_elems = 0;
-    if (!checked_storage_elements(f, p, panel_elems)) {
+    if (!checked_storage_elements(f, p, panel_elems, max_entries)) {
       return false;
     }
     if (!checked_add_i64(total_predicted, panel_elems, total_predicted) ||
-        total_predicted > kMaxFactorStorageEntries) {
+        total_predicted > max_entries) {
       return false;
     }
   }
@@ -404,7 +404,8 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
   // (CallBlasGuard).
   const CallBlasGuard call_blas(ctrl);
 
-  if (!check_analysis_storage_bounds(keep)) {
+  if (!check_analysis_storage_bounds(
+          keep, std::min(ctrl.max_factor_entries, kMaxFactorStorageEntries))) {
     fkeep.factor_values.clear();
     fkeep.status = FactorStatus::Singular;
     info.factor_status = FactorStatus::Singular;

@@ -13,6 +13,14 @@ struct Control {
     OrderingMethod ordering      = OrderingMethod::AutoSerial;
     int            nemin         = 8;       // min columns for supernode amalgamation
     Amalgamation   amalgamation  = Amalgamation::CostModel;  // merge rule (see Amalgamation)
+    // Largest predicted factor of an indefinite matrix, in stored entries
+    // (sum over fronts of pivots x rows); factor() returns AllocationError
+    // above it. Values over the default act as the default. Where the merge
+    // rule's explicit zeros take the factor over it, analyse() merges again
+    // with Amalgamation::Smf, then without any merge, and keeps the first
+    // tree that fits (Info::amalgamation_reduced). Si34H36: 5.85e8 entries
+    // with CostModel, 4.99e8 without merges, limit 5.37e8.
+    LongInt        max_factor_entries = kMaxFactorStorageEntries;
     // OrderingMethod::UserSupplied: user_perm[new] = old, length n, in
     // original index order; read by analyse() (null or not a permutation
     // gives ErrorCode::IllegalValue). It is used as given: no identity-band
