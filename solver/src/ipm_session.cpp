@@ -12,6 +12,18 @@
 
 namespace smf {
 
+namespace {
+/// max |v_i|; not finite when an entry is not.
+double inf_norm(const double* v, std::size_t n) {
+  double m = 0.0, bad = 0.0;
+  for (std::size_t i = 0; i < n; ++i) {
+    m = std::max(m, std::fabs(v[i]));
+    bad += 0.0 * v[i];
+  }
+  return bad == 0.0 ? m : HUGE_VAL;
+}
+}  // namespace
+
 ErrorCode IpmSession::analyse(const CscLower& pattern, std::span<const double> values,
                               const Control& ctrl, const IpmControl& ipm) {
   // A new pattern starts a new history (the factor before the analyses it
@@ -65,6 +77,7 @@ ErrorCode IpmSession::analyse(const CscLower& pattern, std::span<const double> v
   scalar_wrong_in_row_ = 0;
   scalar_constraints_ = 0;
   scalar_diag_.clear();
+  reset_refinement();
 
   mat_.n = pattern.n;
   mat_.col_ptr = pattern.col_ptr;
@@ -171,6 +184,7 @@ bool IpmSession::restart(const Control& ctrl) {
   scalar_wrong_in_row_ = 0;
   scalar_constraints_ = 0;
   scalar_diag_.clear();
+  reset_refinement();
   return true;
 }
 
@@ -181,7 +195,8 @@ void IpmSession::release_workspaces() {
   nws_ = NumericWorkspace{};
   sws_ = SolveWorkspace{};
   // Not `v = {}`, which keeps the allocation.
-  for (std::vector<double>* v : {&refine_rhs_, &scalar_x_, &scalar_r_, &scalar_work_}) std::vector<double>().swap(*v);
+  for (std::vector<double>* v : {&refine_rhs_, &refine_x_, &refine_r_, &refine_kept_, &scalar_x_, &scalar_r_,
+                                 &scalar_work_}) std::vector<double>().swap(*v);
 }
 
 namespace {
@@ -221,7 +236,8 @@ std::size_t analysis_bytes(const AnalysisKeep& a) {
 std::size_t IpmSession::memory_bytes() const {
   std::size_t b = sizeof(*this) + csc_bytes(mat_) + vector_bytes(entry_map_) + vector_bytes(scalar_values_) +
                   vector_bytes(scalar_diag_) + vector_bytes(scalar_x_) + vector_bytes(scalar_r_) +
-                  vector_bytes(scalar_work_) + vector_bytes(refine_rhs_);
+                  vector_bytes(scalar_work_) + vector_bytes(refine_rhs_) + vector_bytes(refine_x_) +
+                  vector_bytes(refine_r_) + vector_bytes(refine_kept_);
   if (ak_) b += analysis_bytes(*ak_);
   if (prev_ak_) b += analysis_bytes(*prev_ak_);
   // The scalar path: three indices per entry of L, its values, and per row
@@ -285,6 +301,7 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
     info_.status = ErrorCode::IllegalValue;
     return IpmFactorStatus::Error;
   }
+  watch_factor();
   load_values(values);
 
   // This factor's own Control, kept for completing an abort in solve(): the
@@ -344,6 +361,7 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
 
   if (!ak_ && run_analysis() != ErrorCode::Success) return IpmFactorStatus::Error;
   prepare_analysis();
+  if (refine_raised_) raise_pivoting(factor_ctrl_);
 
   // Early abort: armed with an expectation (explicit, else learned) on an
   // indefinite matrix. Negative pivots only accumulate, so exceeding the
@@ -671,6 +689,140 @@ void IpmSession::prepare_analysis() {
   probation_delays_ = trigger_delays_;
 }
 
+void IpmSession::reset_refinement() {
+  refine_active_ = ipm_.refine != IpmRefine::Off;
+  stats_.refine_active = refine_active_;
+  refine_watching_ = ipm_.refine == IpmRefine::Auto;
+  refine_raised_ = false;
+  refine_raise_tried_ = false;
+  watch_solved_ = false;
+  watch_followed_ = false;
+  watch_run_ = 0;
+  watch_b_ = 0.0;
+  watch_x_ = 0.0;
+}
+
+void IpmSession::watch_factor() {
+  if (refine_watching_ && watch_solved_) {
+    if (watch_followed_)
+      watch_run_ = std::max(watch_run_, 0) + 1;
+    else
+      watch_run_ = std::min(watch_run_, 0) - 1;
+    if (watch_run_ >= kRefineFollowed) {
+      refine_watching_ = false;
+      refine_active_ = false;
+      refine_raised_ = false;
+      stats_.refine_active = false;
+    } else if (watch_run_ <= -kRefineUnfollowed) {
+      refine_watching_ = false;
+    }
+  }
+  watch_solved_ = false;
+  watch_followed_ = false;
+}
+
+bool IpmSession::follows_up(double bn) const {
+  // The residual ratio a refined solve would have with this residual, and a
+  // drop in the right-hand side itself (the first alone also holds for an
+  // independent right-hand side when the last solution was huge).
+  return watch_solved_ && bn < 1e-6 * (std::min(watch_x_, 1e6 * watch_b_) + watch_b_) && bn < 0.05 * watch_b_;
+}
+
+void IpmSession::raise_pivoting(Control& ctrl) const {
+  if (ctrl.matrix_type == MatrixType::RealSymmetricPositiveDefinite) return;
+  ctrl.pivot_u = std::max(ctrl.pivot_u, ipm_.refine_pivot_u);
+  ctrl.scaling = ScalingMethod::Equilibration;
+  ctrl.user_scale = nullptr;
+}
+
+double IpmSession::refine_column(const double* rhs, double* x) {
+  const std::size_t n = static_cast<std::size_t>(mat_.n);
+  const Int* const cp = mat_.col_ptr.data();
+  const Int* const ri = mat_.row_idx.data();
+  const double* const v = mat_.values.data();
+  refine_r_.resize(n);
+  double* const r = refine_r_.data();
+  const double bn = inf_norm(rhs, n);
+  // IPOPT's residual ratio; leaves b - A x in r. Not finite: a huge value.
+  const auto ratio = [&] {
+    std::copy(rhs, rhs + n, r);
+    for (std::size_t c = 0; c < n; ++c) {
+      const double xc = x[c];
+      double s = 0.0;
+      const Int pe = cp[c + 1];
+      for (Int p = cp[c]; p < pe; ++p) {
+        const std::size_t i = static_cast<std::size_t>(ri[p]);
+        if (i != c) r[i] -= v[p] * xc;
+        s += v[p] * x[i];
+      }
+      r[c] -= s;
+    }
+    const double rn = inf_norm(r, n), xn = inf_norm(x, n);
+    if (!std::isfinite(rn) || !std::isfinite(xn)) return HUGE_VAL;
+    const double den = std::min(xn, 1e6 * bn) + bn;
+    return den > 0.0 ? rn / den : 0.0;
+  };
+  double now = ratio();
+  for (int it = 0; it < ipm_.refine_max_steps && now > ipm_.refine_tol && now < HUGE_VAL; ++it) {
+    refine_x_.assign(x, x + n);
+    if (solver_.solve(fk_, ctrl_, solve_info_, r, mat_.n, 1, sws_, SolveJob::Full) != 0) break;
+    for (std::size_t i = 0; i < n; ++i) x[i] += r[i];
+    ++stats_.refine_steps;
+    const double before = now;
+    now = ratio();
+    if (!(now < before)) {
+      std::copy(refine_x_.begin(), refine_x_.end(), x);
+      return before;
+    }
+    if (now > 0.5 * before) break;
+  }
+  return now;
+}
+
+double IpmSession::refine_columns(double* x, int nrhs) {
+  const std::size_t n = static_cast<std::size_t>(mat_.n);
+  double worst = 0.0;
+  for (std::size_t k = 0; k < static_cast<std::size_t>(nrhs); ++k)
+    worst = std::max(worst, refine_column(refine_rhs_.data() + n * k, x + n * k));
+  return worst;
+}
+
+void IpmSession::refine_full(double* x, int nrhs) {
+  const double reached = refine_columns(x, nrhs);
+  const std::size_t len = static_cast<std::size_t>(mat_.n) * static_cast<std::size_t>(nrhs);
+  if (!(reached > ipm_.refine_tol) || refine_raise_tried_ || !std::isfinite(inf_norm(refine_rhs_.data(), len)))
+    return;
+  // Stalled: factor the same values with the raised pivoting.
+  refine_raise_tried_ = true;
+  refine_raised_ = true;
+  ++stats_.refine_raised;
+  const Control before = factor_ctrl_;
+  const InertiaCounts reported = inertia();
+  refine_kept_.assign(x, x + len);
+  raise_pivoting(factor_ctrl_);
+  run_factor(-1);
+  if (!solvable_) {
+    // No factor with it (it stopped at Control::cascade_stop_ratio, say):
+    // back to the one this solution came from.
+    refine_raised_ = false;
+    ++stats_.refine_undone;
+    factor_ctrl_ = before;
+    run_factor(-1);
+    return;
+  }
+  std::copy(refine_rhs_.begin(), refine_rhs_.end(), x);
+  if (solver_.solve(fk_, ctrl_, solve_info_, x, mat_.n, nrhs, sws_, SolveJob::Full) != 0 ||
+      !(refine_columns(x, nrhs) < reached)) {
+    std::copy(refine_kept_.begin(), refine_kept_.end(), x);
+    solve_info_.status = ErrorCode::Success;
+  }
+  const InertiaCounts now = inertia();
+  if (now.negative != reported.negative || now.zero != reported.zero) {
+    ++stats_.refine_contradicted;
+    pending_accept_ = false;  // the caller never accepted this inertia
+  }
+}
+
 int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
   // Safety: the caller wants to solve with a factor that stopped early (a
   // wrong expectation). Factor the same values in full first.
@@ -737,7 +889,19 @@ int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
     }
   }
   const std::size_t len = static_cast<std::size_t>(n > 0 ? n : 0) * static_cast<std::size_t>(nrhs > 0 ? nrhs : 0);
-  if (refine_solve) refine_rhs_.assign(b, b + len);
+  // Feature 5: refine the solve, unless it is the caller's own refinement.
+  bool refine_own = refine_active_ && job == SolveJob::Full && b != nullptr && n == mat_.n && nrhs > 0 &&
+                    !last_spd_ok_ && ipm_.static_mode == StaticMode::Off && !refine_solve;
+  const bool watch = refine_own && refine_watching_;
+  if (watch) {
+    const double bn = inf_norm(b, len);
+    if (follows_up(bn)) {
+      watch_followed_ = true;
+      refine_own = false;
+    }
+    watch_b_ = bn;
+  }
+  if (refine_solve || refine_own) refine_rhs_.assign(b, b + len);
   const int rc = solver_.solve(fk_, ctrl_, solve_info_, b, n, nrhs, sws_, job);
   if (rc == 0 && refine_solve) {
     // Classical refinement, as before FGMRES existed: IPOPT runs its own
@@ -745,6 +909,11 @@ int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
     Control rctrl = ctrl_;
     rctrl.refine_method = RefineMethod::Classical;
     refine(refine_mat_, fk_, rctrl, refine_rhs_, std::span<double>(b, len), nrhs, sws_);
+  }
+  if (rc == 0 && refine_own) refine_full(b, nrhs);
+  if (rc == 0 && watch) {
+    watch_x_ = inf_norm(b, len);
+    watch_solved_ = true;
   }
   if (rc == 0 && pending_accept_) {
     ++stats_.accepted;

@@ -177,8 +177,8 @@ struct SmfFkeep
 //
 // The IPM features are opt-in through the environment (the MA97 interface
 // has no slots for them). Their defaults were decided on the held-out IPOPT
-// models (docs/performance/2026-10-26-ipm-mode.md): every feature failed its
-// gate there, so every default is off and the plugin behaves as plain smf.
+// models (docs/performance/2026-10-26-ipm-mode.md): Features 1 to 3
+// failed their gates there, so they are off by default.
 //   SMF_IPM_ABORT=1      inertia learning and early abort (Feature 1), default
 //                        off: identical logs, but saves < 5% (the excess
 //                        negatives appear in the root front); tuning gate failed too.
@@ -190,6 +190,9 @@ struct SmfFkeep
 //                        the held-out outcome gate (new failures, iterations).
 //   SMF_IPM_STATIC_ZERO=1  static pivots count as zero eigenvalues instead of
 //                        by the hybrid rule (IpmControl::static_as_zero), default 0.
+//   SMF_IPM_REFINE=off|auto|on  refined solves (Feature 5), default auto: past
+//                        the first few factors only when IPOPT does not refine
+//                        its steps itself (fast_step_computation).
 // The plugin's IpmControl: smf::ipopt_plugin_ipm_control()
 // (smf/ipopt_plugin_control.hpp), shared with bench_replay's ipopt-plugin
 // track, reads the variables above.
@@ -238,6 +241,7 @@ struct PluginStats
     std::map<int, std::pair<long, double>> solves_by_nrhs;
     // IpmSession statistics of the sessions freed so far (one per analysis).
     long sessions = 0;
+    long refine_sessions = 0;  // of those, the ones that refined their solves
     smf::IpmStats ipm;
     // Set-up per analysis: ma97_analyse_d calls, the analyses deferred into
     // a first factorization, those first factorizations (without their
@@ -302,6 +306,11 @@ struct PluginStats
         ipm.scalar_stalled += st.scalar_stalled;
         ipm.scalar_contradicted += st.scalar_contradicted;
         ipm.scalar_refine_steps += st.scalar_refine_steps;
+        refine_sessions += st.refine_active ? 1 : 0;
+        ipm.refine_steps += st.refine_steps;
+        ipm.refine_raised += st.refine_raised;
+        ipm.refine_undone += st.refine_undone;
+        ipm.refine_contradicted += st.refine_contradicted;
     }
     ~PluginStats()
     {
@@ -336,6 +345,8 @@ struct PluginStats
                      "[smf_ma97] scalar: kept=%d breakdowns=%d wrong_inertia=%d (checked %d) stalled=%d contradicted=%d refine_steps=%ld\n",
                      ipm.scalar_kept, ipm.scalar_breakdowns, ipm.scalar_wrong_inertia, ipm.scalar_checked, ipm.scalar_stalled,
                      ipm.scalar_contradicted, ipm.scalar_refine_steps);
+        std::fprintf(stderr, "[smf_ma97] refine: sessions=%ld steps=%ld raised=%d undone=%d contradicted=%d\n",
+                     refine_sessions, ipm.refine_steps, ipm.refine_raised, ipm.refine_undone, ipm.refine_contradicted);
     }
 };
 static PluginStats g_stats;
@@ -560,6 +571,7 @@ static std::string analyse_options(const ma97_control_d* ctrl, int base, const s
     smf::append_option(s, ipm.static_mode);
     smf::append_option(s, ipm.static_as_zero);
     smf::append_option(s, ipm.scalar_shift);
+    smf::append_option(s, ipm.refine);
     return s;
 }
 
@@ -1186,6 +1198,7 @@ extern "C"
         const smf::BlasThreadGuard blas(fw->ctrl.num_threads);
 
         const bool scalar_before = session.info().scalar_path == 1;
+        const int raised_before = session.stats().refine_raised;
         const auto t_solve = std::chrono::steady_clock::now();
         if (ldx == n)
         {
@@ -1209,11 +1222,12 @@ extern "C"
         }
 
         // A solve after an aborted factor completed it first, and one that
-        // stalled on the scalar path refactored: report the exact inertia
-        // from now on. A contradicted scalar inertia is no failure: IPOPT
-        // takes a negative flag here as fatal (during its refinement it ends
-        // the run), and the step does solve its system.
-        const bool refactored = scalar_before && session.info().scalar_path == 0;
+        // stalled on the scalar path or in its refinement refactored: report
+        // the exact inertia from now on. A contradicted inertia is no failure:
+        // IPOPT takes a negative flag here as fatal (during its refinement it
+        // ends the run), and the step does solve its system.
+        const bool raised = session.stats().refine_raised != raised_before;
+        const bool refactored = (scalar_before && session.info().scalar_path == 0) || raised;
         if ((fw->aborted || refactored) && rc == 0)
         {
             const smf::InertiaCounts in = session.inertia();
@@ -1223,7 +1237,7 @@ extern "C"
             fw->aborted = false;
             if (g_stats.trace)
                 std::fprintf(stderr, "[smf_ma97] %s factor %ld before a solve: neg=%d\n",
-                             refactored ? "replaced scalar" : "completed aborted",
+                             raised ? "raised the pivoting of" : refactored ? "replaced scalar" : "completed aborted",
                              fw->state ? fw->state->last_factor_id : 0L, fw->num_neg);
         }
 

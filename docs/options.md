@@ -42,6 +42,10 @@ The C API keeps the default threshold `pivot_u = 0.01`, where the elimination ne
 
 Use it together with `SMF_SLACK_ELIM=auto`. On 27 held-out runs of five robotics planners (1 thread, KKT systems of 6k to 73k unknowns), adding it to that setting took IPOPT's total time to 0.83x as a geometric mean, with all runs solved. The gain came from the two planners where slack elimination does not apply (0.66x on each); the other three did not change. With slack elimination off the mean was 0.81x, but one planner (quadrotor in a forest) needed 1.33x the iterations and 1.19x the time. The solutions are less exact than the default's, so IPOPT can take another path and, on nonconvex problems, reach another local solution.
 
+## Refined solves
+
+`IpmControl::refine` (C++; the IPOPT plugin reads it from `SMF_IPM_REFINE=off|auto|on`) makes an `IpmSession` refine its full solves until the residual ratio is at most `refine_tol` (1e-10). The first solve that stalls above it is repeated with a factor of the same values at `pivot_u` of at least `refine_pivot_u` (1e-6) and equilibration scaling, and later factorizations keep both. `Auto` stops after a few factors when the caller refines its solves itself. The library default is `Off`, the plugin's is `Auto`. When it helps: [`ipopt.md`](ipopt.md).
+
 ## Analysis cache for repeated solves
 
 IPOPT makes a new linear solver for every solve, so an application that solves one problem structure after another, such as a robot that replans, had smf analyse every problem anew. smf now keeps the analysis of a finished solve (at most 4, and at most 256 MiB) and a later solve with the same pattern and settings takes it instead of analysing. This works through the MA97 plugin and through the C API, and so through IPOPT's native `linear_solver=smf`. On 14 sets of warm-started robot replans, one core, it took the replan time to 0.90x (Ryzen 9 9950X3D) and 0.92x (i9-12900K) as geometric means, with every set faster.

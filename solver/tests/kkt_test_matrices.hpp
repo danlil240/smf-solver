@@ -141,4 +141,41 @@ inline std::vector<double> factor_in_step_order(const FactorKeep &fk) {
     return v;
 }
 
+/// A KKT matrix [H J'; J 0] with m constraints on 3m/2 variables: H diagonal,
+/// 10^e with e uniform in [lo, hi], J with up to three entries of size 0.5 to
+/// 1.5 per variable. A factor that takes the small diagonal entries as pivots
+/// loses many digits. (The generator's raw output, the same everywhere: the
+/// standard distributions differ between libraries.)
+inline CscLower inaccurate_kkt(Int m, double lo, double hi, unsigned seed) {
+    std::mt19937 gen(seed);
+    const auto uniform = [&](double a, double b) { return a + (b - a) * (static_cast<double>(gen()) / 4294967296.0); };
+    const Int nx = m + m / 2;
+    CscLower A;
+    A.n = nx + m;
+    A.col_ptr.push_back(0);
+    for (Int j = 0; j < nx; ++j) {
+        A.row_idx.push_back(j);
+        A.values.push_back(std::pow(10.0, uniform(lo, hi)));
+        if (j + 1 < nx) { // structural only: the variables are coupled in H
+            A.row_idx.push_back(j + 1);
+            A.values.push_back(0.0);
+        }
+        std::vector<Int> rows{j % m, (j + 1) % m, (7 * j + 3) % m};
+        std::sort(rows.begin(), rows.end());
+        rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+        for (const Int i : rows) {
+            const double v = uniform(0.5, 1.5);
+            A.row_idx.push_back(nx + i);
+            A.values.push_back((gen() & 1u) != 0 ? v : -v);
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    for (Int i = 0; i < m; ++i) {
+        A.row_idx.push_back(nx + i);
+        A.values.push_back(0.0);
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
 } // namespace smf
