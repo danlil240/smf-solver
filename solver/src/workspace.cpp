@@ -113,6 +113,12 @@ void NumericWorkspace::release_contrib(std::vector<double> &&buf) {
     contrib_pool.push_back(std::move(buf));
 }
 
+// out[b, e) = the values in the cleaned layout with the bits a zero-fill and
+// add gives, as an input with a cleaning map gets them: -0.0 becomes 0.0.
+static void store_values(const double *v, double *out, std::size_t b, std::size_t e) {
+    for (std::size_t k = b; k < e; ++k) out[k] = 0.0 + v[k];
+}
+
 bool resolve_factor_values(const AnalysisKeep &ak, const CscLower &updated,
                            FactorValues &out) {
     out = FactorValues{updated.values.data(), updated.values.size(), true};
@@ -124,12 +130,6 @@ bool resolve_factor_values(const AnalysisKeep &ak, const CscLower &updated,
     out.original_layout = false;
     return updated.col_ptr == ak.cleaned.col_ptr && updated.row_idx == ak.cleaned.row_idx &&
            updated.values.size() == ak.cleaned.row_idx.size();
-}
-
-// out[b, e) = the values in the cleaned layout with the bits a zero-fill and
-// add gives, as an input with a cleaning map gets them: -0.0 becomes 0.0.
-static void store_values(const double *v, double *out, std::size_t b, std::size_t e) {
-    for (std::size_t k = b; k < e; ++k) out[k] = 0.0 + v[k];
 }
 
 ErrorCode map_values_to_permuted(const AnalysisKeep &ak, const FactorValues &values,
