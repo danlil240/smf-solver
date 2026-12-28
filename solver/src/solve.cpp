@@ -152,8 +152,8 @@ Control static_path_control(const Control &ctrl) {
 
 // The skip-trial gate's safety net (Control::skip_trial_rescue_ratio): an
 // analysis whose auto matching trial the gate skipped arms the rescue at
-// any pivot threshold (the gate itself only fires below kWeakPivotRatio,
-// where scale_on_delay_armed never holds), under the same other conditions.
+// any pivot threshold, also below kWeakPivotRatio, where
+// scale_on_delay_armed never holds, under the same other conditions.
 bool skip_trial_rescue_armed(const AnalysisKeep &ak, const Control &ctrl) {
   return ak.matching_trial_skipped && ctrl.skip_trial_rescue_ratio >= 0.0 &&
          scale_on_delay_applies(ak, ctrl);
@@ -336,10 +336,10 @@ std::uint64_t value_signature(const std::vector<double> &cv) {
 // projects past Control::scale_on_delay_early_proj (EarlyWorkStop); that
 // stop takes the limit trip's path. Only a factorization that ran to the
 // end updates the FactorKeep.
-// With `retry` (Control::skip_trial_fallback, not decided yet) a
-// factorization that ends with zero pivots is also redone with the matching
-// scaling, and the rescaled one runs under a limit; RescaleRetry says what
-// the caller does next.
+// With `retry` (Control::skip_trial_fallback) a factorization that ends with
+// zero pivots is also redone with the matching scaling, and the rescaled one
+// runs under a limit when retry->ratio sets one (while the trial can still
+// be run); RescaleRetry says what the caller does next.
 struct RescaleRetry {
   /// Limit of the rescaled factorization over the delay-free front work;
   /// negative: none.
@@ -620,7 +620,10 @@ rescale:
       st = run(ak, c, -1.0);
     }
     info.delay_rescales = 1;
-    if (retry != nullptr && st == FactorStatus::MaxPivotDelays) {
+    // A stop at Control::cascade_stop_ratio alone is the caller's: final.
+    const bool own_stop = retry != nullptr && st == FactorStatus::MaxPivotDelays && retry->ratio >= 0.0 &&
+                          (info.cascade_stop == 0 || info.front_work > std::floor(retry->ratio * free_work));
+    if (own_stop) {
       retry->reanalyse = true;
       retry->scale = std::move(scale);
       info.delay_stops = 1;
@@ -652,16 +655,30 @@ rescale:
 // Its matching scale belongs to cv, not to the analysed values it carries: if
 // they differ it is marked partial (applied, with the rescue armed).
 // `rejected_scale`: see matching_reanalysis.
-std::shared_ptr<AnalysisKeep> trial_reanalysis(const AnalysisKeep &ak, std::vector<double> cv,
+std::shared_ptr<AnalysisKeep> trial_reanalysis(const AnalysisKeep &ak, std::vector<double> cv, const Control &ctrl,
                                                std::vector<double> &rejected_scale) {
   const bool analysed_values = cv == ak.cleaned.values;
   Control c = ak.skip_fallback->control;
+  if (deterministic_mode(ctrl)) {
+    c.deterministic = true;
+    c.num_threads = ctrl.num_threads;
+  }
   c.skip_trial_gate = false;
   c.slack_elimination = SlackElimination::Off;
   c.scalar_ldlt = false;
   std::shared_ptr<AnalysisKeep> re = matching_reanalysis(ak, std::move(cv), c, &rejected_scale);
   if (re && !analysed_values) re->matching_scale_partial = true;
   return re;
+}
+
+// Where the decision of Control::skip_trial_fallback on `ak` is kept.
+SkipTrialFallback &fallback_state(const AnalysisKeep &ak, const Control &ctrl, FactorKeep &fkeep) {
+  if (!deterministic_mode(ctrl)) return *ak.skip_fallback;
+  if (!fkeep.skip_fallback || fkeep.skip_fallback_analysis != ak.serial) {
+    fkeep.skip_fallback = std::make_shared<SkipTrialFallback>();
+    fkeep.skip_fallback_analysis = ak.serial;
+  }
+  return *fkeep.skip_fallback;
 }
 
 // The rescue a skipped trial leaves armed: the plain one where it holds, else
@@ -687,7 +704,7 @@ FactorStatus factor_rescue(const AnalysisKeep &ak, const Control &ctrl, Info &in
 template <class Values, class Run>
 FactorStatus factor_with_trial_fallback(const AnalysisKeep &ak, const Control &ctrl, Info &info, FactorKeep &fkeep,
                                         Values &&values, Run &&run) {
-  SkipTrialFallback &fb = *ak.skip_fallback;
+  SkipTrialFallback &fb = fallback_state(ak, ctrl, fkeep);
   // An analysis with the trial's ordering is factored as if analyse() had
   // returned it.
   const auto run_reanalysed = [&](const AnalysisKeep &re) {
@@ -768,7 +785,7 @@ FactorStatus factor_with_trial_fallback(const AnalysisKeep &ak, const Control &c
       // and takes what this one finds.
       std::lock_guard<std::mutex> lock(fb.mutex);
       if (!fb.decided) {
-        fb.analysis = trial_reanalysis(ak, cv, trial_scale);
+        fb.analysis = trial_reanalysis(ak, cv, ctrl, trial_scale);
         fb.decided = true;
         info.skip_trial_fallbacks = 1;
       }
@@ -800,14 +817,21 @@ FactorStatus factor_with_trial_fallback(const AnalysisKeep &ak, const Control &c
 // The analysis to use for a factorization that cannot run the fallback, on an
 // analysis whose trial was skipped only because of it
 // (SkipTrialFallback::owed): the trial runs now, if nothing has decided yet.
-// Null when the base ordering stands. `ran`: this call ran it.
+// Null when the base ordering stands. `ran`: this call ran it. Values that
+// cannot be factored (wrong size, not finite) decide nothing: the
+// factorization reports them.
 template <class Values>
-std::shared_ptr<const AnalysisKeep> owed_trial(const AnalysisKeep &ak, Values &&values, bool &ran) {
-  SkipTrialFallback &fb = *ak.skip_fallback;
+std::shared_ptr<const AnalysisKeep> owed_trial(const AnalysisKeep &ak, const Control &ctrl, FactorKeep &fkeep,
+                                               Values &&values, bool &ran) {
+  SkipTrialFallback &fb = fallback_state(ak, ctrl, fkeep);
   std::lock_guard<std::mutex> lock(fb.mutex);
-  if (!fb.decided && fb.owed) {
+  if (!fb.decided && ak.skip_fallback->owed) {
+    std::vector<double> cv = values();
+    if (cv.size() != ak.cleaned.row_idx.size() ||
+        !std::all_of(cv.begin(), cv.end(), [](double v) { return std::isfinite(v); }))
+      return nullptr;
     std::vector<double> rejected_scale;
-    fb.analysis = trial_reanalysis(ak, values(), rejected_scale);
+    fb.analysis = trial_reanalysis(ak, std::move(cv), ctrl, rejected_scale);
     fb.decided = true;
     ran = true;
   }
@@ -906,10 +930,20 @@ FactorStatus factor_with_matching_trigger(const AnalysisKeep &ak, const Control 
   info.matching_reanalyses = 0;
   info.skip_trial_rescues = 0;
   info.skip_trial_fallbacks = 0;
+  // A FactorKeep that moves to another analysis gives up its own re-analysis
+  // (fallback_state): it must not point there when this factorization fails.
+  struct Release {
+    FactorKeep &fkeep;
+    std::shared_ptr<SkipTrialFallback> old;
+    ~Release() {
+      if (old && old != fkeep.skip_fallback && old->analysis && fkeep.analysis == old->analysis.get())
+        fkeep.analysis = nullptr;
+    }
+  } release{fkeep, fkeep.skip_fallback};
   if (ak.skip_fallback && !skip_trial_fallback_possible(ctrl)) {
     const auto t0 = std::chrono::steady_clock::now();
     bool trial = false;
-    const std::shared_ptr<const AnalysisKeep> re = owed_trial(ak, values, trial);
+    const std::shared_ptr<const AnalysisKeep> re = owed_trial(ak, ctrl, fkeep, values, trial);
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     // Neither is marked as skipped with a fallback: no further recursion.
     const FactorStatus st = re ? factor_with_matching_trigger(*re, ctrl, info, fkeep, values, run)
@@ -1151,6 +1185,7 @@ FactorStatus Solver::factor(const AnalysisKeep &ak_in, const Control &ctrl,
   info.scaling_used = 0;
   info.delay_rescales = 0;
   info.skip_trial_rescues = 0;
+  info.skip_trial_fallbacks = 0;
   info.delay_early_stops = 0;
   info.delay_stops = 0;
   info.cascade_stop = 0;
@@ -1192,6 +1227,7 @@ FactorStatus Solver::factor(const AnalysisKeep &ak_in, const CscLower &updated,
   info.scaling_used = 0;
   info.delay_rescales = 0;
   info.skip_trial_rescues = 0;
+  info.skip_trial_fallbacks = 0;
   info.delay_early_stops = 0;
   info.delay_stops = 0;
   info.cascade_stop = 0;
@@ -1245,6 +1281,7 @@ FactorStatus Solver::factor(const AnalysisKeep &ak_in, std::span<const double> v
   info.scaling_used = 0;
   info.delay_rescales = 0;
   info.skip_trial_rescues = 0;
+  info.skip_trial_fallbacks = 0;
   info.delay_early_stops = 0;
   info.delay_stops = 0;
   info.cascade_stop = 0;

@@ -518,6 +518,8 @@ bool provably_not_diagonal(const CscLower &C)
         {
             const Int i = ri[p];
             const double a = std::abs(val[p]);
+            if (a == 0.0)
+                continue; // no edge of the matcher's graph: not counted there
             ++deg[static_cast<std::size_t>(j)];
             inv_max[static_cast<std::size_t>(j)] = std::max(inv_max[static_cast<std::size_t>(j)], a);
             if (i == j)

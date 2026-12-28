@@ -65,8 +65,8 @@ struct Info {
     bool         matching_trial_skipped = false;
     /// Control::skip_trial_gate: the base AMD ordering's predicted flops per
     /// row the gate decided on (sum of squared column counts / n); 0 when
-    /// the gate was not evaluated (off, pivot_u above its bound, no trial,
-    /// or a diagonal one).
+    /// the gate was not evaluated (off, pivot_u above its bound where
+    /// Control::skip_trial_fallback cannot run, no trial, or a diagonal one).
     double       matching_gate_flops_per_row = 0.0;
     /// 1 when this factor() computed a scale-on-delay matching scaling
     /// (delay_rescales) under the rescue that only the skip-trial gate armed
