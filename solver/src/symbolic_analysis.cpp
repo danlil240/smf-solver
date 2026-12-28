@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -650,30 +651,39 @@ namespace smf
             control.matrix_type == MatrixType::RealSymmetricIndefinite &&
             C.values.size() == C.row_idx.size())
         {
-            std::vector<double> diag(static_cast<std::size_t>(n), 0.0), off_max(static_cast<std::size_t>(n), 0.0);
-            for (Int j = 0; j < n; ++j)
+            // An exact zero decides alone, and most KKT matrices have one: a
+            // sorted column's diagonal is its first entry.
+            bool zero = cleaned.missing_diag != 0;
+            for (Int j = 0; j < n && !zero; ++j)
+                zero = C.values[static_cast<std::size_t>(C.col_ptr[static_cast<std::size_t>(j)])] == 0.0;
+            bool weak = zero;
+            if (!zero)
             {
-                for (Int p = C.col_ptr[static_cast<std::size_t>(j)]; p < C.col_ptr[static_cast<std::size_t>(j) + 1]; ++p)
+                // Two doubles per column at the (still unused) region.
+                auto *col_max = reinterpret_cast<double *>(
+                    region + (reinterpret_cast<std::uintptr_t>(region) % alignof(double) != 0 ? 1 : 0));
+                double *diag = col_max + sn_sz;
+                std::fill(col_max, col_max + n, 0.0);
+                for (Int j = 0; j < n; ++j)
                 {
-                    const Int i = C.row_idx[static_cast<std::size_t>(p)];
-                    const double a = std::abs(C.values[static_cast<std::size_t>(p)]);
-                    if (i == j)
+                    Int p = C.col_ptr[static_cast<std::size_t>(j)];
+                    diag[j] = std::abs(C.values[static_cast<std::size_t>(p)]);
+                    double m = col_max[j]; // rows > j only from here on
+                    for (++p; p < C.col_ptr[static_cast<std::size_t>(j) + 1]; ++p)
                     {
-                        diag[static_cast<std::size_t>(j)] = a;
-                        continue;
+                        const Int i = C.row_idx[static_cast<std::size_t>(p)];
+                        const double a = std::abs(C.values[static_cast<std::size_t>(p)]);
+                        col_max[i] = std::max(col_max[i], a);
+                        m = std::max(m, a);
                     }
-                    off_max[static_cast<std::size_t>(i)] = std::max(off_max[static_cast<std::size_t>(i)], a);
-                    off_max[static_cast<std::size_t>(j)] = std::max(off_max[static_cast<std::size_t>(j)], a);
+                    col_max[j] = m;
                 }
+                Int small = 0;
+                for (Int j = 0; j < n; ++j)
+                    small += (diag[j] < kSmallDiagonal * col_max[j]) ? 1 : 0;
+                weak = static_cast<double>(small) >= kKktSmallDiagonalShare * static_cast<double>(n);
             }
-            Int small = 0;
-            bool zero = false;
-            for (std::size_t j = 0; j < diag.size(); ++j)
-            {
-                zero = zero || diag[j] == 0.0;
-                small += (diag[j] < kSmallDiagonal * off_max[j]) ? 1 : 0;
-            }
-            auto_matching = zero || static_cast<double>(small) >= kKktSmallDiagonalShare * static_cast<double>(n);
+            auto_matching = weak;
         }
         // The matching's shortest-path searches run under
         // Control::matching_search_budget. Past it (they dominate the trial
