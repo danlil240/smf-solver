@@ -44,6 +44,8 @@ bool matching_order_from(const CscLower &A, const MatchingResult &mr, double pai
     const auto &sigma = mr.col_to_row;  // column j is matched to row sigma[j] (-1: free)
     const auto &s = mr.scale;
 
+    const auto cancelled = [&nd] { return nd.cancel != nullptr && *nd.cancel != 0; };
+
     // Scaled |diagonal| and scaled |matched entry| of every column.
     std::vector<double> diag(sn, 0.0), matched(sn, 0.0);
     for (Int j = 0; j < n; ++j) {
@@ -56,6 +58,8 @@ bool matching_order_from(const CscLower &A, const MatchingResult &mr, double pai
             if (i != j && sigma[static_cast<std::size_t>(i)] == j) matched[static_cast<std::size_t>(i)] = v;
         }
     }
+
+    if (cancelled()) return false;
 
     // Split every matching cycle c0 -> c1 = sigma(c0) -> ... into adjacent
     // pairs (c_t, c_t+1), whose coupling a(c_t+1, c_t) is a matched entry.
@@ -108,6 +112,8 @@ bool matching_order_from(const CscLower &A, const MatchingResult &mr, double pai
         }
     }
 
+    if (cancelled()) return false;
+
     // Compressed graph: one node per pair or unpaired variable.
     std::vector<Int> node_of(sn), first_of;
     first_of.reserve(sn);
@@ -138,6 +144,7 @@ bool matching_order_from(const CscLower &A, const MatchingResult &mr, double pai
             const Int J = node_of[static_cast<std::size_t>(j)];
             if (I != J) ridx[static_cast<std::size_t>(cnt[static_cast<std::size_t>(std::min(I, J))]++)] = std::max(I, J);
         }
+    if (cancelled()) return false;
     std::vector<Int> mark(static_cast<std::size_t>(nnodes), -1);
     Int out = 0;
     for (Int J = 0; J < nnodes; ++J) {
@@ -221,7 +228,8 @@ bool matching_order_from(const CscLower &A, const MatchingResult &mr, double pai
                 partner[static_cast<std::size_t>(first_of[static_cast<std::size_t>(J)])] >= 0 ? 2 : 1;
         bool ok;
         if (nd.threads > 0) {
-            ok = parallel_nd_order(nnodes, cxadj.data(), cadj.data(), vwgt.data(), nd.threads, mperm.data());
+            ok = parallel_nd_order(nnodes, cxadj.data(), cadj.data(), vwgt.data(), nd.threads, mperm.data(),
+                                   ParallelNdOptions{}, nd.cancel);
         } else {
             std::vector<Int> miperm(snodes);
             ok = metis_node_nd(nnodes, cxadj.data(), cadj.data(), vwgt.data(), mperm.data(), miperm.data());
@@ -263,8 +271,11 @@ bool matching_order_from(const CscLower &A, const MatchingResult &mr, double pai
     std::vector<Int> node_perm(snodes);
     const std::size_t amd_need = amd_adjacency_work_size(nnodes, cadj.size());
     if (amd_work.size() < amd_need) amd_work.resize(amd_need);
-    if (!amd_order_adjacency(nnodes, cxadj.data(), cadj.data(), node_perm.data(), amd_work.data()))
-        return false;
+    const bool own = nd.own_memory && !speculative;  // the helper reads a_xadj and a_adj
+    if (own && !nd.own_memory(true)) return false;
+    const bool amd_ok = amd_order_adjacency(nnodes, cxadj.data(), cadj.data(), node_perm.data(), amd_work.data());
+    if (own && !nd.own_memory(false)) return false;
+    if (!amd_ok) return false;
     expand(node_perm, perm);
     CompressedOrder used = CompressedOrder::Amd;
     std::vector<Int> tree, sym;  // the kept ordering's
@@ -279,6 +290,7 @@ bool matching_order_from(const CscLower &A, const MatchingResult &mr, double pai
     if (how == CompressedOrder::Auto)
         try_metis = flops * static_cast<double>(std::max(1, expected_refactors)) >=
                     kMetisFlopsPerRow * static_cast<double>(n);
+    if (cancelled()) return false;
     if (try_metis && !cadj.empty()) {
         bool metis_ok;
         if (speculative) {

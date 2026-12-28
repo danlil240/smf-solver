@@ -126,6 +126,10 @@ namespace smf
     // waiting for them, and wait_initial_phase() reports the matcher's
     // diagonal verdict as soon as its constructor is done. The budget is
     // checked between searches, so the slices change no result.
+    // A step that cannot be interrupted (a search slice, AMD) does not hold
+    // up a stop either: such steps touch only the trial's own memory (own_),
+    // and give_up() then leaves the trial, its thread still running, to the
+    // caller to keep until it ends.
     // Stop-check slices per pass of the concurrent trial's gated searches.
     constexpr long long kTrialSlicesPerPass = 16;
 
@@ -133,10 +137,10 @@ namespace smf
     {
     public:
         ConcurrentTrial(const CscLower &C, long long budget, int expected_refactors, MatchingAlgorithm alg,
-                        const Int *xadj, const Int *adj, std::vector<Int> &amd_work, int nd_threads,
+                        const Int *xadj, const Int *adj, std::vector<Int> &&amd_work, int nd_threads,
                         bool gated = false)
             : C_(C), budget_(budget), refactors_(expected_refactors), alg_(alg), xadj_(xadj), adj_(adj),
-              amd_work_(amd_work), nd_threads_(nd_threads), gated_(gated)
+              amd_work_(std::move(amd_work)), nd_threads_(nd_threads), gated_(gated)
         {
             try
             {
@@ -184,7 +188,28 @@ namespace smf
         // (SymmetricMatcher::diagonal()), no search ran, and
         // diagonal_scale holds its scaling.
         bool diagonal() const { return diagonal_; }
-        void stop() { stop_.store(true, std::memory_order_relaxed); }
+        void stop()
+        {
+            stop_.store(true, std::memory_order_relaxed);
+            cancel_ = 1;
+        }
+        // Stops the trial, whose result is not wanted. True: the worker has
+        // ended. False: it is in a step on the trial's own memory and ends
+        // after it; the trial must be kept, its other inputs (C, xadj, adj)
+        // may go.
+        bool give_up()
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                stop();
+                if (own_)
+                    return false;
+            }
+            finish();
+            return true;
+        }
+        // The AMD workspace, for the next trial. After finish().
+        std::vector<Int> take_amd_work() { return std::move(amd_work_); }
         // The calling thread has finished the base ordering (its parallel
         // ND included); dear: its AMD flops pass the AutoParallel METIS rule
         // (kMetisFlopsPerRow), so the candidate's compressed AMD most likely
@@ -244,6 +269,16 @@ namespace smf
                 // size changes no result.
                 const long long slice =
                     std::max<long long>(2 * static_cast<long long>(C_.row_idx.size()) / kTrialSlicesPerPass, 1);
+                // The matcher holds a copy of C's values and pattern.
+                if (!own_memory(true))
+                {
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        phase1_ready_ = true;
+                    }
+                    ready_cv_.notify_all();
+                    return;
+                }
                 bool within = false;
                 if (!gated_)
                 {
@@ -284,14 +319,16 @@ namespace smf
                 while (!stopped() && !matcher.advance(matcher.work() + slice))
                 {
                 }
-                if (stopped())
+                const MatchingResult mr = stopped() ? MatchingResult{} : matcher.current();
+                if (!own_memory(false))
                     return;
-                const MatchingResult mr = matcher.current();
                 // Candidate METIS as parallel ND (Control::candidate_parallel_nd):
                 // half the threads while the base ordering may still run its
                 // own parallel ND, all of them once it is done (one fewer when
                 // the speculative METIS overlaps AMD on this thread).
                 CandidateNd nd;
+                nd.cancel = &cancel_;
+                nd.own_memory = [this](bool enter) { return own_memory(enter); };
                 if (nd_threads_ > 0)
                 {
                     const int base = base_state_.load(std::memory_order_acquire);
@@ -314,6 +351,16 @@ namespace smf
             }
         }
         bool stopped() const { return stop_.load(std::memory_order_relaxed); }
+        // Enters or leaves a step on the trial's own memory; false: stopped,
+        // and C, xadj and adj may be gone.
+        bool own_memory(bool enter)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stopped())
+                return false;
+            own_ = enter;
+            return true;
+        }
 
         const CscLower &C_;
         const long long budget_;
@@ -321,7 +368,7 @@ namespace smf
         const MatchingAlgorithm alg_;
         const Int *const xadj_;
         const Int *const adj_;
-        std::vector<Int> &amd_work_;
+        std::vector<Int> amd_work_;
         const int nd_threads_; // 0: serial METIS for the candidate
         const bool gated_;
         bool ctor_ready_ = false;
@@ -335,6 +382,8 @@ namespace smf
         bool diagonal_ = false;
         MatchingResult initial_;
         std::atomic<bool> stop_{false};
+        volatile int cancel_ = 0; // the same for METIS
+        bool own_ = false;        // in a step on the trial's own memory
         bool ordered_ = false;
         std::exception_ptr error_;
     };
@@ -410,6 +459,16 @@ namespace smf
         // Phase timing: lap(slot) charges the time since the previous lap.
         AnalysePhaseSeconds phases;
         auto t_lap = t0;
+        std::shared_ptr<void> abandoned_trial;
+        // Ends a concurrent trial whose result is not wanted, without
+        // waiting for a step that cannot be interrupted.
+        const auto drop_trial = [&](std::unique_ptr<ConcurrentTrial> &t) {
+            if (t->give_up())
+                analyse_scratch_worker_ = t->take_amd_work();
+            else
+                abandoned_trial = std::shared_ptr<ConcurrentTrial>(std::move(t));
+            t.reset();
+        };
         const auto lap = [&](double &slot) {
             const auto now = std::chrono::steady_clock::now();
             slot += std::chrono::duration<double>(now - t_lap).count();
@@ -640,7 +699,7 @@ namespace smf
         {
             concurrent = std::make_unique<ConcurrentTrial>(C, budget, control.expected_refactors,
                                                            control.matching_algorithm, xadj, adj,
-                                                           analyse_scratch_worker_, candidate_nd.threads,
+                                                           std::move(analyse_scratch_worker_), candidate_nd.threads,
                                                            gate_armed);
         }
         else if (auto_matching && gate_armed && provably_not_diagonal(C))
@@ -837,11 +896,7 @@ namespace smf
                     auto_matching = false;
                     gated_matcher.reset();
                     if (concurrent)
-                    {
-                        concurrent->stop();
-                        concurrent->finish();
-                        concurrent.reset();
-                    }
+                        drop_trial(concurrent);
                 }
             }
         }
@@ -936,12 +991,16 @@ namespace smf
                     info.matching_trial = within ? MatchingTrial::Exact : MatchingTrial::ResumedExact;
                 }
             }
+            if (within || resume || concurrent->diagonal())
+            {
+                concurrent->finish();
+                analyse_scratch_worker_ = concurrent->take_amd_work();
+                concurrent.reset();
+            }
             else
             {
-                concurrent->stop();
-                concurrent->finish();
+                drop_trial(concurrent);
             }
-            concurrent.reset();
         }
         if (paused_matcher)
         {
@@ -1202,6 +1261,7 @@ namespace smf
         keep->perm = std::move(perm);
         keep->iperm = std::move(iperm);
         keep->etree = std::move(etree);
+        keep->abandoned_trial = std::move(abandoned_trial);
         keep->supernodes = std::move(snodes);
         keep->child_ptr = std::move(child_ptr);
         keep->child_idx = std::move(child_idx);

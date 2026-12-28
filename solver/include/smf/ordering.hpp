@@ -3,6 +3,7 @@
 #include "smf/csc_matrix.hpp"
 #include "smf/info.hpp"
 #include <cstddef>
+#include <functional>
 #include <vector>
 #include <memory>
 
@@ -128,9 +129,18 @@ struct MatchingResult;
 /// helper thread before AMD, overlapping AMD and AMD's flop prediction;
 /// the result is the same as without (a METIS order the Auto rule would
 /// not try is discarded), only the schedule changes.
+///
+/// cancel: when set and non-zero, matching_order_from gives up at the next
+/// of its checks (METIS's own included) and may return false.
+/// own_memory: when set, called with true before AMD on the compressed graph
+/// and with false after it: in between only memory that this call and
+/// amd_work own is touched, so the caller may let A, a_xadj and a_adj go.
+/// False: give up at once.
 struct CandidateNd {
     int threads = 0;
     bool speculate = false;
+    volatile int* cancel = nullptr;
+    std::function<bool(bool)> own_memory{};
 };
 bool matching_order_from(const CscLower& A, const MatchingResult& mr, double pair_tol,
                          std::vector<Int>& perm, std::vector<Int>& amd_work,
