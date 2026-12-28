@@ -807,6 +807,38 @@ TEST(CApiTest, IpmSessionSingularAndHonestInertiaGuard) {
     smf_ipm_free(&sess);
 }
 
+/* The simple API: a semidefinite matrix gives a factor, and the inertia tells. */
+TEST(CApiTest, CApiSemidefiniteAsPosdef) {
+    static const int    col_ptr[] = {0, 2, 3};
+    static const int    row_idx[] = {0, 1, 1};
+    static const double semi[]    = {1.0, 1.0, 1.0};  /* [1 1; 1 1] */
+    static const double posdef[]  = {2.0, 1.0, 2.0};
+    static const double indef[]   = {1.0, 2.0, 1.0};
+    const smf_csc_t m = {2, col_ptr, row_idx, semi};
+
+    smf_analysis_t ak = nullptr;
+    ASSERT_EQ(smf_analyse(&m, &ak), SMF_OK);
+    smf_factor_t fk = nullptr;
+    smf_inertia_t inertia;
+    ASSERT_EQ(smf_factor(ak, semi, SMF_POSDEF, &fk), SMF_OK);
+    ASSERT_EQ(smf_inertia(fk, &inertia), SMF_OK);
+    EXPECT_EQ(inertia.pos, 1);
+    EXPECT_EQ(inertia.neg, 0);
+    EXPECT_EQ(inertia.zero, 1);
+    smf_free_factor(&fk);
+
+    ASSERT_EQ(smf_factor(ak, posdef, SMF_POSDEF, &fk), SMF_OK);
+    ASSERT_EQ(smf_inertia(fk, &inertia), SMF_OK);
+    EXPECT_EQ(inertia.pos, 2);
+    EXPECT_EQ(inertia.neg, 0);
+    EXPECT_EQ(inertia.zero, 0);
+    smf_free_factor(&fk);
+
+    EXPECT_EQ(smf_factor(ak, indef, SMF_POSDEF, &fk), SMF_ERR_SINGULAR);
+    smf_free_factor(&fk);
+    smf_free_analysis(&ak);
+}
+
 /* Positive semidefinite [1 1 0; 1 1 0; 0 0 1] as positive definite: the raised
  * zero pivot is a zero eigenvalue, and a consistent system is still solved. */
 TEST(CApiTest, IpmSessionSemidefiniteAsPosdef) {
@@ -835,7 +867,7 @@ TEST(CApiTest, IpmSessionSemidefiniteAsPosdef) {
 
     /* Indefinite [1 2; 2 1]: no factor. */
     static const double indef[] = {1.0, 2.0, 1.0, 1.0};
-    EXPECT_NE(smf_ipm_factor(sess, SMF_POSDEF, indef, &ctrl, &info, nullptr), SMF_OK);
+    EXPECT_EQ(smf_ipm_factor(sess, SMF_POSDEF, indef, &ctrl, &info, nullptr), SMF_ERR_INTERNAL);
     EXPECT_EQ(info.num_zero, 0);
     smf_ipm_free(&sess);
 }

@@ -229,7 +229,8 @@ TEST(PosdefSemidefinite, IndefiniteMatricesStillFail) {
 // Graph Laplacians: whether the last pivot comes out positive or negative,
 // every kernel, engine and thread count factorizes them accurately. With equal
 // weights of 0.1 the diagonal sums are all rounded the same way, and the last
-// pivot is negative every time.
+// pivot is usually negative; its sign depends on the BLAS, so the test
+// only prints how many were raised.
 TEST(PosdefSemidefinite, GraphLaplacians) {
     int raised = 0;
     for (unsigned seed = 0; seed <= 5; ++seed) {
@@ -246,9 +247,6 @@ TEST(PosdefSemidefinite, GraphLaplacians) {
                     const FactorRun r = run(A, ctrl);
                     ASSERT_EQ(r.status, FactorStatus::Success);
                     EXPECT_LE(r.info.static_pivots, 1);
-                    if (seed == 0) {
-                        EXPECT_EQ(r.info.static_pivots, 1);
-                    }
                     EXPECT_LT(r.resid, 1e-11);
                     raised += r.info.static_pivots;
                 }
@@ -268,17 +266,96 @@ TEST(PosdefSemidefinite, TreeParallelEngine) {
     EXPECT_LT(r.resid, 1e-13);
 }
 
-// Deterministic mode: the same solution bit for bit at 1 and 8 threads.
+// Later factorizations into the same FactorKeep: again one that changes the
+// engine, then a positive definite one that does not.
+TEST(PosdefSemidefinite, TreeParallelEngineRefactors) {
+    std::vector<double> steps(100, 1.0);
+    const CscLower good = staircase(steps);
+    steps[60] = steps[99] = 0.0;
+    const CscLower semi = staircase(steps);
+    Control ctrl = posdef_control(PosdefFrontKernel::Lapack, 4);
+    ctrl.tree_parallel = true;
+    std::vector<Int> perm(100);
+    std::iota(perm.begin(), perm.end(), Int{0});
+    ctrl.ordering = OrderingMethod::UserSupplied;
+    ctrl.user_perm = perm.data();
+    Info info;
+    Solver solver;
+    auto ak = solver.analyse(semi, ctrl, info);
+    ASSERT_NE(ak.get(), nullptr);
+    FactorKeep fk;
+    NumericWorkspace ws;
+    SolveWorkspace sws;
+    for (const CscLower *A : {&semi, &semi, &good, &semi}) {
+        const int raised = A == &semi ? 2 : 0;
+        ASSERT_EQ(solver.factor(*ak, *A, ctrl, info, fk, ws), FactorStatus::Success);
+        EXPECT_EQ(info.static_pivots, raised);
+        EXPECT_EQ(info.num_positive, 100 - raised);
+        EXPECT_EQ(info.num_zero, raised);
+        EXPECT_EQ(info.numerical_rank, 100 - raised);
+        EXPECT_EQ(info.inertia_exact, raised == 0);
+        std::vector<double> b(100);
+        for (std::size_t i = 0; i < b.size(); ++i) b[i] = std::sin(0.7 * static_cast<double>(i)) + 0.5;
+        std::vector<double> x(b);
+        ASSERT_EQ(solver.solve(fk, ctrl, info, x.data(), 100, 1, sws), 0);
+        EXPECT_LT(residual(*A, x, b), 1e-12);
+    }
+}
+
+// Diagonal entries that overflow when duplicates are summed: rejected, as
+// without pivot raising.
+TEST(PosdefSemidefinite, OverflowingDiagonal) {
+    CscLower one;
+    one.n = 1;
+    one.col_ptr = {0, 2};
+    one.row_idx = {0, 0};
+    one.values = {1e308, 1e308};
+
+    // Tridiagonal, the third diagonal entry given twice.
+    CscLower tri;
+    tri.n = 5;
+    tri.col_ptr = {0, 2, 4, 7, 9, 10};
+    tri.row_idx = {0, 1, 1, 2, 2, 2, 3, 3, 4, 4};
+    tri.values = {4.0, -1.0, 4.0, -1.0, 1e308, 1e308, -1.0, 4.0, -1.0, 4.0};
+
+    for (const CscLower *A : {&one, &tri})
+        for (const PosdefFrontKernel kernel : kKernels) {
+            SCOPED_TRACE("n=" + std::to_string(A->n) + " kernel=" + std::to_string(static_cast<int>(kernel)));
+            Control ctrl = posdef_control(kernel, 1);
+            EXPECT_EQ(run_in_order(*A, ctrl).status, FactorStatus::NotPositiveDefinite);
+            ctrl.posdef_pivot_tol = 0.0;
+            EXPECT_EQ(run_in_order(*A, ctrl).status, FactorStatus::NotPositiveDefinite);
+        }
+}
+
+// Deterministic mode: the same solution bit for bit at 1 and 8 threads, with
+// one zero pivot in each of 64 independent blocks (light enough to be spread
+// over the threads).
 TEST(PosdefSemidefinite, Deterministic) {
-    const CscLower A = grid_laplacian(12, 0);
+    std::vector<double> steps(130, 1.0);
+    steps[129] = 0.0;
+    const CscLower block = staircase(steps);
+    CscLower A;
+    A.n = 0;
+    A.col_ptr.push_back(0);
+    for (int c = 0; c < 64; ++c) {
+        for (const Int i : block.row_idx) A.row_idx.push_back(i + A.n);
+        A.values.insert(A.values.end(), block.values.begin(), block.values.end());
+        const Int start = A.col_ptr.back();
+        for (std::size_t j = 1; j < block.col_ptr.size(); ++j) A.col_ptr.push_back(start + block.col_ptr[j]);
+        A.n += block.n;
+    }
     Control ctrl = posdef_control(PosdefFrontKernel::Lapack, 1);
     ctrl.deterministic = true;
-    const FactorRun a = run(A, ctrl);
+    const FactorRun a = run_in_order(A, ctrl);
     ctrl.num_threads = 8;
-    const FactorRun b = run(A, ctrl);
+    const FactorRun b = run_in_order(A, ctrl);
     ASSERT_EQ(a.status, FactorStatus::Success);
     ASSERT_EQ(b.status, FactorStatus::Success);
-    EXPECT_EQ(a.info.static_pivots, b.info.static_pivots);
+    EXPECT_EQ(a.info.static_pivots, 64);
+    EXPECT_EQ(b.info.static_pivots, 64);
+    EXPECT_GT(b.info.threads_used, 1);
+    EXPECT_LT(a.resid, 1e-12);
     EXPECT_TRUE(a.x == b.x);
 }
 
