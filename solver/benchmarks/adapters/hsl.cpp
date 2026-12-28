@@ -208,12 +208,11 @@ public:
             stats_.reason = "ma27bd_ info(1)=" + std::to_string(info_[0]);
             return stats_.outcome;
         }
-        if (info_[0] == 3) {
-            stats_.outcome = Outcome::Singular;
-            stats_.reason = "ma27bd_ reported singular matrix";
-            return stats_.outcome;
-        }
-        if (info_[0] != 0) {
+        // INFO(1) = 3 is a warning: the matrix is rank deficient and MA27 has
+        // factorized it anyway (INFO(2) = the rank). The solve goes ahead and
+        // the harness judges the answer by its backward error, as it does for
+        // MA57 and MA97, which do not stop on a singular matrix either.
+        if (info_[0] != 0 && info_[0] != 3) {
             stats_.outcome = Outcome::Failed;
             stats_.reason = "ma27bd_ info(1)=" + std::to_string(info_[0]);
             return stats_.outcome;
@@ -306,6 +305,9 @@ public:
     void configure(const Control &ctrl, const std::string &track) override {
         ctrl_ = ctrl;
         track_ = track;
+        // A singular matrix is factorized to the end and its answer checked
+        // by the harness, as for the other solvers (see factor()).
+        ctrl_.continue_on_singular = true;
         // SMF_BENCH_REFINE_ALWAYS=1: refine every solve, not only after
         // static pivots (refinement experiments).
         const char *ra = std::getenv("SMF_BENCH_REFINE_ALWAYS");
@@ -421,13 +423,21 @@ public:
             stats_.reason = "invalid input values";
             return stats_.outcome;
         }
+        // Singular with a factor (Control::continue_on_singular): solve with
+        // it. Whether the answer is any good is the harness's backward-error
+        // check, the same test every solver's answer goes through.
+        if (fs == FactorStatus::Singular && info.status == ErrorCode::SingularMatrix &&
+            !fk_.factor_values.empty()) {
+            stats_.outcome = Outcome::Success;
+            return Outcome::Success;
+        }
         stats_.outcome = Outcome::Singular;
         stats_.reason = "singular or not positive definite";
         return stats_.outcome;
     }
 
     Outcome solve(std::span<double> b_and_x, int nrhs) override {
-        if (!ak_ || fk_.status != FactorStatus::Success) {
+        if (!ak_ || (fk_.status != FactorStatus::Success && fk_.status != FactorStatus::Singular)) {
             stats_.outcome = Outcome::Failed;
             stats_.reason = "solve called without valid factor";
             return stats_.outcome;
