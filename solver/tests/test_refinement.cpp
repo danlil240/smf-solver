@@ -344,6 +344,45 @@ TEST(Refinement, CheckGroupsColumns) {
     }
 }
 
+// Input with every entry split in two and the rows of a column in reverse
+// order is checked on the analysis' cleaned pattern, with the halves summed.
+TEST(Refinement, CheckSumsDuplicateEntries) {
+    std::mt19937 rng(31);
+    std::uniform_real_distribution<double> unit(-1.0, 1.0);
+    const CscLower A = random_symmetric(70, 3, 1.0, rng);
+    CscLower D;
+    D.n = A.n;
+    D.col_ptr.push_back(0);
+    for (Int j = 0; j < A.n; ++j) {
+        for (Int p = A.col_ptr[j + 1]; p-- > A.col_ptr[j];)
+            for (double part : {0.25, 0.75}) {
+                D.row_idx.push_back(A.row_idx[p]);
+                D.values.push_back(part * A.values[p]);
+            }
+        D.col_ptr.push_back(static_cast<Int>(D.row_idx.size()));
+    }
+    Factored f;
+    ASSERT_NO_FATAL_FAILURE(factor_indefinite(D, f));
+    ASSERT_FALSE(f.ak->input_clean);
+    std::vector<double> values;
+    ASSERT_TRUE(cleaned_values(*f.ak, D.values, values));
+    EXPECT_EQ(f.ak->cleaned.row_idx, A.row_idx);
+    ASSERT_EQ(values.size(), A.values.size());
+    for (std::size_t k = 0; k < values.size(); ++k) EXPECT_NEAR(values[k], A.values[k], 1e-15 * std::fabs(A.values[k]));
+    values.pop_back();
+    EXPECT_FALSE(cleaned_values(*f.ak, values, values));
+
+    std::vector<double> b(70);
+    for (double &v : b) v = unit(rng);
+    std::vector<double> x = b;
+    Solver solver;
+    Info info;
+    ASSERT_NE(solver.factor_solve(D, f.ctrl, info, x.data(), 70, 1), nullptr);
+    // The solve passes the check, so nothing is refined.
+    EXPECT_EQ(info.refinement_iterations, 0);
+    EXPECT_TRUE(smf::bench::is_qualified_validation(smf::bench::validate(A, b, x, 1)));
+}
+
 // A factor of another matrix, so bad that plain steps contract slowly or not
 // at all: the check goes on with FGMRES, stays within the step budget and
 // never leaves x worse than it was.

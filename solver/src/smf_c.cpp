@@ -95,23 +95,6 @@ struct smf_factor_s {
     std::uint64_t                      analysis_serial = 0; ///< AnalysisKeep::serial of that pattern
 };
 
-// `values` (the caller's entry order) in the order of the analysis' cleaned
-// pattern, duplicates summed. False when the sizes do not fit.
-static bool cleaned_values(const smf::AnalysisKeep& ak, const double* values, std::size_t nnz,
-                           std::vector<double>& out) {
-    if (ak.orig_to_clean_idx.empty()) {
-        out.assign(values, values + nnz);
-    } else {
-        if (ak.orig_to_clean_idx.size() != nnz) return false;
-        out.assign(ak.cleaned.row_idx.size(), 0.0);
-        for (std::size_t k = 0; k < nnz; ++k) {
-            const smf::Int c = ak.orig_to_clean_idx[k];
-            if (c >= 0) out[static_cast<std::size_t>(c)] += values[k];
-        }
-    }
-    return out.size() == ak.cleaned.row_idx.size();
-}
-
 static int map_error(smf::ErrorCode ec) noexcept {
     switch (ec) {
     case smf::ErrorCode::Success:
@@ -241,7 +224,7 @@ int smf_factor(smf_analysis_t analysis,
         const smf::AnalysisKeep& ak = *analysis->keep;
         const bool advised = fkeep->static_path && smf::refinement_advised(*fkeep);
         std::vector<double> cv;
-        if ((advised || analysis->check) && !cleaned_values(ak, values, analysis->nnz, cv)) {
+        if ((advised || analysis->check) && !smf::cleaned_values(ak, {values, static_cast<std::size_t>(analysis->nnz)}, cv)) {
             if (advised) return SMF_ERR_INTERNAL;
             cv.clear();  // no check
         }

@@ -1015,6 +1015,20 @@ void check_columns(const CscSystem &sys, const Control &ctrl, const double *b, c
 
 } // namespace
 
+bool cleaned_values(const AnalysisKeep &ak, std::span<const double> values, std::vector<double> &out) {
+    if (ak.orig_to_clean_idx.empty()) {
+        out.assign(values.begin(), values.end());
+    } else {
+        if (ak.orig_to_clean_idx.size() != values.size()) return false;
+        out.assign(ak.cleaned.row_idx.size(), 0.0);
+        for (std::size_t k = 0; k < values.size(); ++k) {
+            const Int c = ak.orig_to_clean_idx[k];
+            if (c >= 0) out[static_cast<std::size_t>(c)] += values[k];
+        }
+    }
+    return out.size() == ak.cleaned.row_idx.size();
+}
+
 BackwardError backward_error(const CscLower &A,
                              std::span<const double> values,
                              std::span<const double> b,
