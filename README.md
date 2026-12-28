@@ -2,6 +2,15 @@
 
 smf is a free sparse linear solver that makes IPOPT faster. IPOPT spends much of its time solving linear systems, and smf takes over that part from the solver that ships with it (usually MUMPS). It works with the IPOPT you already have in CasADi, cyipopt and JuMP, and it needs no HSL licence.
 
+<a href="docs/performance/2026-12-03-ipopt-ampl-nlp.md">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/ipopt-speedup-dark.svg">
+  <img alt="How many times faster IPOPT is with smf than with MA57, for each of 41 benchmark problems: faster on 40 of them, at least twice as fast on 20, and up to 81 times" src="docs/images/ipopt-speedup-light.svg">
+</picture>
+</a>
+
+MA57 is a widely used solver for IPOPT from the licensed HSL library. [How it compares](#how-it-compares) has more solvers, another machine and 8 threads.
+
 ```bash
 pip install smf-solver
 ```
@@ -56,9 +65,20 @@ An IPOPT that was built with the complete HSL library cannot load smf this way. 
 
 The [write-up](docs/performance/2026-12-03-ipopt-ampl-nlp.md) has the setup, the time of every problem and what limits these numbers.
 
-**The linear solver alone:** time on 78 matrices from optimization problems and other hard cases, each run with two pivoting settings, against the fastest other solver that got an accurate answer on the same matrix (MA57, MA97, MKL PARDISO or MUMPS), on an i9-12900K:
+**The linear solver alone, on 699 matrices:** matrices from SuiteSparse, QPs, LPs, IPOPT runs and our own hard set, against MA27, MA57, MA97, MKL PARDISO, MUMPS and SSIDS. A curve further up and to the left is better:
 
-| | smf's time (fastest other solver = 1), geometric mean |
+<a href="docs/performance/2026-12-28-broad-comparison.md">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/solver-profile-1t-dark.svg">
+  <img alt="Share of 1,250 systems each solver solves accurately within a given factor of the fastest solver's time, 1 thread: smf has the highest curve everywhere, with 93% within twice the fastest time against 71% for MA57" src="docs/images/solver-profile-1t-light.svg">
+</picture>
+</a>
+
+smf also beats the best other solver picked for each matrix: it takes 0.93 of that pick's time at 1 thread and 0.84 at 8 (geometric mean over all systems that both solve accurately). From 50,000 unknowns up it takes 0.76 and 0.60. Under 1,000 unknowns the pick is faster: smf takes 1.12 and 1.11 times its time. These are times of the development version; the speedup came after release 0.3.5. The [write-up](docs/performance/2026-12-28-broad-comparison.md) has the 8-thread chart, the method, which matrices we tuned smf on and where it does not lead.
+
+**On the hard ones:** time on 78 matrices from optimization problems and other hard cases, part of which we also use to tune smf, each run with two pivoting settings, against the fastest other solver that got an accurate answer on the same matrix (MA57, MA97, MKL PARDISO or MUMPS), on an i9-12900K:
+
+| | smf's time (fastest other solver = 1), geometric mean with a 10 ms shift |
 |---|---:|
 | 1 thread | 0.67 |
 | 8 threads (MA57 not run) | 0.50 |
@@ -69,7 +89,7 @@ Accurate answers, out of 144 runs at 1 thread:
 |---:|---:|---:|---:|---:|
 | 139 | 117 | 105 | 103 | 88 |
 
-smf does not win everywhere. MA27 is still faster on small systems, and a few matrices run up to 1.6 times slower than with the best other solver. [docs/benchmarks.md](docs/benchmarks.md) has the method, the losses and the history.
+smf does not win everywhere. MA27 is still faster on many small systems. A few of these 78 matrices run up to 1.6 times slower than with the best other solver, and about 4% of the systems in the larger set take more than twice its time. [docs/benchmarks.md](docs/benchmarks.md) has the method, the losses and the history.
 
 ## What else it does
 
