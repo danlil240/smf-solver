@@ -58,6 +58,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Add the licence texts of the bundled libraries
+        run: python packaging/python/add_licenses.py dist/*.whl
+
       - name: Verify wheel metadata, clean-env import, and CasADi HS071 solve
         run: |
           ls -lh dist/
@@ -186,6 +189,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Add the licence texts of the bundled libraries
+        run: python packaging/python/add_licenses.py dist/*.whl
+
       - name: Verify wheel metadata, clean-env import, and CasADi HS071 solve
         run: |
           ls -lh dist/
@@ -275,6 +281,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Add the licence texts of the bundled libraries
+        run: python packaging/python/add_licenses.py dist/*.whl
 
       - name: Verify wheel metadata, clean-env import, and CasADi HS071 solve
         run: |
@@ -386,6 +395,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Add the licence texts of the bundled libraries
+        shell: bash
+        run: python packaging/python/add_licenses.py dist/*.whl
 
       - name: Verify wheel metadata, clean-env import, and CasADi HS071 solve
         shell: bash
