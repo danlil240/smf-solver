@@ -201,30 +201,40 @@ std::vector<double> matching_scale_of(const AnalysisKeep &ak, std::vector<double
   return std::move(mr.scale);
 }
 
-// How far a kept scale s is from a matching scaling of values cv (cleaned
-// order): a matching scaling of cv has every row's largest scaled entry
-// m_i = max_j |s_i a_ij s_j| equal to 1 (all entries at most 1, the matched
-// one exactly 1). Returns the 90th percentile over rows of |log10 m_i|
-// (rows without a nonzero left out); infinity when nothing can be measured.
-double scale_staleness(const AnalysisKeep &ak, const std::vector<double> &cv,
-                       const std::vector<double> &s) {
+// Every row's largest scaled entry m_i = max_j |s_i a_ij s_j| of values cv
+// (cleaned order). A matching scaling s of cv has m_i = 1 in every row (all
+// entries at most 1, the matched one exactly 1).
+std::vector<double> scaled_row_max(const AnalysisKeep &ak, const std::vector<double> &cv,
+                                   const std::vector<double> &s) {
   const std::size_t n = static_cast<std::size_t>(ak.n);
   std::vector<double> m(n, 0.0);
   for (std::size_t j = 0; j < n; ++j) {
+    const double sj = s[j];
+    double mj = 0.0;
     for (Int p = ak.cleaned.col_ptr[j]; p < ak.cleaned.col_ptr[j + 1]; ++p) {
       const std::size_t i = static_cast<std::size_t>(ak.cleaned.row_idx[static_cast<std::size_t>(p)]);
-      const double a = std::abs(cv[static_cast<std::size_t>(p)]) * s[i] * s[j];
+      const double a = std::abs(cv[static_cast<std::size_t>(p)]) * s[i] * sj;
       m[i] = std::max(m[i], a);
-      m[j] = std::max(m[j], a);
+      mj = std::max(mj, a);
     }
+    m[j] = std::max(m[j], mj);
   }
-  std::size_t k = 0;
-  for (double v : m)
-    if (v > 0.0) m[k++] = std::abs(std::log10(v));
-  if (k == 0) return std::numeric_limits<double>::infinity();
-  const auto q = m.begin() + static_cast<std::ptrdiff_t>((k - 1) * 9 / 10);
-  std::nth_element(m.begin(), q, m.begin() + static_cast<std::ptrdiff_t>(k));
-  return *q;
+  return m;
+}
+
+// Whether a kept scale still fits, given its scaled_row_max on the new
+// values: the 90th percentile over rows of |log10 m_i| is at most tol (rows
+// without a nonzero left out; false when there is no other).
+bool kept_scale_fits(const std::vector<double> &m, double tol) {
+  // Counting the rows outside the bounds needs no logarithms and no order.
+  const double hi = std::pow(10.0, tol), lo = std::pow(10.0, -tol);
+  std::size_t rows = 0, off = 0;
+  for (const double v : m) {
+    rows += v > 0.0 ? 1 : 0;
+    off += v > hi || (v > 0.0 && v < lo) ? 1 : 0;
+  }
+  // The percentile is the value at position (rows - 1) * 9 / 10 in order.
+  return rows > 0 && off <= rows - 1 - (rows - 1) * 9 / 10;
 }
 
 } // namespace
@@ -489,7 +499,7 @@ FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, 
     get_values();
     const auto t0 = now();
     const bool fits = cv.size() == ak.cleaned.row_idx.size() &&
-                      scale_staleness(ak, cv, kept) <= ctrl.scale_on_delay_reuse_tol;
+                      kept_scale_fits(scaled_row_max(ak, cv, kept), ctrl.scale_on_delay_reuse_tol);
     extra_seconds += secs(t0, now());
     if (fits) {
       Control c = ctrl;
