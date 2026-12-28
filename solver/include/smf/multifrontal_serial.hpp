@@ -8,6 +8,7 @@
 #include "smf/factor_posdef.hpp"
 #include "smf/types.hpp"
 #include "smf/workspace.hpp"
+#include <vector>
 
 namespace smf {
 
@@ -26,6 +27,7 @@ struct SerialFactorStats {
   // the others were continued by the thread that factored their last child.
   int top_part_queue_pops = 0;
   int parallel_assembly_fronts = 0;  // Info::parallel_assembly_fronts
+  int blas_team_fronts = 0;          // Info::blas_team_fronts
   int top_priority_from_realized = 0;  // Info::top_priority_from_realized
   int small_front_handovers = 0;  // contribution blocks handed to the parent in a small-front buffer
   int threads_used = 1;  // threads the factorization ran on (1 when serial)
@@ -34,6 +36,9 @@ struct SerialFactorStats {
   int plan_from_realized = 0;
   int factor_store_regathers = 0;  // Info::factor_store_regathers
   int two_by_two_pivots = 0;       // Info::two_by_two_pivots
+  // Supernodes whose fronts have a vanishing_pivot() by
+  // NumericWorkspace::tiny_pivot_below, in no particular order.
+  std::vector<Int> tiny_pivot_fronts;
   int solve_layout_reused = 0;     // Info::solve_layout_reused
   // Subtree engine phases in seconds (0 when serial): 1 the subtrees, 2 the top
   // part (task DAG), 3 the gather of the per-thread factors.
@@ -65,7 +70,8 @@ struct SerialFactorStats {
 /// `acp/ari/av` are the permuted lower-CSC matrix. With `posdef`, columns
 /// are eliminated in order without pivoting, L is written as the Cholesky
 /// factor (fkeep.is_posdef layout) and a non-positive pivot returns
-/// ErrorCode::NotPositiveDefinite. Otherwise threshold 1x1/2x2 pivoting with
+/// ErrorCode::NotPositiveDefinite, unless it is zero to working precision
+/// (ctrl.posdef_pivot_tol; counted in st.static_pivots). Otherwise threshold 1x1/2x2 pivoting with
 /// delayed pivots produces unit L plus fkeep.diag_entries.
 ///
 /// Indefinite with ctrl.max_negative_pivots >= 0: as soon as the negative

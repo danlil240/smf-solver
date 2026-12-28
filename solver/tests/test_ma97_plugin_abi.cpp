@@ -265,6 +265,42 @@ TEST(Ma97PluginAbi, InexactInertiaReportsFailure) {
     EXPECT_EQ(requested.num_neg, 120);
 }
 
+// A semidefinite matrix ([1 1 0; 1 1 0; 0 0 1]) factored as positive definite
+// is singular in every static mode, and the factor still solves.
+TEST(Ma97PluginAbi, SemidefiniteAsPosdefIsSingular) {
+    const int ptr[] = {0, 2, 3, 4}, row[] = {0, 1, 1, 2};
+    const double semi[] = {1.0, 1.0, 1.0, 1.0}, posdef[] = {2.0, 1.0, 2.0, 1.0};
+    for (const char *mode : {"", "fallback", "regularized"}) {
+        SCOPED_TRACE(std::string("SMF_IPM_STATIC=") + mode);
+        set_env("SMF_IPM_STATIC", mode);
+        Plugin plugin;
+        ASSERT_TRUE(plugin.load());
+        ma97_control_d ctrl{};
+        ma97_info_d info{};
+        plugin.default_control(&ctrl);
+        ctrl.f_arrays = 0;
+        ctrl.ordering = 1;
+        ctrl.scaling = 0;
+        void *akeep = nullptr;
+        void *fkeep = nullptr;
+        plugin.analyse(1, 3, ptr, row, nullptr, &akeep, &ctrl, &info, nullptr);
+        set_env("SMF_IPM_STATIC", "");
+        EXPECT_EQ(info.flag, 0);
+        plugin.factor(3, ptr, row, semi, &akeep, &fkeep, &ctrl, &info, nullptr);
+        EXPECT_EQ(info.flag, 7);
+        EXPECT_EQ(info.matrix_rank, 2);
+        EXPECT_EQ(info.num_neg, 0);
+        double x[] = {2.0, 2.0, 3.0};
+        plugin.solve(0, 1, x, 3, &akeep, &fkeep, &ctrl, &info);
+        EXPECT_NEAR(x[0] + x[1], 2.0, 1e-12);
+        EXPECT_NEAR(x[2], 3.0, 1e-12);
+        plugin.factor(3, ptr, row, posdef, &akeep, &fkeep, &ctrl, &info, nullptr);
+        EXPECT_EQ(info.flag, 0);
+        EXPECT_EQ(info.matrix_rank, 3);
+        plugin.finalise(&akeep, &fkeep);
+    }
+}
+
 // The shifted scalar factor (SMF_IPM_SCALAR) sees an eigenvalue smaller than
 // its shift with the wrong sign. The solve that finds out reports the exact
 // negative count and is no failure, which IPOPT would take as fatal.

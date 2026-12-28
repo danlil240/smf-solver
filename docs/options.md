@@ -1,4 +1,4 @@
-# Opt-in modes and the analysis cache
+# Opt-in modes, the accuracy check and the analysis cache
 
 ## Fast mode (opt-in static pivoting)
 
@@ -9,7 +9,7 @@ smf also has an opt-in fast mode, `smf::Pivoting::Static`. It does PARDISO-like 
 - **Accuracy is not guaranteed on hard indefinite systems.** With perturbed pivots the factor is of a perturbed matrix, and pivot growth is not bounded, so a solve can miss the accuracy gate even after refinement. Badly scaled KKT systems (OPF, COPS-like) can come out inaccurate where the default succeeds. A singular matrix is not reported as singular for its raised zero pivots: the factor succeeds, and only `Info::inertia_exact == false` (with `Info::static_pivots > 0`) tells you.
 - **The reported inertia is that of the perturbed matrix** when any pivot was perturbed (`Info::inertia_exact` is then false). Each raised pivot counts by the sign of its perturbed value, and one raised from an exact zero counts as positive, as PARDISO counts it, so a KKT system with zero diagonal entries is not reported singular for them. That can mislead an interior-point method's inertia correction. The IPOPT plugin keeps its guard in fast mode: a factor with a perturbed pivot is reported to IPOPT as singular (MA97 flag 7), so IPOPT regularizes and refactors. On a KKT system that static pivoting keeps perturbing whatever the regularization, IPOPT can then raise the regularization until it gives up, so in fast mode an inaccurate factor can become a failed IPOPT solve.
 - **The delay and scale-on-delay rescue is disabled.** There are no delays to rescue.
-- **Solves are refined when a pivot was forced.** Each static factor sets `FactorKeep::static_path`. If it forced or perturbed any pivot (`pivot_growth > 0` or `static_pivots > 0`), full solves through `Solver::factor_solve`, `IpmSession`, the C API and the plugin are refined to a componentwise backward error of 1e-10 (`Control::refine_omega_target`). A static factor that forced no pivot is a plain threshold factorization and is solved without refinement. After a plain `Solver::factor` and `Solver::solve`, call `smf::refine()` when `smf::refinement_advised(fkeep)` is true. (A forced step on high pivot growth, `Control::refine_growth_threshold`, is opt-in and off by default.)
+- **Solves are refined when a pivot was forced.** Each static factor sets `FactorKeep::static_path`. If it forced or perturbed any pivot (`pivot_growth > 0` or `static_pivots > 0`), full solves through `Solver::factor_solve`, `IpmSession`, the C API and the plugin are refined to a componentwise backward error of 1e-10 (`Control::refine_omega_target`). A static factor that forced no pivot is a plain threshold factorization and gets only the accuracy check below. After a plain `Solver::factor` and `Solver::solve`, call `smf::refine()` when `smf::refinement_advised(fkeep)` is true. (A forced step on high pivot growth, `Control::refine_growth_threshold`, is opt-in and off by default.)
 
 **Where to use it:** fast mode helps on systems where threshold pivoting cascades delays but static pivoting perturbs few or no pivots, such as pde_control-like PDE-constrained KKT systems. It does not help on PGLib OPF, COPS and other KKT systems with zero diagonal blocks: there it often comes out inaccurate or reports the wrong inertia. Use the default threshold mode for those.
 
@@ -23,6 +23,24 @@ How to turn it on:
 | Benchmark harness | `SMF_PIVOTING=static` (or `SMF_BENCH_PIVOTING`) on every track |
 
 The library itself reads no environment variables. Only the plugin and the harness do. Fast-mode benchmark results are reported apart from the headline numbers.
+
+## Accuracy check of full solves
+
+A full solve through `Solver::factor_solve` or the C API's `smf_solve(SMF_SOLVE_FULL)` is checked: one pass over the matrix gives the normwise and componentwise backward errors of every right-hand side's solution. A solution that misses normwise 1e-10 or componentwise 1e-8 is refined with the same factor; one that meets them is returned bit for bit as the solve left it. With several right-hand sides each is judged on its own, and the ones that miss are refined together. The check costs about one product with the matrix per right-hand side: about 1% of a whole solve with one right-hand side on average, up to 7% on a few matrices. It can double the time of the solve phase itself, which shows with many right-hand sides. The C API keeps a copy of the values in the factor for this, and `smf_solve` copies the right-hand sides (`n * nrhs` doubles) on every checked solve. If there is no memory for the copies or the check, the check is skipped and the solution stands.
+
+A right-hand side that misses costs more: at most `refine_max_steps` (10) further solves, each with another pass over the matrix, and again on every solve that misses. Most misses need one step. Refinement stops early when it makes no progress, for example on a singular matrix with an inconsistent right-hand side, but a factor too poor to correct with can use all 10 steps. The C API returns `SMF_OK` even then, with the best solution found.
+
+With a very sparse right-hand side some rows hold nothing but roundoff, and their componentwise error is near 1 however good the solution is. A solution whose componentwise error is still above 1e-2 after its plain steps is therefore judged with the safeguard of Arioli, Demmel and Duff: a row whose `(|A||x| + |b|)_i` is below `1000 n eps (||A_i||_1 ||x|| + |b_i|)` is compared with `(|A||x|)_i + ||A_i||_1 ||x||` instead. Such a solve usually costs one or two extra steps instead of all ten. `ctrl.check_safeguard = false` turns the safeguard off.
+
+A caller that refines the solutions itself should turn the check off (`smf_set_solve_check(analysis, 0)`), or pass `SMF_SOLVE_FULL_UNCHECKED` for its correction solves. Otherwise every correction is checked and refined as a solution of its own, which made one refinement loop 1.5 times as slow.
+
+`Solver::solve` has no matrix, so it does not check. To check it, keep a copy of the right-hand sides (the solve overwrites them) and call `smf::check_and_refine(*ak, values, fkeep, ctrl, b, x, nrhs, ws)` after it, with the analysis `ak` and the values from `smf::cleaned_values(*ak, A.values, values)`, which sums duplicate entries and drops entries outside the lower triangle. The IPOPT plugin does not check either, because IPOPT refines its solves itself.
+
+| Interface | To turn it off |
+|---|---|
+| C++ | `ctrl.check_solution = false;` (`factor_solve` then runs `refine()` on every solve, `refinement_max_iters = 0` turns that off too) |
+| C API | `smf_set_solve_check(analysis, 0);` before `smf_factor()`, or `SMF_SOLVE_FULL_UNCHECKED` for one `smf_solve()` |
+| Benchmark harness | `SMF_BENCH_SOLVE_CHECK=0` |
 
 ## Opt-in slack-pair elimination
 

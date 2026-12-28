@@ -8,7 +8,7 @@ namespace smf {
 /// Result of cleaning a lower-CSC matrix.
 struct CleanedPattern {
     CscLower          clean;             ///< Deduplicated, sorted lower CSC
-    std::vector<Int>  original_to_clean; ///< Maps original entry index -> clean entry index (-1 = removed)
+    std::vector<Int>  original_to_clean; ///< Maps original entry index -> clean entry index (-1 = removed); empty when was_clean (identity)
     int               duplicates    = 0; ///< Number of duplicate (i,j) pairs summed
     int               out_of_range  = 0; ///< Entries discarded (j<0, i<j, i>=n, j>=n)
     int               missing_diag  = 0; ///< Number of columns without a diagonal entry
@@ -28,6 +28,13 @@ struct CleanedPattern {
 /// check = false (Control::check_input): the caller guarantees clean input,
 /// so the O(nnz) sortedness/range scan is skipped and A is taken as is (only
 /// the shape checks and the O(n) missing-diagonal count run).
-CleanedPattern clean_lower_csc(const CscLower& A, Info& info, bool check = true);
+///
+/// copy_clean = false: a clean input is not copied. The result then has
+/// was_clean, missing_diag and clean.n set and empty arrays in `clean`;
+/// copy_clean_input fills them.
+CleanedPattern clean_lower_csc(const CscLower& A, Info& info, bool check = true, bool copy_clean = true);
+
+/// out = A, for an A that clean_lower_csc found clean.
+void copy_clean_input(const CscLower& A, CscLower& out);
 
 } // namespace smf

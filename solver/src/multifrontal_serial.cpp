@@ -24,6 +24,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <thread>
 #include <utility>
@@ -68,19 +69,31 @@ struct TreeParallelBuffers {
     std::mutex mtx;
     std::vector<std::pair<std::size_t, std::unique_ptr<double[]>>> free;
     std::unique_ptr<double[]> acquire(std::size_t need, std::size_t &cap) {
+      std::unique_ptr<double[]> outgrown;
       {
         std::lock_guard<std::mutex> lk(mtx);
-        std::size_t best = free.size();
-        for (std::size_t i = 0; i < free.size(); ++i)
+        std::size_t best = free.size(), largest = free.size();
+        for (std::size_t i = 0; i < free.size(); ++i) {
           if (free[i].first >= need && (best == free.size() || free[i].first < free[best].first))
             best = i;
+          if (largest == free.size() || free[i].first > free[largest].first) largest = i;
+        }
         if (best < free.size()) {
           cap = free[best].first;
           auto buf = std::move(free[best].second);
           free.erase(free.begin() + static_cast<std::ptrdiff_t>(best));
           return buf;
         }
+        // None is large enough: the largest one goes before the new one
+        // comes, so there are never more buffers than blocks live at once.
+        // Up the tree blocks grow, and every smaller buffer kept would stay
+        // unused for the rest of the factorization.
+        if (largest < free.size()) {
+          outgrown = std::move(free[largest].second);
+          free.erase(free.begin() + static_cast<std::ptrdiff_t>(largest));
+        }
       }
+      outgrown.reset();  // outside the lock: returning pages takes time
       cap = need;
       return std::unique_ptr<double[]>(new double[need]);
     }
@@ -374,6 +387,8 @@ struct FactorContext {
   // of at least this many rows (Control::posdef_lapack_min_front) go to
   // posdef_factor_front_lapack instead; 0 = off.
   int posdef_lapack = 0;
+  // Control::posdef_pivot_tol * n * eps (SPD; 0 = off): see raised_posdef_pivot.
+  double posdef_tol = 0.0;
   // Tiled fronts' minimum rows (top_tile_min_front).
   int tile_min = kTopTileMinFront;
   // deterministic_mode(ctrl).
@@ -381,6 +396,9 @@ struct FactorContext {
   // Control::parallel_front_assembly: top fronts of at least this many rows
   // with a share of 2 or more threads assemble in column blocks; 0 = off.
   int parallel_asm_min = 0;
+  // Control::front_team_min_work: outside the top phase, a front of less work
+  // (eligible columns x rows^2) runs its BLAS on one thread; 0 = off.
+  double team_min_work = 0.0;
 };
 
 // The contribution block of a subtree root (its parent is in the top part)
@@ -395,6 +413,42 @@ struct FactorContext {
 // smaller ones stay on the stack (an arena block costs a lock, and trees
 // of tens of thousands of tiny subtrees exist).
 constexpr std::size_t kRootBlockMinEntries = std::size_t{1} << 12;
+
+// Control::posdef_pivot_tol: the value that replaces the rejected pivot
+// F(k, k) of an SPD front whose columns [0, k) are eliminated, or 0 when the
+// matrix is not positive definite. With tol = rel_tol * A(k, k) (finite: an
+// overflowed diagonal has no rounding level), a pivot in
+// [-tol, 0] is rounding error if what is left of its column is too: in a
+// semidefinite matrix a zero pivot has a zero column. The new value is the
+// size of that error (the largest of |F(k, k)|, eps * A(k, k) and the
+// column's entries scaled as sqrt(A(k, k) / A(i, i))), so the entries of L
+// below it are at most 1 in the scaled matrix and the later pivots change by
+// no more than the error did. Scaling A symmetrically does not change the
+// decision.
+double raised_posdef_pivot(const FactorContext &cx, const double *F, int f, int k, const Int *rows,
+                           double rel_tol) {
+  const auto diagonal = [&cx](Int j) {
+    double d = 0.0;
+    for (Int t = cx.acp[j]; t < cx.acp[j + 1]; ++t)
+      if (cx.ari[t] == j) d += cx.av[t];
+    return d;
+  };
+  const double *const col = F + static_cast<std::size_t>(k) * static_cast<std::size_t>(f);
+  const double akk = diagonal(rows[k]);
+  const double tol = rel_tol * akk;
+  if (!(tol > 0.0) || !std::isfinite(tol) || !(col[k] >= -tol && col[k] <= 0.0))
+    return 0.0;  // a NaN pivot too
+  double v = std::max(-col[k], std::numeric_limits<double>::epsilon() * akk);
+  for (int i = k + 1; i < f; ++i) {
+    if (col[i] == 0.0) continue;
+    const double aii = diagonal(rows[i]);
+    if (!(aii > 0.0)) return 0.0;
+    const double e = std::abs(col[i]) * std::sqrt(akk / aii);
+    if (!(e <= tol)) return 0.0;
+    v = std::max(v, e);
+  }
+  return v <= tol ? v : 0.0;
+}
 
 // Threads of a front at the top of the tree: its share of the BLAS-thread
 // budget, and the pool's idle threads to recruit for its tile tasks.
@@ -649,10 +703,10 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   // fronts of f >= Control::posdef_lapack_min_front (default 64; 96 is
   // where ldlt_factor_front would block); it leaves L L^T, not L and D. It takes
   // precedence over the small-front kernel.
-  const bool lapack_front = cx.posdef_lapack > 0 && aprm == nullptr &&
-                            f >= cx.posdef_lapack && cx.prm.nb > 1;
-  const bool small = !lapack_front && cx.small_fronts && f <= kSmallFrontMax &&
-                     f < cx.prm.blocked_min_front && cx.prm.nb > 1 && aprm == nullptr;
+  bool lapack_front = cx.posdef_lapack > 0 && aprm == nullptr &&
+                      f >= cx.posdef_lapack && cx.prm.nb > 1;
+  bool small = !lapack_front && cx.small_fronts && f <= kSmallFrontMax &&
+               f < cx.prm.blocked_min_front && cx.prm.nb > 1 && aprm == nullptr;
   int sb = -1;
   double *Fa = F;
   std::size_t lda = sf;
@@ -711,6 +765,8 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   int aptp_failed = 0;
   int zero_cols = 0;  // zero pivots among the columns the kernel left
   const int64_t tile_growths0 = P.tiles != nullptr ? P.tiles->growths : 0;
+  // SPD front assembled a second time to raise pivots (Control::posdef_pivot_tol).
+  bool raise_pivots = false;
   // Assemble and factor; at most twice. Children's contribution blocks (the
   // top of P's stack when P made them) are only read here, and nothing is
   // pushed or released before this front's own Schur complement, so a delay
@@ -841,6 +897,14 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - asm_t0).count());
     kr = LdltKernelResult{};
     aptp_failed = 0;
+    // Control::front_team_min_work: a front too light for a team of threads.
+    std::optional<BlasSerialGuard> light_front;
+    if (tc == nullptr && !small && cx.team_min_work > 0.0 && blas_current_share() > 1) {
+      if (static_cast<double>(num_elig) * static_cast<double>(f) * static_cast<double>(f) < cx.team_min_work)
+        light_front.emplace();
+      else
+        ++st.blas_team_fronts;
+    }
     if (aprm != nullptr) {
       // APTP, then the blocked TPP kernel on the columns it failed (their
       // Schur state is current); what TPP fails too is delayed as usual.
@@ -873,6 +937,34 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
       kr = posdef_factor_front_lapack(F, f, num_elig, tags);
     } else {
       kr = ldlt_factor_front(F, f, num_elig, rows, *prm, tags, work, 0, P.work->size());
+    }
+    // Control::posdef_pivot_tol: the Lapack kernel leaves no usable state
+    // behind a rejected pivot (and the small-front buffer is not F), so the
+    // front is assembled again for the Ldlt kernel, which stops with the
+    // Schur complement current and continues behind the raised pivot.
+    if (cx.posdef_tol > 0.0 && kr.num_accepted < num_elig) {
+      if (!raise_pivots && (lapack_front || small)) {
+        raise_pivots = true;
+        lapack_front = false;
+        small = false;
+        Fa = F;
+        lda = sf;
+        continue;
+      }
+      while (kr.num_accepted < num_elig) {
+        const int k = kr.num_accepted;
+        const double d = raised_posdef_pivot(cx, F, f, k, rows, cx.posdef_tol);
+        if (!(d > 0.0)) break;
+        F[static_cast<std::size_t>(k) * sf + k] = d;
+        const LdltKernelResult r =
+            ldlt_factor_front(F, f, num_elig, rows, *prm, tags, work, k, P.work->size());
+        if (r.num_accepted <= k) break;  // the raised pivot was rejected too
+        kr.num_accepted = r.num_accepted;
+        kr.inertia.positive += r.inertia.positive - 1;
+        ++kr.inertia.zero;
+        ++kr.static_pivots;
+        kr.flops += r.flops;
+      }
     }
     // A fully summed column that is zero now stays zero: it is a zero pivot
     // of this front. Delayed instead, each one would widen every front up to
@@ -1010,6 +1102,10 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
       if (tag == -1) Lc[c - 1] = d10;
     }
     diag.resize(static_cast<std::size_t>(de - diag.data()));
+    if (ws.tiny_pivot_below > 0.0 &&
+        std::any_of(diag.begin() + static_cast<std::ptrdiff_t>(diag0), diag.end(),
+                    [&](const DiagSolveEntry &e) { return vanishing_pivot(e, ws.tiny_pivot_below); }))
+      st.tiny_pivot_fronts.push_back(s);
     copy_tags(tags, fkeep.pivot_types[si], static_cast<std::size_t>(p_store));
   }
   fkeep.factor_col_ptr[si] = static_cast<LongInt>(P.fo);
@@ -1106,6 +1202,8 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
 
 void add_stats(SerialFactorStats &to, const SerialFactorStats &from) {
   to.two_by_two_pivots += from.two_by_two_pivots;
+  to.tiny_pivot_fronts.insert(to.tiny_pivot_fronts.end(), from.tiny_pivot_fronts.begin(),
+                              from.tiny_pivot_fronts.end());
   to.inertia.positive += from.inertia.positive;
   to.inertia.negative += from.inertia.negative;
   to.inertia.zero += from.inertia.zero;
@@ -1118,6 +1216,7 @@ void add_stats(SerialFactorStats &to, const SerialFactorStats &from) {
   to.posdef_lapack_fronts += from.posdef_lapack_fronts;
   to.top_part_fronts += from.top_part_fronts;
   to.parallel_assembly_fronts += from.parallel_assembly_fronts;
+  to.blas_team_fronts += from.blas_team_fronts;
   to.small_front_handovers += from.small_front_handovers;
   to.flops += from.flops;
   to.front_work += from.front_work;
@@ -1248,6 +1347,10 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       posdef && !det && ctrl.posdef_front_kernel == PosdefFrontKernel::Lapack
           ? std::max(1, ctrl.posdef_lapack_min_front)
           : 0;
+  const double posdef_tol =
+      posdef && ctrl.posdef_pivot_tol > 0.0
+          ? ctrl.posdef_pivot_tol * static_cast<double>(n) * std::numeric_limits<double>::epsilon()
+          : 0.0;
   AptpParams tile_aprm = aprm;
   tile_aprm.nb = std::max(1, ctrl.top_tile_nb);
   const bool tiles_on = top_tiles_on(ctrl, posdef, prm.static_pivot, prm.min_abs_pivot, det);
@@ -1279,6 +1382,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
   // f^2 p, tree_view's unit) for plan_is_serial.
   std::size_t max_f = 1;
   std::size_t max_work = 1;
+  std::size_t cb_values_peak = 0, cb_rows_peak = 0;
   std::size_t pred_factor = 0;
   std::size_t pred_rows = 0;
   double tree_work = 0.0;
@@ -1334,8 +1438,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         ws.cb_size[si] = 0;
       }
     }
-    reserve_plan(ws.cb_values, vpeak);
-    reserve_plan(ws.cb_rows, rpeak);
+    cb_values_peak = vpeak;
+    cb_rows_peak = rpeak;
   }
   // Front costs price only trees the flops model sends to one thread (below
   // its floor: many tiny fronts, PGLib's shape). Above it the fitted flops
@@ -1349,10 +1453,6 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
   }
 
   if (ws.row_pos.size() != n) ws.row_pos.assign(n, -1);
-  reserve_plan(ws.front_rows, max_f);
-  reserve_plan(ws.child_map, max_f);
-  reserve_plan(ws.pivot_tags, max_f);
-  reserve_plan(ws.kernel_work, max_work);
 
   // The FactorKeep's factor: slices reserved for 4x the predicted factor plus
   // the largest front each (delays grow fronts; past it a slice moves to
@@ -1370,8 +1470,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
   FactorSlice<double> *fv_slice = nullptr;
   FactorSlice<Int> *sri_slice = nullptr;
   const auto bind_store = [&](int slices) {
-    fkeep.factor_values.reserve_slices(slices, fv_cap);
-    fkeep.solve_row_indices.reserve_slices(slices, sri_cap);
+    fkeep.factor_values.reserve_slices(slices, fv_cap, /*allow_less=*/true);
+    fkeep.solve_row_indices.reserve_slices(slices, sri_cap, /*allow_less=*/true);
     fv_slice = &fkeep.factor_values.slice(0);
     sri_slice = &fkeep.solve_row_indices.slice(0);
   };
@@ -1649,6 +1749,16 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     bind_store(threads);
   }
   if (threads <= 1) {
+    // The serial pass's stack and scratch. The tree-parallel passes have
+    // their own (TreeParallelBuffers::Thread), and resize() writes zeros to
+    // every page, so these are sized only where they are used: on a large 3D
+    // problem the stack alone is a fifth of the factor.
+    reserve_plan(ws.cb_values, cb_values_peak);
+    reserve_plan(ws.cb_rows, cb_rows_peak);
+    reserve_plan(ws.front_rows, max_f);
+    reserve_plan(ws.child_map, max_f);
+    reserve_plan(ws.pivot_tags, max_f);
+    reserve_plan(ws.kernel_work, max_work);
     if (det_tc != nullptr) {
       if (!ws.tree_par) ws.tree_par = std::make_shared<TreeParallelBuffers>();
       main.tiles = &ws.tree_par->serial_tiles;
@@ -1659,7 +1769,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
                            budget_static, det_tc != nullptr ? &tile_aprm : nullptr,
                            ctrl.small_front_kernels, work_cap,
                            nullptr, nullptr, nullptr, nullptr, early_gate ? &*early_gate : nullptr,
-                           posdef_lapack, tile_min, det, parallel_asm_min};
+                           posdef_lapack, posdef_tol, tile_min, det, parallel_asm_min,
+                           ctrl.auto_threads ? ctrl.front_team_min_work : 0.0};
     // The budget regions in postorder: subtree ranges are contiguous.
     std::vector<std::size_t> region_end;  // per postorder index: its subtree's last, or npos
     constexpr std::size_t npos = static_cast<std::size_t>(-1);
@@ -1713,8 +1824,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         P.sri = &fkeep.solve_row_indices.slice(t);
       } else {
         if (b.fv.slices() == 0) {  // once: reserved like the FactorKeep's
-          b.fv.reserve_slices(1, fv_cap);
-          b.sri.reserve_slices(1, sri_cap);
+          b.fv.reserve_slices(1, fv_cap, /*allow_less=*/true);
+          b.sri.reserve_slices(1, sri_cap, /*allow_less=*/true);
         }
         P.fv = &b.fv.slice(0);
         P.sri = &b.sri.slice(0);
@@ -1741,7 +1852,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
                            ctrl.small_front_kernels, work_cap, &work_done,
                            top.empty() ? nullptr : top.data(), &ws.tree_par->root_values,
                            &ws.tree_par->root_rows, early_gate ? &*early_gate : nullptr,
-                           posdef_lapack, tile_min, det, parallel_asm_min};
+                           posdef_lapack, posdef_tol, tile_min, det, parallel_asm_min};
     // `failed` doubles as the stop flag: every thread polls it before each
     // front. With the limit armed, the threads add each front's negative
     // pivots to one shared count; the add that takes it past the limit
@@ -1771,6 +1882,15 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       BlasIdleScope idle;
       const std::function<void(int)> job(std::cref(fn));
       ws.ensure_pool(threads).run(job, /*workers_count_blas=*/false);
+    };
+
+    // Out of memory on a worker: every thread stops, as for a front's error,
+    // and the call returns AllocationError. Nothing may be thrown out of a
+    // pool job (SolvePool). Everything a front allocates, its own thread
+    // allocates before or after the front's parallel sections, whose tasks
+    // allocate nothing: no thread is left waiting for the one that failed.
+    const auto out_of_memory = [&failed] {
+      failed.store(static_cast<int>(ErrorCode::AllocationError));
     };
 
     // Phase 1: subtrees (budget regions, or partition_tasks' tasks of
@@ -1851,17 +1971,21 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
           node_budget[static_cast<std::size_t>(keep.postorder[hi])] = budget;
         subtree_steps[static_cast<std::size_t>(tid)].emplace_back(first_step, P.steps->size());
       };
-      if (own < dealt && running() && claim(own)) run_task(own);
-      while (running()) {
-        const std::size_t i = next.fetch_add(1, std::memory_order_relaxed);
-        if (i >= subtrees.size()) break;
-        run_task(i);
-      }
-      for (std::size_t i = 0; i < dealt && running(); ++i)
-        if (claim(i)) {
-          g_dealt_tasks_taken_over.fetch_add(1, std::memory_order_relaxed);
+      try {
+        if (own < dealt && running() && claim(own)) run_task(own);
+        while (running()) {
+          const std::size_t i = next.fetch_add(1, std::memory_order_relaxed);
+          if (i >= subtrees.size()) break;
           run_task(i);
         }
+        for (std::size_t i = 0; i < dealt && running(); ++i)
+          if (claim(i)) {
+            g_dealt_tasks_taken_over.fetch_add(1, std::memory_order_relaxed);
+            run_task(i);
+          }
+      } catch (const std::bad_alloc &) {
+        out_of_memory();
+      }
     });
     st.subtree_seconds = seconds_since(phase1_start);
     main.growths += static_cast<int64_t>(ws.tree_par->root_values.growths() +
@@ -1972,7 +2096,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         // false stops every thread: an error here, or a stop raised by
         // another thread (an error, or a limit crossed by the counts).
         int &lane = lane_of[static_cast<std::size_t>(tid)];
-        const auto run = [&](Int local, int blas_threads, int) {
+        const auto run_front = [&](Int local, int blas_threads) {
           if (failed.load() != static_cast<int>(ErrorCode::Success)) return false;
           const Int s = top_nodes[static_cast<std::size_t>(local)];
           // The front's rows at most (its children's delays are final), and
@@ -2015,6 +2139,16 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
           if (budget_regions) node_budget[static_cast<std::size_t>(s)] = top_state;
           // The counts above may have raised the stop.
           return failed.load() == static_cast<int>(ErrorCode::Success);
+        };
+        // The failure goes through the scheduler (false), which wakes the
+        // threads that wait for this front.
+        const auto run = [&](Int local, int blas_threads, int) {
+          try {
+            return run_front(local, blas_threads);
+          } catch (const std::bad_alloc &) {
+            out_of_memory();
+            return false;
+          }
         };
         sched.work(tid, run, [&](int) {
           lanes.release(lane);
@@ -2429,7 +2563,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     };
     finish_solve_layout(fkeep, ctrl.small_solve_kernels, run);
   } else {
-    finish_solve_layout(fkeep, ctrl.small_solve_kernels);
+    // The serial engine pushed its pivots and its solve steps front by front.
+    finish_solve_layout(fkeep, ctrl.small_solve_kernels, {}, threads <= 1);
   }
   phase_mark("mf_ret");
   return ErrorCode::Success;

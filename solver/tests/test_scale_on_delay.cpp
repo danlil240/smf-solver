@@ -643,8 +643,9 @@ TEST(ScaleOnDelay, SingularMatrixKeepsStatusAndInertia) {
 }
 
 // The reuse decision on a probe error: at most 10x the fresh one (floored
-// at 1e-14) and at most 1e-9; no fresh error recorded: the cap only; a NaN
-// or infinite error fails.
+// at 1e-14) and at most 1e-9; no fresh error recorded: the cap only; a fresh
+// error in (1e-8, 1e-6]: the relative test only; a NaN or infinite
+// error fails.
 TEST(ScaleOnDelay, ReuseProbeRule) {
     const double inf = std::numeric_limits<double>::infinity();
     const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -660,9 +661,67 @@ TEST(ScaleOnDelay, ReuseProbeRule) {
     EXPECT_FALSE(scale_on_delay_reuse_passes(1.1e-9, -1.0));
     // No fresh error recorded (negative): the cap only.
     EXPECT_TRUE(scale_on_delay_reuse_passes(9e-10, -1.0));
+    // The fresh scale itself is well past the cap (but not past 1e-6).
+    EXPECT_FALSE(scale_on_delay_reuse_passes(1.1e-9, 9e-9));
+    EXPECT_TRUE(scale_on_delay_reuse_passes(1.9e-6, 2e-7));
+    EXPECT_FALSE(scale_on_delay_reuse_passes(2.1e-6, 2e-7));
+    EXPECT_FALSE(scale_on_delay_reuse_passes(1.1e-9, 1.1e-6));
+    EXPECT_FALSE(scale_on_delay_reuse_passes(nan, 2e-7));
     // Not finite.
     EXPECT_FALSE(scale_on_delay_reuse_passes(nan, 1.0));
     EXPECT_FALSE(scale_on_delay_reuse_passes(inf, -1.0));
+}
+
+// A kept scale is probed the first time it is reused, then only when a row's
+// largest scaled entry has moved since the last probe that passed
+// (FactorKeep::delay_row_max, replaced by every such probe). The factors
+// stay accurate, and in deterministic mode bitwise independent of the
+// thread count.
+TEST(ScaleOnDelay, ProbesAgainOnlyWhenTheScaledRowsMove) {
+    const CscLower A = kkt(kG, kM, 4.1, 3.0);
+    const CscLower A1 = kkt(kG, kM, 4.15, 3.0);
+    const CscLower A2 = kkt(kG, kM, 4.2, 3.0);
+    CscLower A3 = A2;  // ten rows of H larger: the other rows still fit
+    for (Int j = 0; j < 10; ++j) A3.values[static_cast<std::size_t>(A3.col_ptr[j])] *= 3.0;
+    std::vector<double> last;
+    for (const int threads : {1, 4}) {
+        Control ctrl = base_control();
+        ctrl.deterministic = true;
+        ctrl.num_threads = threads;
+        ctrl.auto_threads = false;
+        Solver s;
+        Info ia;
+        auto ak = s.analyse(A, ctrl, ia);
+        ASSERT_NE(ak.get(), nullptr);
+        NumericWorkspace ws;
+        FactorKeep fk;
+        Info i0, i1, i2, i3;
+        ASSERT_EQ(s.factor(*ak, A, ctrl, i0, fk, ws), FactorStatus::Success);
+        ASSERT_EQ(i0.delay_rescales, 1);
+        const std::vector<double> scale = fk.delay_scale;
+        EXPECT_TRUE(fk.delay_row_max.empty());  // no probe of a fresh scale
+        ASSERT_EQ(s.factor(*ak, A1, ctrl, i1, fk, ws), FactorStatus::Success);
+        const std::vector<double> probed = fk.delay_row_max;
+        EXPECT_EQ(probed.size(), static_cast<std::size_t>(A.n));
+        ASSERT_EQ(s.factor(*ak, A2, ctrl, i2, fk, ws), FactorStatus::Success);
+        EXPECT_EQ(fk.delay_row_max, probed);  // no probe
+        expect_accurate_solve(s, fk, ctrl, A2);
+        ASSERT_EQ(s.factor(*ak, A3, ctrl, i3, fk, ws), FactorStatus::Success);
+        EXPECT_NE(fk.delay_row_max, probed);
+        expect_accurate_solve(s, fk, ctrl, A3);
+        EXPECT_EQ(i1.delay_rescales + i2.delay_rescales + i3.delay_rescales, 0);
+        EXPECT_EQ(fk.delay_scale, scale);
+        std::vector<double> x(static_cast<std::size_t>(A.n), 1.0);
+        Info si;
+        ASSERT_EQ(s.solve(fk, ctrl, si, x.data(), static_cast<int>(A.n), 1), 0);
+        if (!last.empty()) EXPECT_EQ(x, last);
+        last = x;
+        // Another analysis starts over.
+        auto ak2 = s.analyse(A, ctrl, ia);
+        ASSERT_NE(ak2.get(), nullptr);
+        ASSERT_EQ(s.factor(*ak2, A, ctrl, i0, fk, ws), FactorStatus::Success);
+        EXPECT_TRUE(fk.delay_row_max.empty());
+    }
 }
 
 // The probe: tiny on an accurate factor of its values, and infinite as

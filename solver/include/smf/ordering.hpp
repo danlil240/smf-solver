@@ -3,6 +3,7 @@
 #include "smf/csc_matrix.hpp"
 #include "smf/info.hpp"
 #include <cstddef>
+#include <functional>
 #include <vector>
 #include <memory>
 
@@ -33,6 +34,16 @@ public:
         const std::vector<Int>& adjncy) override;
 };
 
+/// Which rows AMD sets aside as dense (ordered last, out of its degree
+/// updates): those of degree above max(16, alpha sqrt(n)).
+///   BySize      - alpha 2 from 10000 vertices up, the library default (10)
+///                 below. For parts of a graph: nested dissection leaves.
+///   WholeMatrix - the same from 10000 up; below, a lower alpha where the
+///                 matrix has few rows of high degree that dominate AMD's
+///                 time (ordering_amd.cpp), else the library default. Can
+///                 cost fill: analyse() uses it for a few factorizations.
+enum class AmdDenseRows { BySize, WholeMatrix };
+
 /// AMD ordering of a lower-CSC pattern via amd_2, using `work` (grown as
 /// needed and reusable across calls) for every AMD array. Returns false when
 /// AMD is not compiled in. perm[new] = old.
@@ -40,7 +51,8 @@ bool amd_order_lower_csc(Int n,
                          const std::vector<Int>& col_ptr,
                          const std::vector<Int>& row_idx,
                          std::vector<Int>& perm,
-                         std::vector<Int>& work);
+                         std::vector<Int>& work,
+                         AmdDenseRows dense = AmdDenseRows::BySize);
 
 /// Size of lower_csc_adjacency's `adj`: twice the off-diagonal entries of a
 /// cleaned lower CSC (rows sorted and unique, all >= their column). O(n).
@@ -60,9 +72,10 @@ std::size_t amd_adjacency_work_size(Int n, std::size_t nz);
 /// AMD (amd_2) on an adjacency from lower_csc_adjacency, which is copied
 /// into `work` (amd_2 destroys its input), so the caller can reuse it for the
 /// elimination tree and column counts. Same permutation as
-/// amd_order_lower_csc on the same matrix. perm[new] = old; false when AMD is
-/// not compiled in.
-bool amd_order_adjacency(Int n, const Int *xadj, const Int *adj, Int *perm, Int *work);
+/// amd_order_lower_csc on the same matrix with the same `dense`.
+/// perm[new] = old; false when AMD is not compiled in.
+bool amd_order_adjacency(Int n, const Int *xadj, const Int *adj, Int *perm, Int *work,
+                         AmdDenseRows dense = AmdDenseRows::BySize);
 
 /// How matching_order_lower_csc orders its compressed graph.
 ///   Amd   - AMD.
@@ -128,9 +141,18 @@ struct MatchingResult;
 /// helper thread before AMD, overlapping AMD and AMD's flop prediction;
 /// the result is the same as without (a METIS order the Auto rule would
 /// not try is discarded), only the schedule changes.
+///
+/// cancel: when set and non-zero, matching_order_from gives up at the next
+/// of its checks (METIS's own included) and may return false.
+/// own_memory: when set, called with true before AMD on the compressed graph
+/// and with false after it: in between only memory that this call and
+/// amd_work own is touched, so the caller may let A, a_xadj and a_adj go.
+/// False: give up at once.
 struct CandidateNd {
     int threads = 0;
     bool speculate = false;
+    volatile int* cancel = nullptr;
+    std::function<bool(bool)> own_memory{};
 };
 bool matching_order_from(const CscLower& A, const MatchingResult& mr, double pair_tol,
                          std::vector<Int>& perm, std::vector<Int>& amd_work,

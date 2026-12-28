@@ -1,5 +1,6 @@
 #pragma once
 
+#include "smf/analysis.hpp"
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
 #include "smf/error.hpp"
@@ -110,5 +111,87 @@ RefinementResult refine(const RefineMatrix &original,
                         std::span<double> x,
                         int nrhs,
                         SolveWorkspace &ws);
+
+/// `values` (the entry order of the matrix given to analyse()) in the order of
+/// ak.cleaned's pattern, duplicates summed. False when the sizes do not fit.
+bool cleaned_values(const AnalysisKeep &ak, std::span<const double> values, std::vector<double> &out);
+
+/// Both backward errors of one computed solution (definitions: refine()).
+struct BackwardError {
+    double eta_inf = 0.0;  ///< normwise
+    double omega = 0.0;    ///< componentwise
+    /// omega with the safeguard of Arioli, Demmel and Duff (1989) for rows
+    /// whose denominator is roundoff itself: where (|A||x| + |b|)_i <=
+    /// 1000 n eps (||A_i||_1 ||x||inf + |b_i|), the denominator is (|A||x|)_i
+    /// + ||A_i||_1 ||x||inf. Computed when omega misses 1e-8, else omega.
+    double omega_safeguarded = 0.0;
+};
+
+/// The backward errors of x (one right-hand side) in FP64, from one pass over
+/// the matrix as stored: the pattern of A (A.values is not read), `values` in
+/// its entry order, every position at most once (duplicates would be taken as
+/// separate entries of |A|: pass AnalysisKeep::cleaned and cleaned_values()
+/// for such input). FP64 moves omega by at most about 1e-16 times the entries of a row, far below
+/// the 1e-8 it is compared with. Infinite when x, b or a product is not
+/// finite, or when A is not a valid lower-triangular pattern. Leaves b - A x in ws.check_rd (residual, denominator pairs).
+BackwardError backward_error(const CscLower &A,
+                             std::span<const double> values,
+                             std::span<const double> b,
+                             std::span<const double> x,
+                             SolveWorkspace &ws);
+
+/// The accuracy check of a full solve (Control::check_solution): x (n x nrhs)
+/// solves A x = b with fkeep, b the right-hand sides from before the solve
+/// (which overwrites them: keep a copy); A and `values` as for
+/// backward_error(), IllegalValue when A has a row outside the lower
+/// triangle. Every column is checked on its own
+/// against refine()'s accuracy gate, and one that meets it is left as it is,
+/// bit for bit, at the cost of one pass over the matrix. A column that misses
+/// takes classical steps on the residual the check just computed, each checked
+/// the same way, while they at least halve the error, then FGMRES on the same
+/// one-pass residuals (Control::refine_method: Auto; Classical stops there,
+/// and Fgmres starts with it). Several columns are checked in groups of up to
+/// eight, on ctrl.num_threads threads, and the ones that miss take their
+/// classical steps in one solve. FP64 residuals reach omega near 1e-15, enough
+/// for the gate, so the matrix is never copied or sorted. The step budget is
+/// refine()'s; Control::refinement_max_iters = 0 checks only.
+///
+/// omega compares each row's residual with that row's own terms. With a very
+/// sparse right-hand side a row can hold nothing but roundoff, and its omega
+/// is then near 1 however good x is: on kkt_nsct 28 of 40 unit vectors missed
+/// 1e-8 for that reason alone. A column whose omega is still above 1e-2 after
+/// its classical steps is therefore judged by BackwardError::
+/// omega_safeguarded: it passes when that meets 1e-8, and FGMRES runs only
+/// when it does not, and until it does. Every other column has to meet 1e-8
+/// with the plain omega, and so does this one with Control::check_safeguard
+/// = false. FGMRES also stops after two iterations that reduce its residual by less
+/// than 1e-4 each (a singular system with an inconsistent right-hand side).
+/// The most a column costs is refine_max_steps further solves, each with a
+/// pass over the matrix.
+///
+/// The result holds the worst column's values; iterations is the most steps a
+/// column took (0: every column passed, or nothing could be done), eta_inf an
+/// upper bound when x passed, omega the plain one (above 1e-8 with status
+/// Success when only the safeguarded one passes). x is left at the best iterate found.
+RefinementResult check_and_refine(const CscLower &A,
+                                  std::span<const double> values,
+                                  const FactorKeep &fkeep,
+                                  const Control &ctrl,
+                                  std::span<const double> b,
+                                  std::span<double> x,
+                                  int nrhs,
+                                  SolveWorkspace &ws);
+
+/// The same on the pattern of an analysis, which needs no validation: `cleaned`
+/// holds the values in the order of ak.cleaned (cleaned_values(); for input
+/// with AnalysisKeep::input_clean the values as given).
+RefinementResult check_and_refine(const AnalysisKeep &ak,
+                                  std::span<const double> cleaned,
+                                  const FactorKeep &fkeep,
+                                  const Control &ctrl,
+                                  std::span<const double> b,
+                                  std::span<double> x,
+                                  int nrhs,
+                                  SolveWorkspace &ws);
 
 } // namespace smf

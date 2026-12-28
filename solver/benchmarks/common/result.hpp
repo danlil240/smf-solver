@@ -101,6 +101,11 @@ struct RunRecord {
     int trial_skipped = -1;
     double gate_flops_per_row = -1.0;
     int skip_trial_rescues = -1;
+    // smf only: Info::skip_trial_fallbacks summed over a warm sequence's steps,
+    // and the last factor's front work over the delay-free work of its analysis
+    // (the largest over a warm sequence's steps); -1 = not reported.
+    int skip_trial_fallbacks = -1;
+    double work_ratio = -1.0;
     // smf on the ipopt-plugin track: MC64 requests honoured because of a
     // delay cascade (Ma97CascadeState), summed over a warm sequence's steps;
     // -1 = not reported.
@@ -110,15 +115,18 @@ struct RunRecord {
     // warm sequence's steps; -1 = not reported).
     int slack_armed = -1;
     int slack_fallbacks = -1;
-    // smf only: smf::refine() inside the adapter's solve (static pivots, or
-    // SMF_BENCH_REFINE_ALWAYS); -1 / empty = it did not run.
+    // smf only: refinement steps inside the adapter's last solve (the
+    // accuracy check, static pivots, or SMF_BENCH_REFINE_ALWAYS); -1 / empty
+    // = neither a check nor a refinement ran.
     int refine_iterations = -1;
     std::string refine_method;     // "classical" | "fgmres"
     // smf only, Control::static_fallback_after_cascade / Pivoting::Static:
     // factorizations on the static path (Info::static_fallback summed over a
     // warm sequence's steps), the largest Info::pivot_growth, the smf::refine()
     // steps summed over the solves, and the largest omega before refinement
-    // (RefinementResult::omega_start); -1 = not reported.
+    // (RefinementResult::omega_start); -1 = not reported. A cold run: the
+    // steps over the solve and the harness' correction solves, and the omega
+    // of the solve itself.
     int static_fallbacks = -1;
     int static_rejects = -1;  // Info::static_rejects summed over the steps
     double pivot_growth = -1.0;

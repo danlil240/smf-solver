@@ -51,19 +51,25 @@ std::unique_ptr<FactorKeep> Solver::factor_solve(const CscLower &A,
     return nullptr;
   }
 
-  // Step 4: iterative refinement on original unscaled system when enabled
+  // Step 4: accuracy check on the original unscaled system, refinement when
+  // it misses (or, without the check, always refine())
   if (ctrl.refinement_max_iters > 0) {
     const auto tr0 = std::chrono::steady_clock::now();
     const std::size_t total_len =
         static_cast<std::size_t>(n) * static_cast<std::size_t>(nrhs);
-    RefinementResult rr = refine(
-        A,
-        fkeep,
-        ctrl,
-        std::span<const double>(b_orig.data(), total_len),
-        std::span<double>(b, total_len),
-        nrhs,
-        sws);
+    const std::span<const double> rhs(b_orig.data(), total_len);
+    const std::span<double> x(b, total_len);
+    // The check reads every position once: clean input as given, other input
+    // (duplicates, unsorted rows) through the analysis' cleaned pattern.
+    const bool check = ctrl.check_solution && !refinement_advised(fkeep);
+    std::vector<double> summed;
+    RefinementResult rr;
+    if (check && ak->input_clean)
+      rr = check_and_refine(*ak, A.values, fkeep, ctrl, rhs, x, nrhs, sws);
+    else if (check && cleaned_values(*ak, A.values, summed))
+      rr = check_and_refine(*ak, summed, fkeep, ctrl, rhs, x, nrhs, sws);
+    else
+      rr = refine(A, fkeep, ctrl, rhs, x, nrhs, sws);
     const auto tr1 = std::chrono::steady_clock::now();
     info.refinement_seconds += std::chrono::duration<double>(tr1 - tr0).count();
     info.refinement_iterations = rr.iterations;

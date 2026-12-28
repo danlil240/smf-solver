@@ -14,11 +14,13 @@
 #include "smf/solver.hpp"
 #include "smf/workspace.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <gtest/gtest.h>
+#include <random>
 #include <span>
 #include <vector>
 
@@ -527,6 +529,87 @@ TEST(CApiFastMode, StaticFactorIsRefinedOnFullSolve) {
     }
 }
 
+/* The accuracy check of full solves (smf_set_solve_check, on by default): a
+ * badly scaled KKT system (entries and right-hand sides from 1e-8 to 1e8)
+ * whose threshold factor solves it to a small normwise error but misses
+ * componentwise 1e-8. With the
+ * check the solve is refined to the gate, in every column; without it the
+ * plain solve comes back. */
+TEST(CApiTest, FullSolveIsCheckedAndRefinedOnAMiss) {
+    const auto omega = [](const smf::CscLower& A, const std::vector<double>& b, const std::vector<double>& x,
+                          std::size_t col) {
+        smf::SolveWorkspace ws;
+        const std::size_t n = static_cast<std::size_t>(A.n);
+        return smf::backward_error(A, A.values, std::span(b).subspan(col * n, n), std::span(x).subspan(col * n, n), ws)
+            .omega;
+    };
+    int missed = 0;
+    for (unsigned seed = 1; seed <= 40; ++seed) {
+        SCOPED_TRACE(seed);
+        std::mt19937 rng(seed);
+        std::uniform_real_distribution<double> unit(-1.0, 1.0);
+        const int nx = 120, m = 60, n = nx + m;
+        smf::CscLower A;
+        A.n = n;
+        A.col_ptr = {0};
+        for (int j = 0; j < nx; ++j) {
+            A.row_idx.push_back(j);
+            A.values.push_back(std::pow(10.0, 8.0 * unit(rng)));
+            for (int i = 0; i < m; ++i) {
+                if (unit(rng) < 0.88) continue;
+                A.row_idx.push_back(nx + i);
+                A.values.push_back((unit(rng) > 0 ? 1.0 : -1.0) * std::pow(10.0, 8.0 * unit(rng)));
+            }
+            A.col_ptr.push_back(static_cast<int>(A.row_idx.size()));
+        }
+        for (int i = 0; i < m; ++i) {
+            A.row_idx.push_back(nx + i);
+            A.values.push_back(-1e-8);
+            A.col_ptr.push_back(static_cast<int>(A.row_idx.size()));
+        }
+        std::vector<int> cp(A.col_ptr.begin(), A.col_ptr.end()), ri(A.row_idx.begin(), A.row_idx.end());
+        smf_csc_t csc;
+        csc.n = n;
+        csc.col_ptr = cp.data();
+        csc.row_idx = ri.data();
+        csc.values = A.values.data();
+        const std::size_t sn = static_cast<std::size_t>(n);
+        std::vector<double> b(2 * sn);
+        for (double& v : b) v = std::pow(10.0, 8.0 * unit(rng));
+
+        smf_analysis_t ah = nullptr;
+        ASSERT_EQ(smf_analyse(&csc, &ah), SMF_OK);
+        std::vector<double> x[2] = {b, b};
+        for (int check : {0, 1}) {
+            ASSERT_EQ(smf_set_solve_check(ah, check), SMF_OK);
+            smf_factor_t fh = nullptr;
+            std::vector<double> values = A.values;
+            ASSERT_EQ(smf_factor(ah, values.data(), SMF_INDEF, &fh), SMF_OK);
+            std::fill(values.begin(), values.end(), 0.0);  /* the factor keeps its own copy */
+            if (check) {  /* one solve without the check: as with it turned off */
+                std::vector<double> y = b;
+                ASSERT_EQ(smf_solve(ah, fh, 2, y.data(), SMF_SOLVE_FULL_UNCHECKED), SMF_OK);
+                EXPECT_EQ(y, x[0]);
+            }
+            ASSERT_EQ(smf_solve(ah, fh, 2, x[check].data(), SMF_SOLVE_FULL), SMF_OK);
+            smf_free_factor(&fh);
+        }
+        smf_free_analysis(&ah);
+        for (std::size_t c = 0; c < 2; ++c) {
+            const double plain = omega(A, b, x[0], c);
+            if (plain > 1e-8) {
+                ++missed;
+                EXPECT_LE(omega(A, b, x[1], c), 1e-8) << "plain " << plain;
+            } else {
+                EXPECT_TRUE(std::equal(x[0].begin() + c * sn, x[0].begin() + (c + 1) * sn, x[1].begin() + c * sn));
+            }
+        }
+    }
+    std::printf("[CApi] %d of 80 plain solves missed the gate\n", missed);
+    EXPECT_GT(missed, 10) << "the test needs solves that miss";
+    EXPECT_EQ(smf_set_solve_check(nullptr, 1), SMF_ERR_INVALID_ARG);
+}
+
 /* SMF_PIVOTING_STATIC on an unclean pattern (duplicates, an upper-triangle
  * and an out-of-range entry, as CApiFactorUsesNewValuesUncleanPattern) with
  * a forced pivot: column 0 is exactly zero once its duplicates are summed,
@@ -726,6 +809,71 @@ TEST(CApiTest, IpmSessionSingularAndHonestInertiaGuard) {
     ctrl.honest_inertia = 0;
     EXPECT_EQ(smf_ipm_factor(sess, SMF_INDEF, vals, &ctrl, &info, nullptr), SMF_OK);
 
+    smf_ipm_free(&sess);
+}
+
+/* The simple API: a semidefinite matrix gives a factor, and the inertia tells. */
+TEST(CApiTest, CApiSemidefiniteAsPosdef) {
+    static const int    col_ptr[] = {0, 2, 3};
+    static const int    row_idx[] = {0, 1, 1};
+    static const double semi[]    = {1.0, 1.0, 1.0};  /* [1 1; 1 1] */
+    static const double posdef[]  = {2.0, 1.0, 2.0};
+    static const double indef[]   = {1.0, 2.0, 1.0};
+    const smf_csc_t m = {2, col_ptr, row_idx, semi};
+
+    smf_analysis_t ak = nullptr;
+    ASSERT_EQ(smf_analyse(&m, &ak), SMF_OK);
+    smf_factor_t fk = nullptr;
+    smf_inertia_t inertia;
+    ASSERT_EQ(smf_factor(ak, semi, SMF_POSDEF, &fk), SMF_OK);
+    ASSERT_EQ(smf_inertia(fk, &inertia), SMF_OK);
+    EXPECT_EQ(inertia.pos, 1);
+    EXPECT_EQ(inertia.neg, 0);
+    EXPECT_EQ(inertia.zero, 1);
+    smf_free_factor(&fk);
+
+    ASSERT_EQ(smf_factor(ak, posdef, SMF_POSDEF, &fk), SMF_OK);
+    ASSERT_EQ(smf_inertia(fk, &inertia), SMF_OK);
+    EXPECT_EQ(inertia.pos, 2);
+    EXPECT_EQ(inertia.neg, 0);
+    EXPECT_EQ(inertia.zero, 0);
+    smf_free_factor(&fk);
+
+    EXPECT_EQ(smf_factor(ak, indef, SMF_POSDEF, &fk), SMF_ERR_SINGULAR);
+    smf_free_factor(&fk);
+    smf_free_analysis(&ak);
+}
+
+/* Positive semidefinite [1 1 0; 1 1 0; 0 0 1] as positive definite: the raised
+ * zero pivot is a zero eigenvalue, and a consistent system is still solved. */
+TEST(CApiTest, IpmSessionSemidefiniteAsPosdef) {
+    static const int    col_ptr[] = {0, 2, 3, 4};
+    static const int    row_idx[] = {0, 1, 1, 2};
+    static const double vals[]    = {1.0, 1.0, 1.0, 1.0};
+
+    smf_ipm_control_t ctrl;
+    smf_ipm_default_control(&ctrl);
+    ctrl.num_threads = 1;
+    smf_ipm_session_t sess = nullptr;
+    ASSERT_EQ(smf_ipm_create(&sess), SMF_OK);
+    ASSERT_EQ(smf_ipm_analyse(sess, 3, col_ptr, row_idx, vals, &ctrl, nullptr), SMF_OK);
+
+    smf_ipm_info_t info;
+    EXPECT_EQ(smf_ipm_factor(sess, SMF_POSDEF, vals, &ctrl, &info, nullptr), SMF_ERR_SINGULAR);
+    EXPECT_EQ(info.num_pos, 2);
+    EXPECT_EQ(info.num_neg, 0);
+    EXPECT_EQ(info.num_zero, 1);
+    EXPECT_EQ(info.matrix_rank, 2);
+    EXPECT_EQ(info.inertia_exact, 0);
+    double x[3] = {2.0, 2.0, 3.0};
+    ASSERT_EQ(smf_ipm_solve(sess, SMF_SOLVE_FULL, 1, x, 3, &ctrl, &info), SMF_OK);
+    EXPECT_NEAR(x[0] + x[1], 2.0, 1e-12);
+    EXPECT_NEAR(x[2], 3.0, 1e-12);
+
+    /* Indefinite [1 2; 2 1]: no factor. */
+    static const double indef[] = {1.0, 2.0, 1.0, 1.0};
+    EXPECT_EQ(smf_ipm_factor(sess, SMF_POSDEF, indef, &ctrl, &info, nullptr), SMF_ERR_INTERNAL);
+    EXPECT_EQ(info.num_zero, 0);
     smf_ipm_free(&sess);
 }
 

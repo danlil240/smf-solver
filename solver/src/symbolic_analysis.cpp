@@ -13,17 +13,20 @@
 #include "smf/solver.hpp"
 #include "smf/supernode.hpp"
 #include "smf/sym_graph.hpp"
+#include "prefault.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <exception>
 #include <memory>
 #include <mutex>
 #include <numeric>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 namespace smf
 {
@@ -111,6 +114,20 @@ namespace smf
     // matching's fixed cost would dominate (optim20: n <= 4000).
     static constexpr Int kAutoMatchingMinN = 10000;
 
+    // From this many expected factorizations (Control::expected_refactors) on,
+    // the base AMD ordering keeps the library's dense-row threshold on small
+    // matrices (AmdDenseRows::BySize). The lower one of WholeMatrix saves
+    // ordering time once, but where it costs fill every factorization and
+    // solve pays. On 66 runs whose ordering it changes (n < 10000, two pivot
+    // thresholds), factor + solve got slower in 26; the ordering time saved
+    // pays for fewer than 2 factorizations in 5 of them, 2-4 in 2, 5-10 in 5
+    // and more than 10 in 14. Up to 3 factorizations 60 of the 66 gain and
+    // the worst loses 5% in total; at 5 the worst loses 16%, at 25 (the IPOPT
+    // plugin's value) 20 lose, up to 58%.
+    static constexpr int kKeepDenseRowsRefactors = 4;
+    // Widest band the identity ordering is considered for (step 2).
+    static constexpr Int kIdentityMaxBandwidth = 64;
+
     // The auto matching trial's searches and exact matching ordering on a
     // worker thread (Control::num_threads > 1), overlapping the base
     // ordering, its counts and the initial matching's ordering on the
@@ -126,49 +143,83 @@ namespace smf
     // waiting for them, and wait_initial_phase() reports the matcher's
     // diagonal verdict as soon as its constructor is done. The budget is
     // checked between searches, so the slices change no result.
+    // A step that cannot be interrupted (a search slice, AMD) does not hold
+    // up a stop either: such steps touch only the trial's own memory (own_),
+    // and give_up() then leaves the trial, its thread still running, to the
+    // caller to keep until it ends.
     // Stop-check slices per pass of the concurrent trial's gated searches.
     constexpr long long kTrialSlicesPerPass = 16;
 
-    // Whether SymmetricMatcher(C).diagonal() is false for certain, without
-    // building the matcher: some column has a zero or missing diagonal and
-    // cannot be one of the matcher's dense columns (its pattern, both
-    // triangles, has at most max(16, 10 sqrt(n)) entries, or n <= 50). The
-    // matcher's cost graph has no edge for a zero entry, so its initial
-    // phase never matches that column to itself. C: cleaned lower CSC.
-    // O(nnz), against the cost graph's one log per entry.
-    bool provably_not_diagonal(const CscLower &C)
+    // From this many threads and this many entries on, the
+    // copy of a clean input and the permuted pattern's memory are made on a
+    // second thread while the ordering runs (AnalysisCopies).
+    constexpr int kCopyThreadMinThreads = 3;
+    constexpr std::size_t kCopyThreadMinEntries = 32768;
+
+    // Work of the analysis that nothing reads before its last steps: the
+    // keep's copy of a clean input, and the memory of the permuted pattern
+    // (entries zeroed). start() runs it on a thread of its own, or inline
+    // when no thread can be had; finish() waits for it and passes on what
+    // it threw. A must outlive the object, and so must the outputs.
+    class AnalysisCopies
     {
-        const Int n = C.n;
-        if (n <= 0)
-            return false;
-        std::vector<Int> deg(static_cast<std::size_t>(n), 0);
-        std::vector<char> zero_diag(static_cast<std::size_t>(n), 1);
-        for (Int j = 0; j < n; ++j)
-            for (Int p = C.col_ptr[j]; p < C.col_ptr[j + 1]; ++p)
+    public:
+        AnalysisCopies() = default;
+        AnalysisCopies(const AnalysisCopies &) = delete;
+        AnalysisCopies &operator=(const AnalysisCopies &) = delete;
+        ~AnalysisCopies()
+        {
+            if (thread_.joinable())
+                thread_.join();
+        }
+        void start(const CscLower &A, CscLower &clean, std::vector<Int> *perm_rows, std::vector<Int> *slots)
+        {
+            const auto work = [this, &A, &clean, perm_rows, slots] {
+                try
+                {
+                    copy_clean_input(A, clean);
+                    for (std::vector<Int> *v : {perm_rows, slots})
+                        if (v != nullptr)
+                        {
+                            reserve_prefaulted(*v, A.row_idx.size());
+                            v->resize(A.row_idx.size());
+                        }
+                }
+                catch (...)
+                {
+                    error_ = std::current_exception();
+                }
+            };
+            try
             {
-                const Int i = C.row_idx[static_cast<std::size_t>(p)];
-                ++deg[static_cast<std::size_t>(j)];
-                if (i != j)
-                    ++deg[static_cast<std::size_t>(i)];
-                else if (C.values[static_cast<std::size_t>(p)] != 0.0)
-                    zero_diag[static_cast<std::size_t>(j)] = 0;
+                thread_ = std::thread(work);
             }
-        const double threshold = std::max(16.0, 10.0 * std::sqrt(static_cast<double>(n)));
-        for (Int j = 0; j < n; ++j)
-            if (zero_diag[static_cast<std::size_t>(j)] &&
-                (n <= 50 || static_cast<double>(deg[static_cast<std::size_t>(j)]) <= threshold))
-                return true;
-        return false;
-    }
+            catch (const std::system_error &)
+            {
+                work();
+            }
+        }
+        void finish()
+        {
+            if (thread_.joinable())
+                thread_.join();
+            if (error_)
+                std::rethrow_exception(std::exchange(error_, nullptr));
+        }
+
+    private:
+        std::thread thread_;
+        std::exception_ptr error_;
+    };
 
     class ConcurrentTrial
     {
     public:
         ConcurrentTrial(const CscLower &C, long long budget, int expected_refactors, MatchingAlgorithm alg,
-                        const Int *xadj, const Int *adj, std::vector<Int> &amd_work, int nd_threads,
+                        const Int *xadj, const Int *adj, std::vector<Int> &&amd_work, int nd_threads,
                         bool gated = false)
             : C_(C), budget_(budget), refactors_(expected_refactors), alg_(alg), xadj_(xadj), adj_(adj),
-              amd_work_(amd_work), nd_threads_(nd_threads), gated_(gated)
+              amd_work_(std::move(amd_work)), nd_threads_(nd_threads), gated_(gated)
         {
             try
             {
@@ -216,7 +267,28 @@ namespace smf
         // (SymmetricMatcher::diagonal()), no search ran, and
         // diagonal_scale holds its scaling.
         bool diagonal() const { return diagonal_; }
-        void stop() { stop_.store(true, std::memory_order_relaxed); }
+        void stop()
+        {
+            stop_.store(true, std::memory_order_relaxed);
+            cancel_ = 1;
+        }
+        // Stops the trial, whose result is not wanted. True: the worker has
+        // ended. False: it is in a step on the trial's own memory and ends
+        // after it; the trial must be kept, its other inputs (C, xadj, adj)
+        // may go.
+        bool give_up()
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                stop();
+                if (own_)
+                    return false;
+            }
+            finish();
+            return true;
+        }
+        // The AMD workspace, for the next trial. After finish().
+        std::vector<Int> take_amd_work() { return std::move(amd_work_); }
         // The calling thread has finished the base ordering (its parallel
         // ND included); dear: its AMD flops pass the AutoParallel METIS rule
         // (kMetisFlopsPerRow), so the candidate's compressed AMD most likely
@@ -276,6 +348,16 @@ namespace smf
                 // size changes no result.
                 const long long slice =
                     std::max<long long>(2 * static_cast<long long>(C_.row_idx.size()) / kTrialSlicesPerPass, 1);
+                // The matcher holds a copy of C's values and pattern.
+                if (!own_memory(true))
+                {
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        phase1_ready_ = true;
+                    }
+                    ready_cv_.notify_all();
+                    return;
+                }
                 bool within = false;
                 if (!gated_)
                 {
@@ -316,14 +398,16 @@ namespace smf
                 while (!stopped() && !matcher.advance(matcher.work() + slice))
                 {
                 }
-                if (stopped())
+                const MatchingResult mr = stopped() ? MatchingResult{} : matcher.current();
+                if (!own_memory(false))
                     return;
-                const MatchingResult mr = matcher.current();
                 // Candidate METIS as parallel ND (Control::candidate_parallel_nd):
                 // half the threads while the base ordering may still run its
                 // own parallel ND, all of them once it is done (one fewer when
                 // the speculative METIS overlaps AMD on this thread).
                 CandidateNd nd;
+                nd.cancel = &cancel_;
+                nd.own_memory = [this](bool enter) { return own_memory(enter); };
                 if (nd_threads_ > 0)
                 {
                     const int base = base_state_.load(std::memory_order_acquire);
@@ -346,6 +430,16 @@ namespace smf
             }
         }
         bool stopped() const { return stop_.load(std::memory_order_relaxed); }
+        // Enters or leaves a step on the trial's own memory; false: stopped,
+        // and C, xadj and adj may be gone.
+        bool own_memory(bool enter)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stopped())
+                return false;
+            own_ = enter;
+            return true;
+        }
 
         const CscLower &C_;
         const long long budget_;
@@ -353,7 +447,7 @@ namespace smf
         const MatchingAlgorithm alg_;
         const Int *const xadj_;
         const Int *const adj_;
-        std::vector<Int> &amd_work_;
+        std::vector<Int> amd_work_;
         const int nd_threads_; // 0: serial METIS for the candidate
         const bool gated_;
         bool ctor_ready_ = false;
@@ -367,6 +461,8 @@ namespace smf
         bool diagonal_ = false;
         MatchingResult initial_;
         std::atomic<bool> stop_{false};
+        volatile int cancel_ = 0; // the same for METIS
+        bool own_ = false;        // in a step on the trial's own memory
         bool ordered_ = false;
         std::exception_ptr error_;
     };
@@ -378,11 +474,12 @@ namespace smf
     }
 
     // Rows are sorted within each cleaned column, so the last one is the
-    // farthest from the diagonal.
-    static Int max_lower_bandwidth(const CscLower &A)
+    // farthest from the diagonal. Stops at the first column past `limit`
+    // (the result is then only known to exceed it).
+    static Int max_lower_bandwidth(const CscLower &A, Int limit)
     {
         Int bw = 0;
-        for (Int j = 0; j < A.n; ++j)
+        for (Int j = 0; j < A.n && bw <= limit; ++j)
         {
             const Int p1 = A.col_ptr[static_cast<std::size_t>(j) + 1];
             if (p1 > A.col_ptr[static_cast<std::size_t>(j)])
@@ -391,44 +488,95 @@ namespace smf
         return bw;
     }
 
-    // Lower triangle of P A P^T by rows (ip = inverse permutation): row r
-    // lists the columns c <= r with an entry, and with `src` also the cleaned
-    // entry it came from. With `col_count`, the entries per permuted column
-    // are counted in the same sweep.
-    static void build_row_form(const CscLower &C, const Int *ip, Int *row_ptr,
-                               Int *row_col, Int *src, Int *col_count, Int *head)
+    // Steps 7-8: a column of the final numbering (its next free slot in the
+    // permuted pattern and its supernode), an entry of a row of the permuted
+    // strict lower triangle (its column and the cleaned entry it came from),
+    // and a supernode's front (the last row added, the next free slot in
+    // front_row_idx, the parent supernode).
+    struct ColumnSlot
     {
-        const Int n = C.n;
-        const Int *cp = C.col_ptr.data();
-        const Int *ri = C.row_idx.data();
-        std::fill(row_ptr, row_ptr + n + 1, 0);
-        if (col_count != nullptr)
-            std::fill(col_count, col_count + n, 0);
-        for (Int j = 0; j < n; ++j)
+        Int next;
+        Int snode;
+    };
+    struct RowEntry
+    {
+        Int col;
+        Int src;
+    };
+    struct FrontFill
+    {
+        Int last_row;
+        Int next;
+        Int parent;
+        Int depth;
+    };
+
+    // Lays out every front in front_row_idx: a front holds its columns plus
+    // the rows below its last column, whose count that column's exact column
+    // count gives (last_count(s)). Writes the columns, leaves the rows below
+    // to add_front_row, and sets the prediction fields of info.
+    template <class LastCount>
+    static void lay_out_fronts(const std::vector<Supernode> &snodes, LastCount &&last_count,
+                               std::vector<Int> &front_row_ptr, std::vector<Int> &front_row_idx,
+                               ColumnSlot *cols, FrontFill *fronts, Info &info)
+    {
+        const std::size_t nsn = snodes.size();
+        front_row_ptr.resize(nsn + 1);
+        front_row_ptr[0] = 0;
+        LongInt total_entries = 0;
+        double total_flops = 0.0;
+        Int max_front = 0;
+        Int max_width = 0;
+        Int max_depth = 0;
+        for (std::size_t s = 0; s < nsn; ++s)
+            fronts[s].depth = 0;
+        for (std::size_t s = 0; s < nsn; ++s)
         {
-            const Int pj = ip[j];
-            for (Int k = cp[j]; k < cp[j + 1]; ++k)
+            const Supernode &sn = snodes[s];
+            const Int width = sn.width();
+            const Int rows = width + last_count(s) - 1;
+            fronts[s].last_row = -1;
+            fronts[s].next = front_row_ptr[s] + width;
+            fronts[s].parent = sn.parent;
+            const Int depth = fronts[s].depth; // children have smaller indices
+            if (sn.parent >= 0)
+                fronts[sn.parent].depth = std::max(fronts[sn.parent].depth, depth + 1);
+            front_row_ptr[s + 1] = front_row_ptr[s] + rows;
+            total_entries += rows;
+            total_flops += static_cast<double>(width) * static_cast<double>(rows) * static_cast<double>(rows);
+            max_front = std::max(max_front, rows);
+            max_width = std::max(max_width, width);
+            max_depth = std::max(max_depth, depth);
+        }
+        reserve_prefaulted(front_row_idx, static_cast<std::size_t>(front_row_ptr[nsn]));
+        front_row_idx.resize(static_cast<std::size_t>(front_row_ptr[nsn]));
+        for (std::size_t s = 0; s < nsn; ++s)
+        {
+            Int *out = front_row_idx.data() + front_row_ptr[s];
+            for (Int j = snodes[s].col_start; j < snodes[s].col_end; ++j)
             {
-                const Int pi = ip[ri[k]];
-                ++row_ptr[std::max(pi, pj) + 1];
-                if (col_count != nullptr)
-                    ++col_count[std::min(pi, pj)];
+                *out++ = j;
+                cols[j].snode = static_cast<Int>(s);
             }
         }
-        for (Int r = 0; r < n; ++r)
-            row_ptr[r + 1] += row_ptr[r];
-        std::copy(row_ptr, row_ptr + n, head);
-        for (Int j = 0; j < n; ++j)
+        info.predicted_factor_entries = total_entries;
+        info.predicted_flops = total_flops;
+        info.max_front_size = max_front;
+        info.max_supernode_size = max_width;
+        info.max_tree_depth = max_depth;
+    }
+
+    // Row r has an entry in a column of supernode s: r belongs to the front
+    // of s and of every ancestor up to the one that owns column r (marked
+    // with last_row = r beforehand) or one that has it already. With the
+    // rows taken in increasing order every front comes out sorted.
+    static inline void add_front_row(FrontFill *fronts, Int *rows, Int s, Int r)
+    {
+        while (fronts[s].last_row != r)
         {
-            const Int pj = ip[j];
-            for (Int k = cp[j]; k < cp[j + 1]; ++k)
-            {
-                const Int pi = ip[ri[k]];
-                const Int slot = head[std::max(pi, pj)]++;
-                row_col[slot] = std::min(pi, pj);
-                if (src != nullptr)
-                    src[slot] = k;
-            }
+            fronts[s].last_row = r;
+            rows[fronts[s].next++] = r;
+            s = fronts[s].parent;
         }
     }
 
@@ -442,6 +590,16 @@ namespace smf
         // Phase timing: lap(slot) charges the time since the previous lap.
         AnalysePhaseSeconds phases;
         auto t_lap = t0;
+        std::shared_ptr<void> abandoned_trial;
+        // Ends a concurrent trial whose result is not wanted, without
+        // waiting for a step that cannot be interrupted.
+        const auto drop_trial = [&](std::unique_ptr<ConcurrentTrial> &t) {
+            if (t->give_up())
+                analyse_scratch_worker_ = t->take_amd_work();
+            else
+                abandoned_trial = std::shared_ptr<ConcurrentTrial>(std::move(t));
+            t.reset();
+        };
         const auto lap = [&](double &slot) {
             const auto now = std::chrono::steady_clock::now();
             slot += std::chrono::duration<double>(now - t_lap).count();
@@ -453,7 +611,12 @@ namespace smf
         if (deterministic_mode(control)) enable_blas_reproducibility();
 
         // Step 1: clean the input matrix
-        auto cleaned = clean_lower_csc(A, info, control.check_input);
+        const bool copy_on_thread =
+            control.num_threads >= kCopyThreadMinThreads && A.row_idx.size() >= kCopyThreadMinEntries;
+        auto cleaned = clean_lower_csc(A, info, control.check_input, !copy_on_thread);
+        // The cleaned pattern: a clean input itself while its copy is made.
+        const bool copy_pending = copy_on_thread && cleaned.was_clean;
+        const CscLower &C = copy_pending ? A : cleaned.clean;
         const Int n = cleaned.clean.n;
 
         // UserSupplied: user_perm must be a permutation of 0..n-1 and each
@@ -518,13 +681,21 @@ namespace smf
         // like 2D Poisson has a *sparse* band (bw~63 but only ~5 nnz/col), so
         // it falls through to the fill-reducing backend on large n.
         const bool auto_order = is_auto_ordering(control.ordering);
-        const Int half_bw = max_lower_bandwidth(cleaned.clean);
-        const LongInt nnz_lower = cleaned.clean.col_ptr[static_cast<std::size_t>(n)];
+        const Int half_bw = max_lower_bandwidth(C, kIdentityMaxBandwidth);
+        const LongInt nnz_lower = C.col_ptr[static_cast<std::size_t>(n)];
         const bool dense_band =
             static_cast<LongInt>(half_bw + 1) * static_cast<LongInt>(n) <=
             2 * nnz_lower;
         const bool use_identity_ordering =
-            auto_order && (half_bw <= 64) && (dense_band || n <= 2048);
+            auto_order && (half_bw <= kIdentityMaxBandwidth) && (dense_band || n <= 2048);
+
+        // The permuted row indices and each cleaned entry's slot in them
+        // (step 7; unused when the final order is the identity).
+        std::vector<Int> perm_row_idx, otp;
+        AnalysisCopies copies;
+        if (copy_pending)
+            copies.start(A, cleaned.clean, use_identity_ordering ? nullptr : &perm_row_idx,
+                         use_identity_ordering ? nullptr : &otp);
 
         std::vector<Int> perm(static_cast<std::size_t>(n));
         bool amd_ordered = false;
@@ -537,7 +708,6 @@ namespace smf
         // diagonals that cannot carry a 1x1 pivot: any exact zero, or many
         // (regularised constraint blocks) below 1% of their column's largest
         // off-diagonal. Indefinite PDE matrices have under 1% such columns.
-        const CscLower &C = cleaned.clean;
 
         // Temporaries live in a solver-owned buffer reused across analyses
         // (fresh allocations are dominated by page faults at these sizes).
@@ -546,7 +716,8 @@ namespace smf
         // directly, so no permuted copy of A is formed for them.
         const auto sn_sz = static_cast<std::size_t>(n);
         const std::size_t nnz_c = C.row_idx.size();
-        const std::size_t nz_adj = lower_csc_adjacency_size(n, C.col_ptr.data(), C.row_idx.data());
+        const std::size_t nz_adj =
+            2 * (nnz_c - (sn_sz - static_cast<std::size_t>(cleaned.missing_diag))); // lower_csc_adjacency_size
         // Layout: a fixed head (adjacency, iperm, two etree/count blocks),
         // then a region that holds AMD's arrays during the ordering and the
         // later temporaries afterwards, so the pages AMD touched are reused:
@@ -554,38 +725,37 @@ namespace smf
         // scratch area for, in turn, the counts workspace (step 5), the
         // amalgamation workspace (step 6) and the row form plus the assembly
         // tree's mark/depth arrays (steps 7-8).
-        const std::size_t head_need = 8 * sn_sz + 1 + nz_adj;
+        const std::size_t head_need = 10 * sn_sz + 1 + nz_adj;
         const std::size_t amd_need = amd_adjacency_work_size(n, nz_adj);
         const std::size_t scratch_need =
-            std::max({4 * sn_sz + 1, amalgamate_relaxed_work_size(n),
-                      5 * sn_sz + 1 + 2 * nnz_c});
+            std::max({symbolic_tree_counts_work_size(n, nz_adj), amalgamate_relaxed_work_size(n),
+                      7 * sn_sz + 1 + 2 * nnz_c});
         const std::size_t late_need = 4 * sn_sz + scratch_need;
         const std::size_t work_need = head_need + std::max(amd_need, late_need);
         if (analyse_arena_size_ < work_need)
         {
             analyse_arena_.reset(new Int[work_need]);
             analyse_arena_size_ = work_need;
+            prefault(analyse_arena_.get(), work_need * sizeof(Int));
         }
         Int *xadj = analyse_arena_.get();        // n + 1
         Int *adj = xadj + sn_sz + 1;             // nz_adj
         Int *iperm_w = adj + nz_adj;             // n
-        Int *sym_a = iperm_w + sn_sz;            // 3n: parent, postorder, counts
-        Int *sym_b = sym_a + 3 * sn_sz;          // 3n: a candidate ordering's
-        Int *region = sym_b + 3 * sn_sz;         // max(amd_need, late_need)
+        Int *sym_a = iperm_w + sn_sz;            // 4n: parent, postorder, counts, above
+        Int *sym_b = sym_a + 4 * sn_sz;          // 4n: a candidate ordering's
+        Int *region = sym_b + 4 * sn_sz;         // max(amd_need, late_need)
         Int *amd_work = region;
         Int *inv_po = region;                    // n
         Int *parent1 = inv_po + sn_sz;           // n
         Int *colcount1 = parent1 + sn_sz;        // n
         Int *inv_order = colcount1 + sn_sz;      // n
         Int *scratch = inv_order + sn_sz;        // scratch_need
-        Int *sym_work = scratch;                 // 4n + 1 (step 5)
+        Int *sym_work = scratch;                 // step 5
         Int *amal_work = scratch;                // step 6
-        Int *row_ptr = scratch;                  // n + 1 (steps 7-8)
-        Int *head = row_ptr + sn_sz + 1;         // n
-        Int *col_count = head + sn_sz;           // n
-        Int *tree_work = col_count + sn_sz;      // 2n
-        Int *row_col = tree_work + 2 * sn_sz;    // nnz
-        Int *row_src = row_col + nnz_c;          // nnz
+        Int *row_ptr = scratch;                  // n + 1 (steps 6-8)
+        auto *cols = reinterpret_cast<ColumnSlot *>(row_ptr + sn_sz + 1);  // n
+        auto *fronts = reinterpret_cast<FrontFill *>(cols + sn_sz);        // nsn
+        auto *row_entry = reinterpret_cast<RowEntry *>(fronts + sn_sz);    // nnz
         lower_csc_adjacency(n, C.col_ptr.data(), C.row_idx.data(), xadj, adj);
 
         bool auto_matching = false;
@@ -597,30 +767,39 @@ namespace smf
             control.matrix_type == MatrixType::RealSymmetricIndefinite &&
             C.values.size() == C.row_idx.size())
         {
-            std::vector<double> diag(static_cast<std::size_t>(n), 0.0), off_max(static_cast<std::size_t>(n), 0.0);
-            for (Int j = 0; j < n; ++j)
+            // An exact zero decides alone, and most KKT matrices have one: a
+            // sorted column's diagonal is its first entry.
+            bool zero = cleaned.missing_diag != 0;
+            for (Int j = 0; j < n && !zero; ++j)
+                zero = C.values[static_cast<std::size_t>(C.col_ptr[static_cast<std::size_t>(j)])] == 0.0;
+            bool weak = zero;
+            if (!zero)
             {
-                for (Int p = C.col_ptr[static_cast<std::size_t>(j)]; p < C.col_ptr[static_cast<std::size_t>(j) + 1]; ++p)
+                // Two doubles per column at the (still unused) region.
+                auto *col_max = reinterpret_cast<double *>(
+                    region + (reinterpret_cast<std::uintptr_t>(region) % alignof(double) != 0 ? 1 : 0));
+                double *diag = col_max + sn_sz;
+                std::fill(col_max, col_max + n, 0.0);
+                for (Int j = 0; j < n; ++j)
                 {
-                    const Int i = C.row_idx[static_cast<std::size_t>(p)];
-                    const double a = std::abs(C.values[static_cast<std::size_t>(p)]);
-                    if (i == j)
+                    Int p = C.col_ptr[static_cast<std::size_t>(j)];
+                    diag[j] = std::abs(C.values[static_cast<std::size_t>(p)]);
+                    double m = col_max[j]; // rows > j only from here on
+                    for (++p; p < C.col_ptr[static_cast<std::size_t>(j) + 1]; ++p)
                     {
-                        diag[static_cast<std::size_t>(j)] = a;
-                        continue;
+                        const Int i = C.row_idx[static_cast<std::size_t>(p)];
+                        const double a = std::abs(C.values[static_cast<std::size_t>(p)]);
+                        col_max[i] = std::max(col_max[i], a);
+                        m = std::max(m, a);
                     }
-                    off_max[static_cast<std::size_t>(i)] = std::max(off_max[static_cast<std::size_t>(i)], a);
-                    off_max[static_cast<std::size_t>(j)] = std::max(off_max[static_cast<std::size_t>(j)], a);
+                    col_max[j] = m;
                 }
+                Int small = 0;
+                for (Int j = 0; j < n; ++j)
+                    small += (diag[j] < kSmallDiagonal * col_max[j]) ? 1 : 0;
+                weak = static_cast<double>(small) >= kKktSmallDiagonalShare * static_cast<double>(n);
             }
-            Int small = 0;
-            bool zero = false;
-            for (std::size_t j = 0; j < diag.size(); ++j)
-            {
-                zero = zero || diag[j] == 0.0;
-                small += (diag[j] < kSmallDiagonal * off_max[j]) ? 1 : 0;
-            }
-            auto_matching = zero || static_cast<double>(small) >= kKktSmallDiagonalShare * static_cast<double>(n);
+            auto_matching = weak;
         }
         // The matching's shortest-path searches run under
         // Control::matching_search_budget. Past it (they dominate the trial
@@ -643,7 +822,12 @@ namespace smf
         // AMD flops per row): serially its matcher waits constructed (the
         // diagonal verdict known) in gated_matcher; with threads the
         // concurrent trial runs as usual, stoppable in its budgeted phase.
-        const bool gate_armed = control.skip_trial_gate && control.pivot_u <= control.skip_trial_max_pivot_u;
+        // With Control::skip_trial_fallback also at every other threshold,
+        // and with no lower limit of the band.
+        const bool gate_fallback = control.skip_trial_gate && skip_trial_fallback_possible(control);
+        const bool gate_armed =
+            control.skip_trial_gate && (control.pivot_u <= control.skip_trial_max_pivot_u || gate_fallback);
+        const double gate_min = gate_fallback ? 0.0 : control.skip_trial_min_flops_per_row;
         std::unique_ptr<SymmetricMatcher> gated_matcher;
         // Serial and gated, and provably not diagonal: the gated matcher is
         // built after the gate, only when the trial runs.
@@ -667,7 +851,7 @@ namespace smf
         {
             concurrent = std::make_unique<ConcurrentTrial>(C, budget, control.expected_refactors,
                                                            control.matching_algorithm, xadj, adj,
-                                                           analyse_scratch_worker_, candidate_nd.threads,
+                                                           std::move(analyse_scratch_worker_), candidate_nd.threads,
                                                            gate_armed);
         }
         else if (auto_matching && gate_armed && provably_not_diagonal(C))
@@ -780,7 +964,10 @@ namespace smf
                 });
             }
             if (!matching_ordered && amd_backend)
-                amd_ordered = amd_order_adjacency(n, xadj, adj, perm.data(), amd_work);
+                amd_ordered = amd_order_adjacency(n, xadj, adj, perm.data(), amd_work,
+                                                  control.expected_refactors < kKeepDenseRowsRefactors
+                                                      ? AmdDenseRows::WholeMatrix
+                                                      : AmdDenseRows::BySize);
             if (!matching_ordered && !amd_ordered)
             {
                 auto backend = make_ordering_backend(control.ordering, n, info);
@@ -816,15 +1003,18 @@ namespace smf
 
         std::vector<Int> iperm(sn_sz);
         // Etree (parent, postorder) and exact column counts of an ordering,
-        // into one of the 3n blocks sym_a / sym_b.
+        // into one of the blocks sym_a / sym_b. The postordered relabelling
+        // that step 6 starts from comes with them; relabelled_for is the
+        // block it belongs to.
+        const Int *relabelled_for = nullptr;
         const auto symbolic_counts = [&](const Int *p, Int *sym) {
             for (Int i = 0; i < n; ++i)
                 iperm_w[p[i]] = i;
-            etree_from_adjacency(n, xadj, adj, p, iperm_w, sym, sym_work);
-            const Int depth = etree_postorder(n, sym, sym + sn_sz, sym_work);
-            filled_column_counts_from_adjacency(n, xadj, adj, p, iperm_w, sym, sym + sn_sz,
-                                                sym + 2 * sn_sz, sym_work);
-            return depth;
+            relabelled_for = sym;
+            return symbolic_tree_counts(n, xadj, adj, p, iperm_w,
+                                        {sym, sym + sn_sz, sym + 2 * sn_sz, sym + 3 * sn_sz, inv_po,
+                                         parent1, colcount1},
+                                        sym_work);
         };
         const auto factor_flops = [&](const Int *sym) {
             double fl = 0.0;
@@ -858,17 +1048,13 @@ namespace smf
             {
                 const double flr = factor_flops(sym0) / static_cast<double>(n);
                 info.matching_gate_flops_per_row = flr;
-                if (flr >= control.skip_trial_min_flops_per_row && flr <= control.skip_trial_max_flops_per_row)
+                if (flr >= gate_min && flr <= control.skip_trial_max_flops_per_row)
                 {
                     info.matching_trial_skipped = true;
                     auto_matching = false;
                     gated_matcher.reset();
                     if (concurrent)
-                    {
-                        concurrent->stop();
-                        concurrent->finish();
-                        concurrent.reset();
-                    }
+                        drop_trial(concurrent);
                 }
             }
         }
@@ -963,12 +1149,16 @@ namespace smf
                     info.matching_trial = within ? MatchingTrial::Exact : MatchingTrial::ResumedExact;
                 }
             }
+            if (within || resume || concurrent->diagonal())
+            {
+                concurrent->finish();
+                analyse_scratch_worker_ = concurrent->take_amd_work();
+                concurrent.reset();
+            }
             else
             {
-                concurrent->stop();
-                concurrent->finish();
+                drop_trial(concurrent);
             }
-            concurrent.reset();
         }
         if (paused_matcher)
         {
@@ -999,6 +1189,8 @@ namespace smf
                 if (matching_stats.etree.size() == 3 * sn_sz)
                 {
                     std::copy(matching_stats.etree.begin(), matching_stats.etree.end(), sym1);
+                    sym1[3 * sn_sz] = -1; // no `above` counts, no relabelling (step 6)
+                    relabelled_for = nullptr;
                     depth_m = matching_stats.etree_depth;
                 }
                 else
@@ -1090,14 +1282,19 @@ namespace smf
         // Step 6: relabel by the etree postorder (fundamental supernodes
         // become contiguous), then relaxed amalgamation, which returns a
         // further topological reordering making merged groups contiguous.
-        for (Int k = 0; k < n; ++k)
-            inv_po[post0[k]] = k;
-        for (Int k = 0; k < n; ++k)
+        // Step 5 left that relabelling unless the kept ordering is not the
+        // last one it evaluated.
+        if (relabelled_for != sym0)
         {
-            const Int old = post0[k];
-            const Int par = parent0[old];
-            parent1[k] = (par >= 0) ? inv_po[par] : -1;
-            colcount1[k] = colcount0[old];
+            for (Int k = 0; k < n; ++k)
+                inv_po[post0[k]] = k;
+            for (Int k = 0; k < n; ++k)
+            {
+                const Int old = post0[k];
+                const Int par = parent0[old];
+                parent1[k] = (par >= 0) ? inv_po[par] : -1;
+                colcount1[k] = colcount0[old];
+            }
         }
         // User 2x2 pairs: perm is still user_perm here, so a pair's
         // positions in the permuted numbering are user_iperm; the earlier
@@ -1125,25 +1322,102 @@ namespace smf
                            keep_with_parent.empty() ? nullptr : keep_with_parent.data(),
                            amal_work, control.amalgamation);
 
-        // Final permutation and its elimination tree (relabelled, not rebuilt).
-        for (Int k = 0; k < n; ++k)
-            inv_order[order[static_cast<std::size_t>(k)]] = k;
+        // A factor over the storage limit (factor_indefinite's check; the
+        // positive definite path has none): try the stricter merge rules.
+        // If none fits, the requested one stays and factor() reports it.
+        info.amalgamation_reduced = 0;
+        const LongInt max_entries = std::min(control.max_factor_entries, kMaxFactorStorageEntries);
+        const auto stored_entries = [&](const std::vector<Int> &ord, const std::vector<Supernode> &tree) {
+            LongInt total = 0;
+            for (const Supernode &sn : tree)
+            {
+                const auto p = static_cast<LongInt>(sn.width());
+                total += p * (p + colcount1[ord[static_cast<std::size_t>(sn.col_end) - 1]] - 1);
+            }
+            return total;
+        };
+        if (control.matrix_type == MatrixType::RealSymmetricIndefinite &&
+            stored_entries(order, snodes) > max_entries)
+        {
+            std::vector<Int> order2;
+            std::vector<Supernode> snodes2;
+            for (int step = control.amalgamation == Amalgamation::Smf ? 2 : 1; step <= 2; ++step)
+            {
+                amalgamate_relaxed(n, parent1, colcount1,
+                                   step == 1 ? static_cast<Int>(control.nemin) : 1, order2, snodes2,
+                                   keep_with_parent.empty() ? nullptr : keep_with_parent.data(),
+                                   amal_work, Amalgamation::Smf);
+                if (stored_entries(order2, snodes2) <= max_entries)
+                {
+                    order.swap(order2);
+                    snodes.swap(snodes2);
+                    info.amalgamation_reduced = step;
+                    break;
+                }
+            }
+        }
+
+        // Entries below the diagonal per column of the ordering: step 5
+        // counted them, unless the matching ordering brought its own etree.
+        Int *above0 = sym0 + 3 * sn_sz;
+        if (above0[0] < 0)
+        {
+            for (Int i = 0; i < n; ++i)
+                iperm_w[perm[static_cast<std::size_t>(i)]] = i;
+            std::fill(above0, above0 + n, 0);
+            for (Int j = 0; j < n; ++j)
+            {
+                const Int pj = iperm_w[j];
+                for (Int k = C.col_ptr[static_cast<std::size_t>(j)]; k < C.col_ptr[static_cast<std::size_t>(j) + 1]; ++k)
+                {
+                    const Int i = C.row_idx[static_cast<std::size_t>(k)];
+                    if (i != j)
+                        ++above0[std::min(iperm_w[i], pj)];
+                }
+            }
+        }
+
+        // Final permutation and its elimination tree (relabelled, not
+        // rebuilt), from the last column down, so that a column's parent has
+        // its final label already. Relabelling keeps every entry on its side
+        // of the diagonal (ancestors stay behind their descendants), so the
+        // counts of the ordering's columns and rows also give the final
+        // column pointers and row starts here.
         bool identity_final = true;
+        std::vector<Int> perm_col_ptr(sn_sz + 1);
         {
             std::vector<Int> perm_final(sn_sz);
-            for (Int k = 0; k < n; ++k)
+            Int col_end = static_cast<Int>(nnz_c);
+            Int row_end = static_cast<Int>(nz_adj / 2);
+            perm_col_ptr[sn_sz] = col_end;
+            for (Int k = n - 1; k >= 0; --k)
             {
-                const Int k1 = order[static_cast<std::size_t>(k)];
+                const auto ks = static_cast<std::size_t>(k);
+                const Int k1 = order[ks];
+                inv_order[k1] = k;
                 const Int p1 = parent1[k1];
-                parentf[static_cast<std::size_t>(k)] = (p1 >= 0) ? inv_order[p1] : -1;
-                const Int old = perm[static_cast<std::size_t>(post0[k1])];
-                perm_final[static_cast<std::size_t>(k)] = old;
+                parentf[ks] = (p1 >= 0) ? inv_order[p1] : -1;
+                const Int k0 = post0[k1];
+                const Int old = perm[static_cast<std::size_t>(k0)];
+                perm_final[ks] = old;
+                iperm[static_cast<std::size_t>(old)] = k;
                 identity_final = identity_final && (old == k);
+                Int diag = 1;
+                if (cleaned.missing_diag != 0)
+                {
+                    const Int c0 = C.col_ptr[static_cast<std::size_t>(old)];
+                    diag = (C.col_ptr[static_cast<std::size_t>(old) + 1] > c0 &&
+                            C.row_idx[static_cast<std::size_t>(c0)] == old) ? 1 : 0;
+                }
+                const Int above = above0[k0];
+                col_end -= above + diag;
+                perm_col_ptr[ks] = col_end;
+                cols[k].next = col_end;
+                row_end -= xadj[old + 1] - xadj[old] - above;
+                row_ptr[k] = row_end;
             }
             perm = std::move(perm_final);
         }
-        for (Int i = 0; i < n; ++i)
-            iperm[static_cast<std::size_t>(perm[static_cast<std::size_t>(i)])] = i;
 
         // Relabelling preserves the tree: numbering 1 *is* the postorder of
         // the ordering's etree, so k -> inv_order[k] lists the final labels in postorder.
@@ -1154,49 +1428,82 @@ namespace smf
 
         lap(phases.amalgamate);
 
-        // Step 7: permuted pattern by double transpose. Walking the final
-        // row form in increasing row order emits every permuted column
-        // already sorted and records where each cleaned entry lands (otp).
-        // When the final order is the identity the cleaned matrix is used.
-        CscLower A_perm;
-        std::vector<Int> otp;
-        if (!identity_final)
-        {
-            build_row_form(C, iperm.data(), row_ptr, row_col, row_src, col_count, head);
-            A_perm.n = n;
-            A_perm.col_ptr.resize(sn_sz + 1);
-            A_perm.col_ptr[0] = 0;
-            for (std::size_t c = 0; c < sn_sz; ++c)
-                A_perm.col_ptr[c + 1] = A_perm.col_ptr[c] + col_count[c];
-            A_perm.row_idx.resize(nnz_c);
-            otp.resize(nnz_c);
-            std::copy(A_perm.col_ptr.begin(), A_perm.col_ptr.end() - 1, head);
-            for (Int r = 0; r < n; ++r)
-            {
-                for (Int t = row_ptr[r]; t < row_ptr[r + 1]; ++t)
-                {
-                    const Int slot = head[row_col[t]]++;
-                    A_perm.row_idx[static_cast<std::size_t>(slot)] = r;
-                    otp[static_cast<std::size_t>(row_src[t])] = slot;
-                }
-            }
-        }
-
-        // Step 8: supernode tree and front rows in flat CSR form. Children
+        // Steps 7-8: supernode tree, permuted pattern and front rows. Children
         // come out in descending postorder (the factor's LIFO contribution
-        // stack consumes them that way). A front holds its columns plus the
-        // rows below its last column, so the column counts give the exact
-        // total and front_row_idx is allocated once.
+        // stack consumes them that way).
         const Int nsn = static_cast<Int>(snodes.size());
         std::vector<Int> child_ptr, child_idx, front_row_ptr, front_row_idx;
         build_children_csr(snodes, child_ptr, child_idx);
-        std::size_t rows_total = 0;
-        for (const Supernode &sn : snodes)
-            rows_total += static_cast<std::size_t>(sn.width()) +
-                          static_cast<std::size_t>(
-                              colcount1[order[static_cast<std::size_t>(sn.col_end) - 1]]) - 1;
-        build_assembly_tree(identity_final ? C : A_perm, snodes, child_ptr, child_idx,
-                            front_row_ptr, front_row_idx, info, rows_total, tree_work);
+        lay_out_fronts(
+            snodes,
+            [&](std::size_t s) {
+                return colcount1[order[static_cast<std::size_t>(snodes[s].col_end) - 1]];
+            },
+            front_row_ptr, front_row_idx, cols, fronts, info);
+        Int *front_rows = front_row_idx.data();
+
+        // The permuted pattern by double transpose: the entries are gathered
+        // by final row, then the rows taken in increasing order, which emits
+        // every permuted column (and every front, add_front_row) already
+        // sorted and records where each cleaned entry lands (otp). A
+        // diagonal entry is its column's first. When the final order is the
+        // identity the cleaned matrix is used, and its rows are the
+        // adjacency lists up to the diagonal.
+        copies.finish();
+        if (!identity_final)
+        {
+            reserve_prefaulted(perm_row_idx, nnz_c);
+            reserve_prefaulted(otp, nnz_c);
+            perm_row_idx.resize(nnz_c);
+            otp.resize(nnz_c);
+            const Int *cp = C.col_ptr.data();
+            const Int *ri = C.row_idx.data();
+            Int *out_row = perm_row_idx.data();
+            Int *out_slot = otp.data();
+            for (Int j = 0; j < n; ++j)
+            {
+                const Int pj = iperm[static_cast<std::size_t>(j)];
+                Int k = cp[j];
+                const Int k_end = cp[j + 1];
+                if (k < k_end && ri[k] == j)
+                {
+                    const Int slot = cols[pj].next++;
+                    out_row[slot] = pj;
+                    out_slot[k] = slot;
+                    ++k;
+                }
+                for (; k < k_end; ++k)
+                {
+                    const Int pi = iperm[static_cast<std::size_t>(ri[k])];
+                    row_entry[row_ptr[std::max(pi, pj)]++] = {std::min(pi, pj), k};
+                }
+            }
+            // Each row's cursor now stands at its end, the next row's start.
+            Int t = 0;
+            for (Int r = 0; r < n; ++r)
+            {
+                const Int t_end = row_ptr[r];
+                fronts[cols[r].snode].last_row = r;
+                for (; t < t_end; ++t)
+                {
+                    const RowEntry e = row_entry[t];
+                    ColumnSlot &c = cols[e.col];
+                    const Int slot = c.next++;
+                    out_row[slot] = r;
+                    out_slot[e.src] = slot;
+                    add_front_row(fronts, front_rows, c.snode, r);
+                }
+            }
+        }
+        else
+        {
+            for (Int r = 0; r < n; ++r)
+            {
+                fronts[cols[r].snode].last_row = r;
+                for (Int p = xadj[r]; p < xadj[r + 1] && adj[p] < r; ++p)
+                    add_front_row(fronts, front_rows, cols[adj[p]].snode, r);
+            }
+        }
 
         std::vector<Int> sn_postorder(static_cast<std::size_t>(nsn));
         std::iota(sn_postorder.begin(), sn_postorder.end(), 0);
@@ -1206,29 +1513,32 @@ namespace smf
         // Step 10: assemble AnalysisKeep
         auto keep = std::make_unique<AnalysisKeep>();
         keep->n = n;
-        keep->orig_col_ptr = A.col_ptr;
-        keep->orig_row_idx = A.row_idx;
         keep->input_clean = cleaned.was_clean;
-        keep->orig_to_clean_idx = std::move(cleaned.original_to_clean);
-        keep->orig_to_perm_direct.resize(keep->orig_to_clean_idx.size(), -1);
-        for (std::size_t k = 0; k < keep->orig_to_clean_idx.size(); ++k) {
-            const Int c_idx = keep->orig_to_clean_idx[k];
-            if (c_idx >= 0) {
-                keep->orig_to_perm_direct[k] =
-                    identity_final ? c_idx : otp[static_cast<std::size_t>(c_idx)];
-            }
+        // A clean input has the cleaned pattern's layout: its orig_* arrays
+        // would repeat cleaned and orig_to_perm_idx, at the price of fresh
+        // memory, and stay empty.
+        if (!cleaned.was_clean) {
+            keep->orig_col_ptr = A.col_ptr;
+            keep->orig_row_idx = A.row_idx;
+            keep->orig_to_clean_idx = std::move(cleaned.original_to_clean);
+            keep->orig_to_perm_direct = keep->orig_to_clean_idx;
+            if (!identity_final)
+                for (Int &slot : keep->orig_to_perm_direct)
+                    if (slot >= 0)
+                        slot = otp[static_cast<std::size_t>(slot)];
         }
         keep->cleaned = std::move(cleaned.clean);
         // Store permuted pattern for fast value-only permutation in factor.
         // For identity ordering we keep these empty and factor reuses cleaned pattern.
         if (!identity_final) {
-            keep->perm_col_ptr = std::move(A_perm.col_ptr);
-            keep->perm_row_idx = std::move(A_perm.row_idx);
+            keep->perm_col_ptr = std::move(perm_col_ptr);
+            keep->perm_row_idx = std::move(perm_row_idx);
             keep->orig_to_perm_idx = std::move(otp);
         }
         keep->perm = std::move(perm);
         keep->iperm = std::move(iperm);
         keep->etree = std::move(etree);
+        keep->abandoned_trial = std::move(abandoned_trial);
         keep->supernodes = std::move(snodes);
         keep->child_ptr = std::move(child_ptr);
         keep->child_idx = std::move(child_idx);
@@ -1268,6 +1578,14 @@ namespace smf
         // one does: no matching scale with it (an MC64 request through the
         // IPOPT plugin is answered with the unit scale, as after a rejection).
         keep->matching_trial_skipped = info.matching_trial_skipped;
+        if (info.matching_trial_skipped && gate_fallback)
+        {
+            keep->skip_fallback = std::make_shared<SkipTrialFallback>();
+            keep->skip_fallback->owed = control.pivot_u > control.skip_trial_max_pivot_u ||
+                                        info.matching_gate_flops_per_row < control.skip_trial_min_flops_per_row;
+            keep->skip_fallback->control = control;
+            keep->skip_fallback->control.user_scale = nullptr;  // the caller's, not read under Auto
+        }
         keep->matching_gate_flops_per_row = info.matching_gate_flops_per_row;
         if (info.matching_trial_skipped)
             keep->matching_rejected = true;

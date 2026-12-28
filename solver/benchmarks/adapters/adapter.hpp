@@ -65,8 +65,10 @@ struct AdapterStats {
     int trial_skipped = -1;
     double gate_flops_per_row = 0.0;
     int skip_trial_rescues = 0;
-    // ipopt-plugin track (IPOPT's dynamic scaling emulated): the last
-    // factor's front work over the delay-free work (Ma97CascadeState), IPOPT's
+    int skip_trial_fallbacks = 0;  // Info::skip_trial_fallbacks of the last factor (smf adapters)
+    // smf adapters: the last factor's front work over the delay-free work of
+    // its analysis. ipopt-plugin track (IPOPT's dynamic scaling emulated):
+    // Ma97CascadeState's, and IPOPT's
     // MC64 request on it (0 none, 1 answered with the unit scale, 2 computed,
     // 3 computed because of a delay cascade; -1 = not reported).
     double work_ratio = 0.0;
@@ -106,6 +108,9 @@ public:
     virtual Outcome analyse(const CscLower &A) = 0;
     virtual Outcome factor(std::span<const double> values) = 0;
     virtual Outcome solve(std::span<double> b_and_x, int nrhs = 1) = 0;
+    // A correction for the harness' own refinement (one right-hand side),
+    // whose loop checks every iterate itself.
+    virtual Outcome solve_correction(std::span<double> r) { return solve(r, 1); }
     virtual AdapterStats stats() const = 0;
 };
 

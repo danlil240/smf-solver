@@ -65,13 +65,16 @@ struct Info {
     bool         matching_trial_skipped = false;
     /// Control::skip_trial_gate: the base AMD ordering's predicted flops per
     /// row the gate decided on (sum of squared column counts / n); 0 when
-    /// the gate was not evaluated (off, pivot_u above its bound, no trial,
-    /// or a diagonal one).
+    /// the gate was not evaluated (off, pivot_u above its bound where
+    /// Control::skip_trial_fallback cannot run, no trial, or a diagonal one).
     double       matching_gate_flops_per_row = 0.0;
     /// 1 when this factor() computed a scale-on-delay matching scaling
     /// (delay_rescales) under the rescue that only the skip-trial gate armed
     /// (Control::skip_trial_rescue_ratio), else 0.
     int          skip_trial_rescues  = 0;
+    /// 1 when this factor() analysed its values again with the skipped trial
+    /// (Control::skip_trial_fallback), whatever that trial decided, else 0.
+    int          skip_trial_fallbacks = 0;
     /// Indefinite factor(): the scaling the returned factor was computed
     /// with (a ScalingMethod value; Auto reports what it resolved to: None,
     /// or Matching for the analysis' or the scale-on-delay matching scale).
@@ -134,6 +137,10 @@ struct Info {
     LongInt      actual_factor_entries  = 0;
     LongInt      predicted_factor_entries = 0;
     double       predicted_flops        = 0.0;
+    /// analyse(): the merge rule was too generous for
+    /// Control::max_factor_entries: 1 = Amalgamation::Smf used instead, 2 =
+    /// no merges. 0: Control::amalgamation as asked (also when nothing fits).
+    int          amalgamation_reduced   = 0;
     double       actual_flops           = 0.0;
     /// Indefinite factor(): sum over fronts of (fully summed columns) x
     /// (rows)^2 as factored, delayed columns included; without delays it is
@@ -141,10 +148,12 @@ struct Info {
     /// (Control::scale_on_delay_ratio).
     double       front_work             = 0.0;
     int          delayed_pivots         = 0;
-    int          static_pivots          = 0;  ///< pivots perturbed by static pivoting
+    /// Pivots perturbed by static pivoting, or raised from rounding level in
+    /// a positive definite factorization (Control::posdef_pivot_tol).
+    int          static_pivots          = 0;
     /// False iff this factorization perturbed a pivot by static pivoting
     /// (static_pivots > 0: Control::delay_budget, static_pivot_tol,
-    /// fallback_static_pivot_tol): the inertia counts are then those of a
+    /// fallback_static_pivot_tol, posdef_pivot_tol): the inertia counts are then those of a
     /// perturbed matrix, not necessarily of A.
     bool         inertia_exact          = true;
     /// Control::delay_budget: fronts factored a second time, with the static
@@ -175,6 +184,9 @@ struct Info {
     /// Control::parallel_front_assembly: top fronts assembled in column
     /// blocks on several threads.
     int          parallel_assembly_fronts = 0;
+    /// Fronts outside the top phase that ran their BLAS on more than one
+    /// thread (Control::front_team_min_work).
+    int          blas_team_fronts = 0;
     /// Control::top_critical_shares: 1 when this factorization's top-front
     /// priorities came from realized front sizes (an earlier factorization of
     /// this analysis), 0 from the symbolic sizes.
@@ -190,6 +202,9 @@ struct Info {
     int          factor_store_regathers = 0;
     /// 2x2 pivot blocks of the factorization (the count of tag-2 D entries).
     int          two_by_two_pivots      = 0;
+    /// Control::zero_pivot_tol: 1 when the matrix was factored a second time
+    /// with its rounding-error pivots taken as zero.
+    int          roundoff_refactors     = 0;
     /// Control::cached_solve_layout: 1 when the solve's top layout (tree, row
     /// map, thread count) was reused from the previous factorization.
     int          solve_layout_reused    = 0;

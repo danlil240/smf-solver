@@ -4,6 +4,7 @@
 #endif
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -24,21 +25,69 @@ namespace {
 // Only graphs of at least kAmdDenseMinN vertices: on small ones (nested
 // dissection leaves of a few hundred vertices, where 2 sqrt(n) falls to the
 // 16-entry floor and would set most rows of an FE graph aside) the library
-// default stays, and AMD is cheap there anyway.
+// default stays, unless the caller orders a whole matrix (below).
 constexpr double kAmdDenseAlpha = 2.0;
 constexpr Int kAmdDenseMinN = 10000;
 
-// amd_2 takes a non-const Control it only reads; nullptr is the library's
-// defaults.
-double *amd_control(Int n)
+// Whole matrices below kAmdDenseMinN (AmdDenseRows::WholeMatrix). The rows
+// that slow AMD down lie below 10 sqrt(n) here too: kkt_slptsk
+// (n = 6208, 146 rows of degree 250-890) took 41 ms, 0.3 ms with 1.5
+// sqrt(n), and qp_PRIMAL4 (n = 1564, 75 rows of degree 180-240) 3.9 ms,
+// 0.02 ms. But a threshold that low on every small graph sets rows of FE
+// meshes and of matrices with a large dense block aside, whose factors then
+// grow (nasa2910 +49% entries, qp_Q25FV47 +22%). So the lowest of these
+// thresholds is taken whose rows
+//  - cost AMD much: an elimination next to a row reads its list, about
+//    degree^2 over the ordering; their sum is at least kSmallDenseMinWork
+//    per adjacency entry (otherwise the ordering is cheap as it is). Rows
+//    above the library's threshold do not count, it sets them aside too,
+//  - are few: the trailing block they form, k^2 entries, is at most
+//    kSmallDenseMaxBlock of the adjacency,
+//  - stand out: the threshold is at least kSmallDenseContrast times the
+//    median degree;
+// the library default if none passes. Measured on 221 matrices with
+// n < 10000: 33 orderings change, AMD's summed time drops from 194 to 109
+// ms, factor flops of the changed ones by 4% (geometric mean; worst +15%).
+constexpr std::array<double, 3> kSmallDenseAlphas{1.5, 3.0, 5.0};
+constexpr double kSmallDenseMinWork = 15.0;
+constexpr double kSmallDenseMaxBlock = 0.6;
+constexpr double kSmallDenseContrast = 4.0;
+
+double small_matrix_dense_alpha(Int n, const Int *degree, std::size_t nz)
 {
-    static auto control = [] {
-        std::array<double, AMD_CONTROL> c{};
-        amd_defaults(c.data());
+    const double entries = static_cast<double>(nz);
+    const double root = std::sqrt(static_cast<double>(n));
+    const double default_cut = std::max(16.0, AMD_DEFAULT_DENSE * root);
+    for (const double alpha : kSmallDenseAlphas) {
+        // AMD's own threshold.
+        const double cut = std::max(16.0, alpha * root);
+        double rows = 0.0, work = 0.0;
+        Int bulk = 0;  // vertices the threshold stands out from
+        for (Int i = 0; i < n; ++i) {
+            const double d = static_cast<double>(degree[i]);
+            if (d > cut) {
+                rows += 1.0;
+                work += d <= default_cut ? d * d : 0.0;
+            }
+            bulk += (kSmallDenseContrast * d <= cut) ? 1 : 0;
+        }
+        if (work >= kSmallDenseMinWork * entries && rows * rows <= kSmallDenseMaxBlock * entries &&
+            2 * bulk >= n)
+            return alpha;
+    }
+    return AMD_DEFAULT_DENSE;
+}
+
+// amd_2's Control for a graph with these degrees and nz adjacency entries.
+std::array<double, AMD_CONTROL> amd_control(Int n, const Int *degree, std::size_t nz, AmdDenseRows dense)
+{
+    std::array<double, AMD_CONTROL> c{};
+    amd_defaults(c.data());
+    if (n >= kAmdDenseMinN)
         c[AMD_DENSE] = kAmdDenseAlpha;
-        return c;
-    }();
-    return n >= kAmdDenseMinN ? control.data() : nullptr;
+    else if (dense == AmdDenseRows::WholeMatrix)
+        c[AMD_DENSE] = small_matrix_dense_alpha(n, degree, nz);
+    return c;
 }
 #endif
 
@@ -166,7 +215,8 @@ bool amd_order_lower_csc(Int n,
                          const std::vector<Int>& col_ptr,
                          const std::vector<Int>& row_idx,
                          std::vector<Int>& perm,
-                         std::vector<Int>& work)
+                         std::vector<Int>& work,
+                         AmdDenseRows dense)
 {
 #if defined(SMF_HAS_AMD) && SMF_HAS_AMD
     const auto sn = static_cast<std::size_t>(n);
@@ -224,13 +274,14 @@ bool amd_order_lower_csc(Int n,
                 Iw[W[i]++] = j;
             }
         }
+    auto control = amd_control(n, Len, nz, dense);
     amd_2(static_cast<int>(n), Pe, Iw, Len, static_cast<int>(iwlen),
           static_cast<int>(nz), Nv, Next, Last, Head, Elen, Degree, W,
-          amd_control(n), nullptr);
+          control.data(), nullptr);
     std::copy(Last, Last + sn, perm.begin());
     return true;
 #else
-    (void)n; (void)col_ptr; (void)row_idx; (void)perm; (void)work;
+    (void)n; (void)col_ptr; (void)row_idx; (void)perm; (void)work; (void)dense;
     return false;
 #endif
 }
@@ -271,13 +322,15 @@ void lower_csc_adjacency(Int n, const Int *col_ptr, const Int *row_idx, Int *xad
         Int k = col_ptr[j];
         const Int k1 = col_ptr[j + 1];
         if (k < k1 && row_idx[k] == j) ++k;
+        Int own = xadj[j];  // no later column writes to j's list
         for (; k < k1; ++k) {
             const Int i = row_idx[k];
-            adj[xadj[j]++] = i;
+            adj[own++] = i;
             adj[xadj[i]++] = j;
         }
+        xadj[j] = own;
     }
-    for (Int v = n; v > 0; --v) xadj[v] = xadj[v - 1];
+    std::copy_backward(xadj, xadj + n, xadj + n + 1);
     xadj[0] = 0;
 }
 
@@ -287,7 +340,8 @@ std::size_t amd_adjacency_work_size(Int n, std::size_t nz)
     return 9 * sn + nz + nz / 5 + sn;
 }
 
-bool amd_order_adjacency(Int n, const Int *xadj, const Int *adj, Int *perm, Int *work)
+bool amd_order_adjacency(Int n, const Int *xadj, const Int *adj, Int *perm, Int *work,
+                         AmdDenseRows dense)
 {
 #if defined(SMF_HAS_AMD) && SMF_HAS_AMD
     if (n == 0) return true;
@@ -313,13 +367,14 @@ bool amd_order_adjacency(Int n, const Int *xadj, const Int *adj, Int *perm, Int 
         Len[i] = xadj[i + 1] - xadj[i];
     }
     std::copy(adj, adj + nz, Iw);
+    auto control = amd_control(n, Len, nz, dense);
     amd_2(static_cast<int>(n), Pe, Iw, Len, static_cast<int>(iwlen),
           static_cast<int>(nz), Nv, Next, Last, Head, Elen, Degree, W,
-          amd_control(n), nullptr);
+          control.data(), nullptr);
     std::copy(Last, Last + sn, perm);
     return true;
 #else
-    (void)n; (void)xadj; (void)adj; (void)perm; (void)work;
+    (void)n; (void)xadj; (void)adj; (void)perm; (void)work; (void)dense;
     return false;
 #endif
 }

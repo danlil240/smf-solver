@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <algorithm>
+#include <utility>
 
 #if defined(SMF_HAS_MA27_IMPL) && SMF_HAS_MA27_IMPL
 // MA27 double-precision Fortran interface (CoinHSL / libcoinhsl).
@@ -208,12 +209,11 @@ public:
             stats_.reason = "ma27bd_ info(1)=" + std::to_string(info_[0]);
             return stats_.outcome;
         }
-        if (info_[0] == 3) {
-            stats_.outcome = Outcome::Singular;
-            stats_.reason = "ma27bd_ reported singular matrix";
-            return stats_.outcome;
-        }
-        if (info_[0] != 0) {
+        // INFO(1) = 3 is a warning: the matrix is rank deficient and MA27 has
+        // factorized it anyway (INFO(2) = the rank). The solve goes ahead and
+        // the harness judges the answer by its backward error, as it does for
+        // MA57 and MA97, which do not stop on a singular matrix either.
+        if (info_[0] != 0 && info_[0] != 3) {
             stats_.outcome = Outcome::Failed;
             stats_.reason = "ma27bd_ info(1)=" + std::to_string(info_[0]);
             return stats_.outcome;
@@ -306,6 +306,16 @@ public:
     void configure(const Control &ctrl, const std::string &track) override {
         ctrl_ = ctrl;
         track_ = track;
+        // A singular matrix is factorized to the end and its answer checked
+        // by the harness, as for the other solvers (see factor()).
+        ctrl_.continue_on_singular = true;
+        // With continue_on_singular off, the library's default, a first
+        // factor with rounding-error pivots that solves is kept. It is on
+        // here only for the harness to get a factor to judge, so it must not
+        // add a second factorization that the default would not make.
+        // SMF_BENCH_EXACT_ZERO_PIVOTS=1 allows it.
+        const char *ez = std::getenv("SMF_BENCH_EXACT_ZERO_PIVOTS");
+        ctrl_.exact_zero_pivots = ez != nullptr && ez[0] == '1';
         // SMF_BENCH_REFINE_ALWAYS=1: refine every solve, not only after
         // static pivots (refinement experiments).
         const char *ra = std::getenv("SMF_BENCH_REFINE_ALWAYS");
@@ -365,6 +375,7 @@ public:
         }
         values_ = values;
         refine_values_set_ = false;
+        summed_set_ = false;
 
         Info info;
         const auto t0 = Clock::now();
@@ -380,6 +391,9 @@ public:
         stats_.delay_try_ms = info.delay_try_seconds * 1e3;
         stats_.delay_matching_ms = info.delay_matching_seconds * 1e3;
         stats_.skip_trial_rescues = info.skip_trial_rescues;
+        stats_.skip_trial_fallbacks = info.skip_trial_fallbacks;
+        const double free_work = fk_.analysis != nullptr ? delay_free_front_work(*fk_.analysis) : 0.0;
+        stats_.work_ratio = free_work > 0.0 ? info.front_work / free_work : 0.0;
         stats_.slack_armed = info.slack_pairs > 0 ? 1 : 0;
         stats_.slack_fallbacks = info.slack_fallbacks;
         stats_.threads_used = info.threads_used;
@@ -421,13 +435,21 @@ public:
             stats_.reason = "invalid input values";
             return stats_.outcome;
         }
+        // Singular with a factor (Control::continue_on_singular): solve with
+        // it. Whether the answer is any good is the harness's backward-error
+        // check, the same test every solver's answer goes through.
+        if (fs == FactorStatus::Singular && info.status == ErrorCode::SingularMatrix &&
+            !fk_.factor_values.empty()) {
+            stats_.outcome = Outcome::Success;
+            return Outcome::Success;
+        }
         stats_.outcome = Outcome::Singular;
         stats_.reason = "singular or not positive definite";
         return stats_.outcome;
     }
 
     Outcome solve(std::span<double> b_and_x, int nrhs) override {
-        if (!ak_ || fk_.status != FactorStatus::Success) {
+        if (!ak_ || (fk_.status != FactorStatus::Success && fk_.status != FactorStatus::Singular)) {
             stats_.outcome = Outcome::Failed;
             stats_.reason = "solve called without valid factor";
             return stats_.outcome;
@@ -444,7 +466,10 @@ public:
         // static-path one has unbounded growth: refine against the true
         // matrix (refinement_advised), as PARDISO does after perturbations.
         const bool do_refine = refinement_advised(fk_) || refine_always_;
-        if (do_refine) rhs_copy_.assign(b_and_x.begin(), b_and_x.begin() + static_cast<std::ptrdiff_t>(n) * nrhs);
+        // Any other solve is checked, and refined on a miss, as the library's
+        // own full solves are (Control::check_solution).
+        const bool do_check = !do_refine && !correction_ && ctrl_.check_solution;
+        if (do_refine || do_check) rhs_copy_.assign(b_and_x.begin(), b_and_x.begin() + static_cast<std::ptrdiff_t>(n) * nrhs);
         int rc = solver_.solve(fk_, ctrl_, info, b_and_x.data(), n, nrhs, sws_);
         stats_.refine_iterations = -1;
         stats_.refine_fgmres = false;
@@ -474,6 +499,16 @@ public:
             stats_.refine_iterations = rr.iterations;
             stats_.refine_fgmres = rr.method_used == RefineMethod::Fgmres;
             stats_.refine_omega_start = rr.omega_start;
+        } else if (rc == 0 && do_check && (ak_->input_clean || summed_values_ready())) {
+            const bool clean = ak_->input_clean;
+            const RefinementResult rr = check_and_refine(*ak_,
+                                                         clean ? values_ : std::span<const double>(summed_),
+                                                         fk_, ctrl_, rhs_copy_,
+                                                         b_and_x.first(static_cast<std::size_t>(n) * nrhs), nrhs, sws_);
+            stats_.refine_iterations = rr.iterations;
+            stats_.refine_fgmres = rr.method_used == RefineMethod::Fgmres;
+            stats_.refine_omega_start = rr.omega_start;
+            needed_fgmres_ = stats_.refine_fgmres;
         }
         const auto t1 = Clock::now();
         stats_.solve_ms = ms_since(t0, t1);
@@ -486,9 +521,42 @@ public:
         return Outcome::Success;
     }
 
+    // Not checked. The harness' refinement loop computes the backward errors
+    // of every iterate itself, as IPOPT does around its linear solver, and a
+    // correction only has to reduce them. Checking each correction as well
+    // doubled the residual work and refined corrections to an accuracy nobody
+    // needs: kineticBatchReactor_6 took 1.5 times as long (8.5 -> 12.9 ms).
+    // Exception: when the full solve needed FGMRES, plain steps with this
+    // factor do not reduce the error, so the corrections are checked and
+    // refined too. Without it the loop undoes the refined solution of
+    // kkt_nsct (omega 1e-9 -> 1.5e-5). Without the safeguard for rows of
+    // roundoff, for the same reason: the loop adds the correction to x, where
+    // those rows are not roundoff.
+    Outcome solve_correction(std::span<double> r) override {
+        const bool weak_factor = needed_fgmres_;
+        correction_ = !weak_factor;
+        const bool safeguard = std::exchange(ctrl_.check_safeguard, false);
+        const Outcome out = solve(r, 1);
+        ctrl_.check_safeguard = safeguard;
+        correction_ = false;
+        needed_fgmres_ = weak_factor;
+        return out;
+    }
+
     AdapterStats stats() const override { return stats_; }
 
 private:
+    // values_ on ak_->cleaned's pattern, for input with duplicates or unsorted
+    // rows; set once per factor.
+    bool summed_values_ready() {
+        if (!summed_set_) summed_set_ = cleaned_values(*ak_, values_, summed_);
+        return summed_set_;
+    }
+
+    std::vector<double> summed_;
+    bool summed_set_ = false;
+    bool correction_ = false;     // this solve is an unchecked correction
+    bool needed_fgmres_ = false;  // the last full solve's check fell back to FGMRES
     Control ctrl_{};
     std::string track_ = "recommended";
     Solver solver_;

@@ -16,6 +16,7 @@
 #include <numeric>
 #include <random>
 #include <span>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1096,6 +1097,46 @@ CscLower kkt_with_repeated_rows(int k, int copies, double bump) {
     return A;
 }
 
+// The same KKT matrix with `copies` more constraints that are mixtures of two
+// others, 0.7 row i + 0.3 row i + 1: linearly dependent, but their pivots
+// cancel to rounding errors, not to exact zeros. All values times `factor`.
+CscLower kkt_with_mixed_rows(int k, int copies, double factor) {
+    const int m = k * k;
+    const int n = 3 * m + copies;
+    std::vector<std::map<int, double>> col(static_cast<std::size_t>(n));
+    const auto add = [&](int row, int i, double w) {
+        const int x = i % k, y = i / k;
+        const auto put = [&](int c, double v) { col[static_cast<std::size_t>(c)][row] += w * v; };
+        put(i, 4.0 + 0.1 * std::sin(1.0 + i));
+        if (x > 0) put(i - 1, -1.0);
+        if (x + 1 < k) put(i + 1, -1.0);
+        if (y > 0) put(i - k, -1.0);
+        if (y + 1 < k) put(i + k, -1.0);
+        put(m + i, -1.0);
+    };
+    for (int i = 0; i < m; ++i) {
+        col[static_cast<std::size_t>(i)][i] = 1.0 + 0.3 * std::cos(1.0 + i);
+        col[static_cast<std::size_t>(m + i)][m + i] = 1e-3;
+        add(2 * m + i, i, 1.0);
+    }
+    for (int i = 0; i < copies; ++i) {
+        add(3 * m + i, i, 0.7);
+        add(3 * m + i, i + 1, 0.3);
+    }
+    for (int j = 2 * m; j < n; ++j) col[static_cast<std::size_t>(j)][j] = 0.0;
+    CscLower A;
+    A.n = n;
+    A.col_ptr.push_back(0);
+    for (const auto &c : col) {
+        for (const auto &[r, v] : c) {
+            A.row_idx.push_back(r);
+            A.values.push_back(factor * v);
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
 std::vector<double> row_sums(const CscLower &A) {  // A * ones
     std::vector<double> b(static_cast<std::size_t>(A.n), 0.0);
     for (Int j = 0; j < A.n; ++j)
@@ -1231,4 +1272,171 @@ TEST(DelayedPivots, NearlyRepeatedRowsKeepTheirPivots) {
         const auto val = smf::bench::validate(A, b, x, 1);
         EXPECT_TRUE(smf::bench::is_qualified_validation(val)) << "eta_inf=" << val.eta_inf << " omega=" << val.omega;
     }
+}
+
+// Constraints that are mixtures of others leave pivots of rounding errors.
+// They are zero pivots, at any size of the values and with any scaling. One at
+// the edge of the tolerance may stay a pivot: up to 1% of them (at least one).
+TEST(DelayedPivots, RoundoffPivotsAreZeroPivots) {
+    const int k = 40, m = k * k;
+    for (const int copies : {m / 100, m / 10, m / 2})
+        for (const double factor : {1.0, 1e-10, 1e10}) {
+            const CscLower A = kkt_with_mixed_rows(k, copies, factor);
+            const std::vector<double> b = row_sums(A);
+            for (const ScalingMethod scaling : {ScalingMethod::Auto, ScalingMethod::None, ScalingMethod::Matching})
+                for (const int threads : {1, 8}) {
+                    SCOPED_TRACE("copies=" + std::to_string(copies) + " log10(factor)=" +
+                                 std::to_string(std::log10(factor)) + " scaling=" +
+                                 std::to_string(static_cast<int>(scaling)) + " threads=" + std::to_string(threads));
+                    Control ctrl;
+                    ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+                    ctrl.scaling = scaling;
+                    ctrl.num_threads = threads;
+                    ctrl.auto_threads = false;
+                    ctrl.continue_on_singular = true;
+                    Solver solver;
+                    Info info;
+                    auto ak = solver.analyse(A, ctrl, info);
+                    ASSERT_NE(ak.get(), nullptr);
+                    FactorKeep fk;
+                    EXPECT_EQ(solver.factor(*ak, ctrl, info, fk), FactorStatus::Singular);
+                    EXPECT_LE(info.num_zero, copies);
+                    EXPECT_GE(info.num_zero, copies - std::max(1, copies / 100));
+                    EXPECT_GE(info.num_positive, 2 * m);
+                    EXPECT_GE(info.num_negative, m);
+                    EXPECT_EQ(info.num_positive + info.num_negative + info.num_zero, A.n);
+                    std::vector<double> x = b;
+                    ASSERT_EQ(solver.solve(fk, ctrl, info, x.data(), A.n, 1), 0);
+                    const auto val = smf::bench::validate(A, b, x, 1);
+                    EXPECT_TRUE(smf::bench::is_qualified_validation(val))
+                        << "eta_inf=" << val.eta_inf << " omega=" << val.omega;
+                }
+        }
+}
+
+// exact_zero_pivots off: the second factorization only where the first factor
+// does not solve, so every system is still solved, with fewer factorizations.
+TEST(DelayedPivots, RoundoffPivotsWithoutExactCount) {
+    const int k = 40, m = k * k;
+    int kept = 0;
+    for (const double u : {0.01, 1e-8})
+        for (const int copies : {m / 10, m / 2})
+            for (const ScalingMethod scaling : {ScalingMethod::None, ScalingMethod::Matching}) {
+                SCOPED_TRACE("u=" + std::to_string(u) + " copies=" + std::to_string(copies) +
+                             " scaling=" + std::to_string(static_cast<int>(scaling)));
+                const CscLower A = kkt_with_mixed_rows(k, copies, 1.0);
+                const std::vector<double> b = row_sums(A);
+                Control ctrl;
+                ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+                ctrl.pivot_u = u;
+                ctrl.scaling = scaling;
+                ctrl.continue_on_singular = true;
+                int refactors[2] = {0, 0}, zeros[2] = {0, 0};
+                for (const bool exact : {false, true}) {
+                    ctrl.exact_zero_pivots = exact;
+                    Solver solver;
+                    Info info;
+                    auto ak = solver.analyse(A, ctrl, info);
+                    ASSERT_NE(ak.get(), nullptr);
+                    FactorKeep fk;
+                    solver.factor(*ak, ctrl, info, fk);
+                    refactors[exact] = info.roundoff_refactors;
+                    zeros[exact] = info.num_zero;
+                    std::vector<double> x = b;
+                    ASSERT_EQ(solver.solve(fk, ctrl, info, x.data(), A.n, 1), 0);
+                    const auto val = smf::bench::validate(A, b, x, 1);
+                    EXPECT_TRUE(smf::bench::is_qualified_validation(val))
+                        << "exact=" << exact << " eta_inf=" << val.eta_inf << " omega=" << val.omega;
+                }
+                EXPECT_LE(refactors[0], refactors[1]);
+                EXPECT_LE(zeros[0], copies);
+                kept += refactors[1] - refactors[0];
+            }
+    EXPECT_GT(kept, 0);
+}
+
+// With continue_on_singular off, such a matrix is either solved accurately or
+// reported singular: no wrong solution, and no error where the factor works.
+TEST(DelayedPivots, RoundoffPivotsWithoutContinueOnSingular) {
+    const int k = 40, m = k * k;
+    for (const int copies : {1, m / 100, m / 10, m / 2}) {
+        SCOPED_TRACE("copies=" + std::to_string(copies));
+        const CscLower A = kkt_with_mixed_rows(k, copies, 1.0);
+        const std::vector<double> b = row_sums(A);
+        Control ctrl;
+        ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+        const auto solves = [&](double tol, FactorStatus &st) {
+            ctrl.zero_pivot_tol = tol;
+            Solver solver;
+            Info info;
+            auto ak = solver.analyse(A, ctrl, info);
+            FactorKeep fk;
+            st = solver.factor(*ak, ctrl, info, fk);
+            if (st != FactorStatus::Success) return false;
+            std::vector<double> x = b;
+            return solver.solve(fk, ctrl, info, x.data(), A.n, 1) == 0 &&
+                   smf::bench::is_qualified_validation(smf::bench::validate(A, b, x, 1));
+        };
+        FactorStatus off, on;
+        const bool works = solves(0.0, off);
+        const bool solved = solves(Control{}.zero_pivot_tol, on);
+        EXPECT_TRUE(solved || on == FactorStatus::Singular);
+        if (works) EXPECT_TRUE(solved);
+    }
+}
+
+// A rounding error inside a 2x2 pivot that stays regular without it is not
+// worth a second factorization: it would end with the same pivots, not with a
+// zero (kkt_nsct at u = 1e-8 took twice the factor time for that). Column 0
+// leaves 2^-10 of 2^40 in a_11, below the tolerance, and the 2x2 pivot of
+// columns 1 and 2 has a determinant of 1e-16 relative to its largest entry;
+// but eliminating that entry leaves 3e-3, far above the zero threshold.
+TEST(DelayedPivots, RoundoffInsideRegularPivotIsNotFactoredAgain) {
+    CscLower A;
+    A.n = 3;
+    A.col_ptr = {0, 2, 4, 5};
+    A.row_idx = {0, 1, 1, 2, 2};
+    A.values = {1.0, std::ldexp(1.0, 20), std::ldexp(1.0, 40) + std::ldexp(1.0, -10), std::ldexp(1.0, 17),
+                -std::ldexp(1.0, 43)};
+    const Int order[] = {0, 1, 2};
+    Control ctrl;
+    ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+    ctrl.ordering = OrderingMethod::UserSupplied;
+    ctrl.user_perm = order;
+    ctrl.scaling = ScalingMethod::None;
+    ctrl.pivot_u = 1e-8;
+    ctrl.continue_on_singular = true;
+    Solver solver;
+    Info info;
+    auto ak = solver.analyse(A, ctrl, info);
+    ASSERT_NE(ak.get(), nullptr);
+    FactorKeep fk;
+    EXPECT_EQ(solver.factor(*ak, ctrl, info, fk), FactorStatus::Success);
+    EXPECT_EQ(info.roundoff_refactors, 0);
+    EXPECT_EQ(info.num_zero, 0);
+    ASSERT_EQ(fk.diag().size(), 2u);
+    EXPECT_EQ(fk.diag()[1].tag, 2);
+    EXPECT_EQ(fk.diag()[1].d00, std::ldexp(1.0, -10));
+}
+
+// The tolerance follows the smallest column, not the largest value: a column
+// of small values beside huge ones is not zero.
+TEST(DelayedPivots, SmallColumnsBesideHugeOnesAreNotZero) {
+    CscLower A;
+    A.n = 4;  // diag(1e12, [1e-4 2e-4; 2e-4 1e-4], 3e-4)
+    A.col_ptr = {0, 1, 3, 4, 5};
+    A.row_idx = {0, 1, 2, 2, 3};
+    A.values = {1e12, 1e-4, 2e-4, 1e-4, 3e-4};
+    Control ctrl;
+    ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+    ctrl.scaling = ScalingMethod::None;
+    Solver solver;
+    Info info;
+    auto ak = solver.analyse(A, ctrl, info);
+    ASSERT_NE(ak.get(), nullptr);
+    FactorKeep fk;
+    EXPECT_EQ(solver.factor(*ak, ctrl, info, fk), FactorStatus::Success);
+    EXPECT_EQ(info.num_zero, 0);
+    EXPECT_EQ(info.num_positive, 3);
+    EXPECT_EQ(info.num_negative, 1);
 }

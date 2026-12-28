@@ -67,6 +67,27 @@ void filled_column_counts_from_adjacency(Int n, const Int *xadj, const Int *adj,
                                          const Int *parent, const Int *postorder,
                                          Int *colcount, Int *work);
 
+/// Output arrays (n ints each) of symbolic_tree_counts. "New numbering" is
+/// that of P A P^T, "postordered" its columns relabelled by the postorder.
+struct SymbolicTree {
+    Int *parent;        ///< etree, new numbering (etree_from_adjacency)
+    Int *postorder;     ///< its postorder (etree_postorder)
+    Int *colcount;      ///< exact column counts, new numbering
+    Int *above;         ///< per column of P A P^T: its entries below the diagonal
+    Int *inv_postorder; ///< position of each column in the postorder
+    Int *parent_post;   ///< the etree of the postordered numbering
+    Int *colcount_post; ///< the column counts of the postordered numbering
+};
+
+/// etree_from_adjacency, etree_postorder and
+/// filled_column_counts_from_adjacency in one routine, which reads the
+/// adjacency once instead of twice, plus the relabelling amalgamate_relaxed
+/// starts from. Returns max_depth.
+/// work: symbolic_tree_counts_work_size(n, xadj[n]) ints.
+Int symbolic_tree_counts(Int n, const Int *xadj, const Int *adj, const Int *perm,
+                         const Int *iperm, const SymbolicTree &out, Int *work);
+std::size_t symbolic_tree_counts_work_size(Int n, std::size_t nz_adj);
+
 /// Relaxed amalgamation that may merge *any* child into its parent, not only
 /// the child whose columns happen to precede the parent's.
 ///

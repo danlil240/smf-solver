@@ -82,7 +82,8 @@ typedef struct smf_ipm_session_s* smf_ipm_session_t;
 
 #define SMF_OK                   0   /**< Success                                          */
 #define SMF_ERR_INVALID_ARG      1   /**< Null pointer or bad argument                     */
-#define SMF_ERR_SINGULAR         2   /**< Matrix is singular or not positive definite      */
+#define SMF_ERR_SINGULAR         2   /**< Singular matrix; smf_factor: also not positive definite,
+                                          smf_ipm_factor: the factor is usable (see there) */
 #define SMF_ERR_INTERNAL         3   /**< Unexpected internal error                        */
 #define SMF_ERR_WRONG_INERTIA    4   /**< Factor aborted early after exceeding target negs */
 #define SMF_ERR_INEXACT_INERTIA  5   /**< Static pivot perturbed inertia; regularize       */
@@ -102,6 +103,8 @@ typedef struct smf_ipm_session_s* smf_ipm_session_t;
 #define SMF_SOLVE_FORWARD  1   /**< Forward sweep only   (PLX = SB)         */
 #define SMF_SOLVE_DIAGONAL 2   /**< Diagonal solve only  (DX = B)           */
 #define SMF_SOLVE_BACKWARD 3   /**< Backward sweep only  ((PL)^T S^{-1}X=B) */
+#define SMF_SOLVE_FULL_UNCHECKED 4   /**< smf_solve() only: SMF_SOLVE_FULL without the
+                                          accuracy check and without refinement */
 
 /* -------------------------------------------------------------------------
  * Pivoting policy  (passed to smf_set_pivoting / smf_ipm_control_t)
@@ -164,6 +167,37 @@ typedef struct {
 
 SMF_C_API int  smf_analyse(const smf_csc_t* csc, smf_analysis_t* out);
 SMF_C_API int  smf_set_pivoting(smf_analysis_t analysis, int pivoting);
+/**
+ * Accuracy check of full solves (on by default) for the factors made from
+ * `analysis` after this call. With it, smf_factor() keeps a copy of the
+ * values, and smf_solve(SMF_SOLVE_FULL) computes the backward errors of every
+ * right-hand side's solution from one pass over the matrix; a right-hand side
+ * that misses normwise 1e-10 or componentwise 1e-8 is refined, the others
+ * keep their solution bit for bit. enabled = 0: neither the copy nor the
+ * check; only a factor with forced static pivots is refined.
+ *
+ * Cost: the values copy per factor (one double per matrix entry), a copy of
+ * the right-hand sides per solve (n * nrhs doubles) and one pass over the
+ * matrix per right-hand side. A right-hand side that misses takes at most 10
+ * further solves, each with another pass, on every smf_solve() that misses
+ * again. Refinement ends earlier when it makes no progress, but a factor too
+ * poor to correct with can use all 10. smf_solve() returns SMF_OK also when
+ * the limits are not reached; the solution is then the best one found. Too
+ * little memory for the copies or the check skips the check only.
+ *
+ * A caller that refines the solutions itself should turn the check off, or
+ * pass SMF_SOLVE_FULL_UNCHECKED for its correction solves: otherwise every
+ * correction is checked and refined as a solution of its own.
+ */
+SMF_C_API int  smf_set_solve_check(smf_analysis_t analysis, int enabled);
+/**
+ * Factorize. SMF_POSDEF: a matrix that is not positive definite gives
+ * SMF_ERR_SINGULAR and no factor. A positive semidefinite matrix, singular to
+ * working precision, gives SMF_OK: its zero pivots are raised to rounding
+ * level, and smf_inertia() reports them as zero eigenvalues. Check
+ * smf_inertia_t::zero where a singular matrix matters. SMF_INDEF: a singular
+ * matrix gives SMF_ERR_SINGULAR and no factor.
+ */
 SMF_C_API int  smf_factor(smf_analysis_t analysis,
                           const double*  values,
                           int            mtype,
@@ -173,6 +207,7 @@ SMF_C_API int  smf_solve(smf_analysis_t analysis,
                          int            nrhs,
                          double*        rhs,
                          int            job);
+/** Inertia of a factor; zero > 0 only for a semidefinite SMF_POSDEF factor. */
 SMF_C_API int  smf_inertia(smf_factor_t factor, smf_inertia_t* inertia);
 SMF_C_API void smf_free_analysis(smf_analysis_t* handle);
 SMF_C_API void smf_free_factor(smf_factor_t* handle);
@@ -273,6 +308,11 @@ SMF_C_API int smf_ipm_analyse(smf_ipm_session_t        session,
  *                 SMF_SCALE_AUTO or unscaled factorizations.
  * @return SMF_OK, SMF_ERR_SINGULAR, SMF_ERR_INEXACT_INERTIA,
  *         SMF_ERR_WRONG_INERTIA, SMF_ERR_INVALID_ARG, or SMF_ERR_INTERNAL.
+ *         SMF_ERR_SINGULAR: a factor with zero pivots (info->num_zero > 0);
+ *         smf_ipm_solve() accepts it. For SMF_POSDEF it means a positive
+ *         semidefinite matrix, singular to working precision; a matrix that
+ *         is not positive definite gives SMF_ERR_INTERNAL and no factor
+ *         (smf_factor() reports that case as SMF_ERR_SINGULAR).
  */
 SMF_C_API int smf_ipm_factor(smf_ipm_session_t        session,
                              int                      mtype,

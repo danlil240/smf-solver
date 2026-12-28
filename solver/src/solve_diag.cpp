@@ -41,12 +41,39 @@ bool inverse_well_conditioned(const double *L, std::ptrdiff_t f, const double *X
   return nl * nx <= kInvDiagMaxCond;
 }
 
-// FactorKeep::dinv from the D blocks in the fronts' diagonal slots, with
-// apply_inline_d's semantics: a nonzero (c, c + 1) slot starts a 2x2 block;
-// a zero or non-finite 1x1 pivot and a singular 2x2 block give 0. The 2x2
-// inverse is solve_2x2_scaled's scaled Cramer rule with the right-hand
-// side left out: [c, -b; -b, a] / det_s / s.
-void build_inline_dinv(FactorKeep &fkeep, bool usable, const RangeRunner &run = {}) {
+// One pivot's entries of FactorKeep::dinv (3 per column) and dinv_kind, with
+// apply_inline_d's semantics: a zero or non-finite 1x1 pivot and a singular
+// 2x2 block give 0. The 2x2 inverse is solve_2x2_scaled's scaled Cramer rule
+// with the right-hand side left out: [c, -b; -b, a] / det_s / s.
+inline void put_dinv_1x1(double *e, std::int8_t *kind, double d00) {
+  e[0] = (d00 == 0.0 || !is_finite_fast(d00)) ? 0.0 : 1.0 / d00;
+  e[1] = e[2] = 0.0;
+  kind[0] = 1;
+}
+
+inline void put_dinv_2x2(double *e, std::int8_t *kind, double d00, double d10, double d11) {
+  double sc = 0.0;
+  const double det_s = scaled_det_2x2(d00, d10, d11, sc);
+  if (sc == 0.0 || !std::isfinite(det_s) || det_s == 0.0) {
+    e[0] = e[1] = e[2] = 0.0;
+  } else {
+    e[0] = (d11 / sc) / det_s / sc;
+    e[1] = -(d10 / sc) / det_s / sc;
+    e[2] = (d00 / sc) / det_s / sc;
+  }
+  e[3] = e[4] = e[5] = 0.0;
+  kind[0] = 2;
+  kind[1] = 0;
+}
+
+// FactorKeep::dinv from the D blocks in the fronts' diagonal slots: a nonzero
+// (c, c + 1) slot starts a 2x2 block.
+//
+// diag_in_order: diag_entries holds this factorization's pivots in the order
+// of solve_steps (the serial engine). They carry the same D in one contiguous
+// list, so the factor, long out of the cache, is not read again.
+void build_inline_dinv(FactorKeep &fkeep, bool usable, const RangeRunner &run = {},
+                       bool diag_in_order = false) {
   if (!usable || fkeep.is_posdef || !fkeep.inline_d || fkeep.solve_steps.empty() ||
       fkeep.use_banded_spd || fkeep.factor_values.empty()) {
     fkeep.dinv.clear();
@@ -76,6 +103,31 @@ void build_inline_dinv(FactorKeep &fkeep, bool usable, const RangeRunner &run = 
     fkeep.dinv_offset[k] = off;
     off += fkeep.solve_steps[k].p;
   }
+  if (diag_in_order) {
+    LongInt covered = 0;
+    for (const DiagSolveEntry &e : fkeep.diag_entries) covered += e.tag == 2 ? 2 : 1;
+    if (covered == total) {
+      double *d = fkeep.dinv.data();
+      std::int8_t *kind = fkeep.dinv_kind.data();
+      for (const DiagSolveEntry &e : fkeep.diag_entries) {
+        if (e.tag != 2) {
+          put_dinv_1x1(d, kind, e.d00);
+          d += 3;
+          kind += 1;
+          continue;
+        }
+        if (e.d10 != 0.0) {
+          put_dinv_2x2(d, kind, e.d00, e.d10, e.d11);
+        } else {  // a zero (c, c + 1) slot reads as two 1x1 pivots
+          put_dinv_1x1(d, kind, e.d00);
+          put_dinv_1x1(d + 3, kind + 1, e.d11);
+        }
+        d += 6;
+        kind += 2;
+      }
+      return;
+    }
+  }
   const auto fill = [&fkeep](std::size_t k0, std::size_t k1) {
     for (std::size_t k = k0; k < k1; ++k) {
       const SolveStep &st = fkeep.solve_steps[k];
@@ -90,28 +142,12 @@ void build_inline_dinv(FactorKeep &fkeep, bool usable, const RangeRunner &run = 
         if (c + 1 < p) {
           const double d10 = L[(c + 1) * f + c];
           if (d10 != 0.0) {
-            const double d11 = L[(c + 1) * f + c + 1];
-            double sc = 0.0;
-            const double det_s = scaled_det_2x2(d00, d10, d11, sc);
-            double *e = d + 3 * c;
-            if (sc == 0.0 || !std::isfinite(det_s) || det_s == 0.0) {
-              e[0] = e[1] = e[2] = 0.0;
-            } else {
-              e[0] = (d11 / sc) / det_s / sc;
-              e[1] = -(d10 / sc) / det_s / sc;
-              e[2] = (d00 / sc) / det_s / sc;
-            }
-            e[3] = e[4] = e[5] = 0.0;
-            kind[c] = 2;
-            kind[c + 1] = 0;
+            put_dinv_2x2(d + 3 * c, kind + c, d00, d10, L[(c + 1) * f + c + 1]);
             c += 2;
             continue;
           }
         }
-        double *e = d + 3 * c;
-        e[0] = (d00 == 0.0 || !is_finite_fast(d00)) ? 0.0 : 1.0 / d00;
-        e[1] = e[2] = 0.0;
-        kind[c] = 1;
+        put_dinv_1x1(d + 3 * c, kind + c, d00);
         ++c;
       }
     }
@@ -122,8 +158,9 @@ void build_inline_dinv(FactorKeep &fkeep, bool usable, const RangeRunner &run = 
 
 } // namespace
 
-void finish_solve_layout(FactorKeep &fkeep, bool small_solve_kernels, const RangeRunner &run) {
-  build_inline_dinv(fkeep, small_solve_kernels, run);
+void finish_solve_layout(FactorKeep &fkeep, bool small_solve_kernels, const RangeRunner &run,
+                         bool diag_in_order) {
+  build_inline_dinv(fkeep, small_solve_kernels, run, diag_in_order);
   // No step reaches kInvDiagMinPivots: none can have a cached L11^-1 either.
   fkeep.solve_small_fronts =
       small_solve_kernels && !fkeep.solve_steps.empty() &&

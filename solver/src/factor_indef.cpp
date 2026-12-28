@@ -1,5 +1,7 @@
 #include "smf/factor_indef.hpp"
+#include "smf/solve_backward.hpp"
 #include "smf/solve_diag.hpp"
+#include "smf/solve_forward.hpp"
 #include "smf/blas_thread_guard.hpp"
 #include "smf/determinism.hpp"
 #include "smf/blocked_indef.hpp"
@@ -17,9 +19,11 @@
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace smf {
@@ -30,7 +34,263 @@ namespace {
 // scaling) of the fronts after the budget, sqrt(eps) scale as in MA57.
 constexpr double kDelayBudgetStaticTol = 1e-8;
 
-bool check_analysis_storage_bounds(const AnalysisKeep &keep) noexcept {
+// Control::zero_pivot_tol. The smallest over the columns of max |a_ij|, of a
+// symmetric matrix given by its lower triangle; columns of zeros are left out.
+double smallest_column_max(const std::vector<Int> &ptr, const std::vector<Int> &idx,
+                           const std::vector<double> &val) {
+  const std::size_t n = ptr.empty() ? 0 : ptr.size() - 1;
+  std::vector<double> col_max(n, 0.0);
+  for (std::size_t j = 0; j < n; ++j)
+    for (std::size_t p = static_cast<std::size_t>(ptr[j]); p < static_cast<std::size_t>(ptr[j + 1]); ++p) {
+      const double a = std::abs(val[p]);
+      double &r = col_max[static_cast<std::size_t>(idx[p])];
+      r = std::max(r, a);
+      col_max[j] = std::max(col_max[j], a);
+    }
+  double smallest = 0.0;
+  for (const double m : col_max)
+    if (m > 0.0 && (smallest == 0.0 || m < smallest)) smallest = m;
+  return smallest;
+}
+
+// Whether the finished factor solves A x = b for a b that has a solution
+// (A times ones), to a residual of 1e-8 |b|. (ptr, idx, val): A, permuted and
+// scaled, its lower triangle.
+bool factor_solves(const FactorKeep &fkeep, const std::vector<Int> &ptr, const std::vector<Int> &idx,
+                   const std::vector<double> &val, int threads) {
+  const std::size_t n = ptr.size() - 1;
+  // y += s A x, A given by its lower triangle
+  const auto add_product = [&](double s, const std::vector<double> &x, std::vector<double> &y) {
+    for (std::size_t j = 0; j < n; ++j)
+      for (std::size_t p = static_cast<std::size_t>(ptr[j]); p < static_cast<std::size_t>(ptr[j + 1]); ++p) {
+        const std::size_t i = static_cast<std::size_t>(idx[p]);
+        y[i] += s * val[p] * x[j];
+        if (i != j) y[j] += s * val[p] * x[i];
+      }
+  };
+  const auto max_abs = [](const std::vector<double> &v) {
+    double m = 0.0;
+    for (const double a : v) m = std::isfinite(a) ? std::max(m, std::abs(a)) : std::numeric_limits<double>::infinity();
+    return m;
+  };
+  std::vector<double> b(n, 0.0);
+  add_product(1.0, std::vector<double>(n, 1.0), b);
+  std::vector<double> x = b;
+  SolveWorkspace ws;
+  solve_forward(fkeep, x.data(), static_cast<int>(n), 1, ws, threads, /*permute=*/false);
+  const bool fused = backward_applies_diag(fkeep);
+  if (!fused) solve_diag(fkeep, x.data(), static_cast<int>(n));
+  solve_backward(fkeep, x.data(), static_cast<int>(n), 1, ws, threads, /*apply_diag=*/fused, /*permute=*/false);
+  std::vector<double> r = b;
+  add_product(-1.0, x, r);
+  return max_abs(r) <= 1e-8 * max_abs(b);
+}
+
+// An upper bound of smallest_column_max(), from a few columns: the first column
+// of a supernode without children has no entry left of its diagonal, so its
+// stored part is the whole column. Infinity when those are zero.
+double smallest_column_bound(const AnalysisKeep &keep, const std::vector<Int> &ptr,
+                             const std::vector<double> &val) {
+  double bound = std::numeric_limits<double>::infinity();
+  if (keep.child_ptr.size() != keep.supernodes.size() + 1) return bound;
+  int columns = 0;
+  for (std::size_t s = 0; s < keep.supernodes.size() && columns < 64; ++s) {
+    if (keep.child_ptr[s] != keep.child_ptr[s + 1]) continue;
+    ++columns;
+    const std::size_t j = static_cast<std::size_t>(keep.supernodes[s].col_start);
+    double m = 0.0;
+    for (std::size_t p = static_cast<std::size_t>(ptr[j]); p < static_cast<std::size_t>(ptr[j + 1]); ++p)
+      m = std::max(m, std::abs(val[p]));
+    if (m > 0.0) bound = std::min(bound, m);
+  }
+  return bound;
+}
+
+// Ranges of solve steps, in order, that hold the given fronts and all their
+// descendants: everything that was subtracted from the fronts' rows.
+std::vector<std::pair<std::size_t, std::size_t>> steps_below(const AnalysisKeep &keep, const FactorKeep &fkeep,
+                                                             const std::vector<Int> &fronts) {
+  std::vector<std::pair<LongInt, Int>> at;  // a front by where its columns start in L
+  at.reserve(fronts.size());
+  for (const Int s : fronts) at.emplace_back(fkeep.factor_col_ptr[static_cast<std::size_t>(s)], s);
+  std::sort(at.begin(), at.end());
+  std::vector<std::pair<std::size_t, Int>> last;  // step, front
+  last.reserve(at.size());
+  for (std::size_t k = 0; k < fkeep.solve_steps.size() && last.size() < at.size(); ++k) {
+    const SolveStep &step = fkeep.solve_steps[k];
+    if (step.p == 0) continue;
+    const auto it = std::lower_bound(at.begin(), at.end(), std::pair<LongInt, Int>{step.factor_offset, Int{0}});
+    if (it != at.end() && it->first == step.factor_offset) last.emplace_back(k, it->second);
+  }
+  // Every front has a step, and the steps are in postorder, so a front's
+  // descendants come right before it. Only a tree-parallel factorization's top
+  // part has them elsewhere before it.
+  const std::size_t in_order = fkeep.solve_subtrees.empty() ? fkeep.solve_steps.size()
+                                                            : static_cast<std::size_t>(fkeep.solve_top_begin);
+  std::vector<std::pair<std::size_t, std::size_t>> ranges;
+  std::vector<Int> stack;
+  for (auto it = last.rbegin(); it != last.rend(); ++it) {
+    const auto [k, s] = *it;
+    if (!ranges.empty() && k >= ranges.back().first) continue;  // a descendant of the last one
+    std::size_t count = 0;
+    stack.assign(1, s);
+    if (k >= in_order) {
+      count = k + 1;
+      stack.clear();
+    }
+    while (!stack.empty()) {
+      const std::size_t t = static_cast<std::size_t>(stack.back());
+      stack.pop_back();
+      ++count;
+      for (Int c = keep.child_ptr[t]; c < keep.child_ptr[t + 1]; ++c)
+        stack.push_back(keep.child_idx[static_cast<std::size_t>(c)]);
+    }
+    ranges.emplace_back(k + 1 - std::min(count, k + 1), k + 1);
+  }
+  std::reverse(ranges.begin(), ranges.end());
+  return ranges;
+}
+
+// Control::zero_pivot_tol: the threshold below which a second factorization
+// takes values as zero, or 0 when the finished factor needs none: it has no
+// pivot that is a rounding error and that the threshold would take as zero, or
+// the threshold would also change other tiny pivots and the factor solves as
+// it is. `keep_if_solves`: one that solves as it is stays in any case, since
+// a factor with zero pivots is an error (Control::continue_on_singular off) or
+// their count is not wanted (Control::exact_zero_pivots off). (ptr, idx, val):
+// the factored matrix, permuted and scaled.
+// `fronts`: SerialFactorStats::tiny_pivot_fronts by `bound`, a zero threshold
+// at least as large as the one returned.
+double roundoff_pivot_threshold(const AnalysisKeep &keep, const FactorKeep &fkeep,
+                                const std::vector<Int> &fronts, double bound,
+                                const std::vector<Int> &ptr, const std::vector<Int> &idx,
+                                const std::vector<double> &val,
+                                double tol, bool keep_if_solves, int threads) {
+  // Pivots at or above the threshold would stay in a second factorization. That
+  // includes a 2x2 pivot with a tiny determinant beside a huge entry, common in
+  // barrier KKT matrices: (6e-4 1e5; 1e5 -7e12) leaves 3e-3 once -7e12 is
+  // eliminated. Its 6e-4 may well be a rounding error, but at a threshold of
+  // 1e-13 no zero comes of it, only the same inertia after twice the time
+  // (kkt_nsct and hangGlider_3 at u = 1e-8).
+  const std::size_t n = ptr.size() - 1;
+
+  // The pivot at column c of a step, from the D entries inside L (a nonzero in
+  // the slot above the diagonal marks a 2x2 pivot). FactorKeep::diag() would
+  // merge the threads' lists here.
+  const auto pivot_at = [](const SolveStep &step, const double *L, std::size_t c) {
+    const std::size_t f = static_cast<std::size_t>(step.f);
+    DiagSolveEntry e;
+    e.tag = 1;
+    e.d00 = L[c * f + c];
+    if (c + 1 < static_cast<std::size_t>(step.p) && L[(c + 1) * f + c] != 0.0) {
+      e.tag = 2;
+      e.d10 = L[(c + 1) * f + c];
+      e.d11 = L[(c + 1) * f + c + 1];
+    }
+    return e;
+  };
+
+  // Whether a tiny pivot at the zero threshold `below` is a rounding error that
+  // it would take as zero (found), and whether one is not a rounding error
+  // (others). Stops once both are known; `first`: only looks for the first, in
+  // the steps that matter for `fronts`.
+  bool found = false, others = false;
+  const auto scan = [&](double below, bool first) {
+    found = others = false;
+    const std::vector<std::pair<std::size_t, std::size_t>> ranges =
+        first ? steps_below(keep, fkeep, fronts)
+              : std::vector<std::pair<std::size_t, std::size_t>>{{0, fkeep.solve_steps.size()}};
+    // Only the rows of tiny pivots are needed: a pass over the row lists and
+    // few entries of L, not over the whole factor.
+    // terms: |a_ii| plus the magnitudes of all that was subtracted from it,
+    // so the rounding error of the entry (i, j) is about
+    // eps sqrt(terms_i terms_j). error: what pivots that are rounding errors
+    // subtracted from it, which is an error in full. Both are complete for a
+    // row once the steps before its own are done.
+    struct Row { double terms = 0.0, error = 0.0; };
+    std::vector<Row> wanted;
+    std::vector<Int> slot(n, Int{-1});  // row -> wanted
+    const auto want = [&](Int row) {
+      const std::size_t j = static_cast<std::size_t>(row);
+      slot[j] = static_cast<Int>(wanted.size());
+      wanted.push_back({});
+      for (std::size_t p = static_cast<std::size_t>(ptr[j]); p < static_cast<std::size_t>(ptr[j + 1]); ++p)
+        if (static_cast<std::size_t>(idx[p]) == j) wanted.back().terms = std::abs(val[p]);
+    };
+    const auto for_steps = [&](const auto &visit) {
+      for (const auto &[begin, end] : ranges)
+        for (std::size_t k = begin; k < end; ++k) visit(k);
+    };
+    for_steps([&](std::size_t k) {
+      const SolveStep &step = fkeep.solve_steps[k];
+      const Int *rows = fkeep.solve_row_indices.data() + step.row_offset;
+      const double *L = fkeep.factor_values.data() + step.factor_offset;
+      for (std::size_t c = 0; c < static_cast<std::size_t>(step.p);) {
+        const DiagSolveEntry e = pivot_at(step, L, c);
+        const std::size_t width = e.tag == 2 ? 2 : 1;
+        if (tiny_pivot(e, below, tol))
+          for (std::size_t i = c; i < c + width; ++i) want(rows[i]);
+        c += width;
+      }
+    });
+    std::vector<std::pair<std::size_t, Row *>> hits;  // wanted rows by position in the step
+    for_steps([&](std::size_t k) {
+      if (found && (first || others)) return;
+      const SolveStep &step = fkeep.solve_steps[k];
+      const Int *rows = fkeep.solve_row_indices.data() + step.row_offset;
+      const double *L = fkeep.factor_values.data() + step.factor_offset;
+      const std::size_t f = static_cast<std::size_t>(step.f);
+      hits.clear();
+      for (std::size_t i = 0; i < f; ++i) {
+        const Int w = slot[static_cast<std::size_t>(rows[i])];
+        if (w >= 0) hits.emplace_back(i, &wanted[static_cast<std::size_t>(w)]);
+      }
+      if (hits.empty()) return;
+      for (std::size_t c = 0; c < static_cast<std::size_t>(step.p);) {
+        const DiagSolveEntry e = pivot_at(step, L, c);
+        const std::size_t width = e.tag == 2 ? 2 : 1;
+        bool roundoff = false;
+        if (tiny_pivot(e, below, tol)) {
+          const Row &r0 = wanted[static_cast<std::size_t>(slot[static_cast<std::size_t>(rows[c])])];
+          const double e0 = tol * r0.terms + 2.0 * r0.error;
+          if (e.tag != 2) {
+            roundoff = std::abs(e.d00) < e0;
+          } else {
+            const Row &r1 = wanted[static_cast<std::size_t>(slot[static_cast<std::size_t>(rows[c + 1])])];
+            const double e1 = tol * r1.terms + 2.0 * r1.error;
+            roundoff = std::abs(e.d00 * e.d11 - e.d10 * e.d10) <
+                       e0 * std::abs(e.d11) + e1 * std::abs(e.d00) + 2.0 * std::abs(e.d10) * std::sqrt(e0 * e1);
+          }
+          if (!roundoff)
+            others = true;
+          else if (vanishing_pivot(e, below))
+            found = true;
+        }
+        const double *l0 = L + c * f;
+        const double *l1 = l0 + f;
+        c += width;
+        if (width == 1 && e.d00 == 0.0) continue;
+        for (const auto &[i, row] : hits) {
+          if (i < c) continue;
+          const double t = width == 1 ? l0[i] * l0[i] * std::abs(e.d00)
+                                      : std::abs(l0[i] * (e.d00 * l0[i] + e.d10 * l1[i])) +
+                                            std::abs(l1[i] * (e.d10 * l0[i] + e.d11 * l1[i]));
+          row->terms += t;
+          if (roundoff) row->error += t;
+        }
+      }
+    });
+  };
+  // A larger threshold finds at least as many: none at the bound, none at all.
+  scan(bound, true);
+  if (!found) return 0.0;
+  const double threshold = tol * smallest_column_max(ptr, idx, val);
+  scan(threshold, keep_if_solves);
+  if (!found || ((others || keep_if_solves) && factor_solves(fkeep, ptr, idx, val, threads))) return 0.0;
+  return threshold;
+}
+
+bool check_analysis_storage_bounds(const AnalysisKeep &keep, LongInt max_entries) noexcept {
   LongInt total_predicted = 0;
   const std::size_t ns = keep.supernodes.size();
   if (ns > 0 && keep.front_row_ptr.size() < ns + 1) return false;
@@ -42,11 +302,11 @@ bool check_analysis_storage_bounds(const AnalysisKeep &keep) noexcept {
       return false;
     }
     LongInt panel_elems = 0;
-    if (!checked_storage_elements(f, p, panel_elems)) {
+    if (!checked_storage_elements(f, p, panel_elems, max_entries)) {
       return false;
     }
     if (!checked_add_i64(total_predicted, panel_elems, total_predicted) ||
-        total_predicted > kMaxFactorStorageEntries) {
+        total_predicted > max_entries) {
       return false;
     }
   }
@@ -353,10 +613,15 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const CscLower &updated,
   return factor_indef(keep, values, ctrl, info, fkeep, ws, work_limit, early);
 }
 
-FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
-                          const Control &ctrl, Info &info,
-                          FactorKeep &fkeep, NumericWorkspace &ws, double work_limit,
-                          const EarlyWorkStop &early) {
+namespace {
+
+// One factorization. `zero_below` > 0: the zero threshold (Control::
+// zero_pivot_tol's second factorization); else *next_zero_below receives the
+// one a second factorization should use, 0 for none.
+FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &values,
+                               const Control &ctrl, Info &info,
+                               FactorKeep &fkeep, NumericWorkspace &ws, double work_limit,
+                               const EarlyWorkStop &early, double zero_below, double *next_zero_below) {
   const auto t0 = std::chrono::steady_clock::now();
   phase_mark("fi_entry");
   // The last lean factorization into this FactorKeep set up the same analysis:
@@ -381,6 +646,7 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
   info.posdef_lapack_fronts = 0;
   info.top_part_fronts = 0;
   info.parallel_assembly_fronts = 0;
+  info.blas_team_fronts = 0;
   info.top_priority_from_realized = 0;
   info.top_part_queue_pops = 0;
   info.threads_used = 1;
@@ -404,7 +670,8 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
   // (CallBlasGuard).
   const CallBlasGuard call_blas(ctrl);
 
-  if (!check_analysis_storage_bounds(keep)) {
+  if (!check_analysis_storage_bounds(
+          keep, std::min(ctrl.max_factor_entries, kMaxFactorStorageEntries))) {
     fkeep.factor_values.clear();
     fkeep.status = FactorStatus::Singular;
     info.factor_status = FactorStatus::Singular;
@@ -636,7 +903,8 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
     }
   }
   const double eff_small =
-      (matrix_max_abs > 0.0 && matrix_max_abs < ctrl.small_pivot)
+      zero_below > 0.0 ? zero_below
+      : (matrix_max_abs > 0.0 && matrix_max_abs < ctrl.small_pivot)
           ? (ctrl.small_pivot * matrix_max_abs)
           : ctrl.small_pivot;
 
@@ -653,6 +921,11 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
     const double budget_static_pivot =
         ctrl.delay_budget >= 0 ? kDelayBudgetStaticTol * matrix_max_abs : 0.0;
     phase_mark("fi_call");
+    ws.tiny_pivot_below =
+        next_zero_below != nullptr
+            ? ctrl.zero_pivot_tol *
+                  std::min(matrix_max_abs, smallest_column_bound(keep, ap_col_ptr, ws.perm_values))
+            : 0.0;
     const ErrorCode err = multifrontal_factor_serial(
         keep, ap_col_ptr.data(), ap_row_idx.data(), ws.perm_values.data(), ctrl,
         eff_small, static_pivot, fallback_static_pivot, budget_static_pivot, /*posdef=*/false,
@@ -673,7 +946,7 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
       info.front_work = static_cast<double>(st.front_work);
       info.parallel_subtrees = st.parallel_subtrees;
       info.top_part_fronts = st.top_part_fronts;
-      info.top_part_queue_pops = st.top_part_queue_pops; info.parallel_assembly_fronts = st.parallel_assembly_fronts; info.top_priority_from_realized = st.top_priority_from_realized;
+      info.top_part_queue_pops = st.top_part_queue_pops; info.parallel_assembly_fronts = st.parallel_assembly_fronts; info.blas_team_fronts = st.blas_team_fronts; info.top_priority_from_realized = st.top_priority_from_realized;
       info.threads_used = st.threads_used;
       info.solve_layout_reused = st.solve_layout_reused;
       info.two_by_two_pivots = st.two_by_two_pivots;
@@ -701,7 +974,7 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
       info.parallel_subtrees = st.parallel_subtrees;
       info.top_tile_fronts = st.top_tile_fronts;
     info.top_part_fronts = st.top_part_fronts;
-    info.top_part_queue_pops = st.top_part_queue_pops; info.parallel_assembly_fronts = st.parallel_assembly_fronts; info.top_priority_from_realized = st.top_priority_from_realized;
+    info.top_part_queue_pops = st.top_part_queue_pops; info.parallel_assembly_fronts = st.parallel_assembly_fronts; info.blas_team_fronts = st.blas_team_fronts; info.top_priority_from_realized = st.top_priority_from_realized;
     info.threads_used = st.threads_used;
     info.solve_layout_reused = st.solve_layout_reused;
     info.two_by_two_pivots = st.two_by_two_pivots;
@@ -740,7 +1013,7 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
     info.parallel_subtrees = st.parallel_subtrees;
     info.top_tile_fronts = st.top_tile_fronts;
     info.top_part_fronts = st.top_part_fronts;
-    info.top_part_queue_pops = st.top_part_queue_pops; info.parallel_assembly_fronts = st.parallel_assembly_fronts; info.top_priority_from_realized = st.top_priority_from_realized;
+    info.top_part_queue_pops = st.top_part_queue_pops; info.parallel_assembly_fronts = st.parallel_assembly_fronts; info.blas_team_fronts = st.blas_team_fronts; info.top_priority_from_realized = st.top_priority_from_realized;
     info.threads_used = st.threads_used;
     info.solve_layout_reused = st.solve_layout_reused;
     info.two_by_two_pivots = st.two_by_two_pivots;
@@ -762,6 +1035,20 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
     info.arena_peak_bytes = static_cast<long>(
         (ws.cb_values.capacity() + ws.kernel_work.capacity()) *
         sizeof(double));
+
+    if (next_zero_below != nullptr && ctrl.zero_pivot_tol > 0.0 && !(ctrl.static_pivot_tol > 0.0) &&
+        st.static_pivots == 0 && !st.tiny_pivot_fronts.empty()) {
+      // As the solve phase: small factors and the deterministic mode, one thread.
+      const int solve_threads =
+          !deterministic_mode(ctrl) &&
+                  static_cast<int64_t>(fkeep.factor_values.used()) >= ctrl.solve_parallel_min_entries
+              ? ctrl.num_threads
+              : 1;
+      *next_zero_below =
+          roundoff_pivot_threshold(keep, fkeep, st.tiny_pivot_fronts, ws.tiny_pivot_below, ap_col_ptr, ap_row_idx,
+                                   ws.perm_values, ctrl.zero_pivot_tol,
+                                   !ctrl.continue_on_singular || !ctrl.exact_zero_pivots, solve_threads);
+    }
 
     ++ws.warmup_calls;
     phase_mark("fi_end");
@@ -886,6 +1173,27 @@ FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
                     ? ErrorCode::Success
                     : ErrorCode::SingularMatrix;
   return fkeep.status;
+}
+
+} // namespace
+
+FactorStatus factor_indef(const AnalysisKeep &keep, const FactorValues &values,
+                          const Control &ctrl, Info &info,
+                          FactorKeep &fkeep, NumericWorkspace &ws, double work_limit,
+                          const EarlyWorkStop &early) {
+  double zero_below = 0.0;
+  info.roundoff_refactors = 0;
+  const FactorStatus st =
+      factor_indef_pass(keep, values, ctrl, info, fkeep, ws, work_limit, early, 0.0, &zero_below);
+  if (!(zero_below > 0.0)) return st;
+  const double first_seconds = info.factor_seconds;
+  Control again = ctrl;
+  again.small_pivot = std::max(ctrl.small_pivot, ctrl.zero_pivot_tol);  // the 2x2 determinant test
+  const FactorStatus st2 = factor_indef_pass(keep, values, again, info, fkeep, ws, work_limit, early,
+                                             std::max(ctrl.small_pivot, zero_below), nullptr);
+  info.factor_seconds += first_seconds;
+  info.roundoff_refactors = 1;
+  return st2;
 }
 
 double delay_free_kernel_flops(const AnalysisKeep &keep) {

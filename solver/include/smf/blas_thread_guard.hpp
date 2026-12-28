@@ -236,6 +236,13 @@ int call_blas_threads(const Control &ctrl) noexcept;
 /// count, all cores by default) restored on return. At more than one thread
 /// it also applies Control::mkl_blocktime_ms. Nested guards (per-front
 /// shares, serial BLAS in subtrees and tiles) work inside it as before.
+///
+/// Deterministic mode also holds a BlasSerialPinScope: a process-wide count
+/// (OpenBLAS) stays at 1 until the last overlapping deterministic call ends.
+/// With the guard alone, the call that began first put the application's
+/// count back when it ended, and a call still running on another thread went
+/// on with threaded BLAS, whose last bits differ. Other smf calls that
+/// overlap with a deterministic one run on serial BLAS meanwhile.
 class CallBlasGuard {
 public:
     explicit CallBlasGuard(const Control &ctrl) noexcept;
@@ -243,6 +250,7 @@ public:
     CallBlasGuard& operator=(const CallBlasGuard&) = delete;
 
 private:
+    std::optional<BlasSerialPinScope> pin_;  // outlives guard_
     std::optional<BlasThreadGuard> guard_;
 };
 

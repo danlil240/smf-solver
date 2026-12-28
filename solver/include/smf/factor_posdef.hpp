@@ -2,6 +2,8 @@
 #include "smf/analysis.hpp"
 #include "smf/control.hpp"
 #include "smf/factor_store.hpp"
+#include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -26,6 +28,29 @@ struct DiagSolveEntry {
   double d11 = 0.0;
 };
 
+/// A nonzero 1x1 pivot below `below`, or a 2x2 pivot whose entries are all
+/// below it or whose determinant is below `tol` relative to them.
+inline bool tiny_pivot(const DiagSolveEntry &e, double below, double tol) {
+  if (e.tag != 2) return e.d00 != 0.0 && std::abs(e.d00) < below;
+  const double s = std::max(std::max(std::abs(e.d00), std::abs(e.d10)), std::abs(e.d11));
+  return s < below || std::abs((e.d00 / s) * (e.d11 / s) - (e.d10 / s) * (e.d10 / s)) < tol;
+}
+
+/// |d00| of a 1x1 pivot; of a 2x2 pivot, what is left of it once its largest
+/// entry is eliminated: |determinant| / that entry.
+inline double pivot_remainder(const DiagSolveEntry &e) {
+  if (e.tag != 2) return std::abs(e.d00);
+  const double s = std::max(std::max(std::abs(e.d00), std::abs(e.d10)), std::abs(e.d11));
+  return std::abs((e.d00 / s) * (e.d11 / s) - (e.d10 / s) * (e.d10 / s)) * s;
+}
+
+/// Whether a factorization with the zero threshold `below` would take the
+/// pivot, or part of it, as zero; false for a pivot that is zero already.
+inline bool vanishing_pivot(const DiagSolveEntry &e, double below) {
+  if (e.tag != 2 && e.d00 == 0.0) return false;
+  return pivot_remainder(e) < below;
+}
+
 struct SolveStep {
   LongInt row_offset = 0;
   LongInt factor_offset = 0;
@@ -40,6 +65,7 @@ struct SolveWorkspace;
 /// Result of SPD or indefinite multifrontal factorization.
 struct SlackFactor;
 struct ScalarFactor; // scalar_ldlt.hpp
+struct SkipTrialFallback; // analysis.hpp
 
 struct FactorKeep {
   /// A factorization through the analysis' slack plan (slack_elimination.hpp):
@@ -219,8 +245,13 @@ struct FactorKeep {
   std::vector<double> delay_scale;
   /// The backward error of the accuracy probe (scale_on_delay_probe) when
   /// delay_scale was fresh; a later factor with it must stay close. -1:
-  /// none recorded (reuse off, or a factor with zero pivots).
+  /// none recorded (measured only when a kept scale failed its probe, and
+  /// kept only when the fresh one was well past the probe's cap too).
   double delay_omega = -1.0;
+  /// Every row's largest entry under delay_scale in the factorization that
+  /// last passed its accuracy probe (or set delay_omega): no further probe
+  /// while they stay close. Empty: none has passed yet.
+  std::vector<double> delay_row_max;
   /// delay_scale empty: the zero pattern of the values that had no
   /// matching scaling (another pattern is tried again).
   std::uint64_t delay_signature = 0;
@@ -230,6 +261,11 @@ struct FactorKeep {
   /// Control::scale_on_delay_carry starts from a new matching scaling
   /// without a try (delay_scale is empty).
   bool delay_next = false;
+  /// Control::skip_trial_fallback in deterministic mode: what the
+  /// factorizations of the analysis skip_fallback_analysis (serial) into this
+  /// FactorKeep found out. It may own the analysis `analysis` points to.
+  std::shared_ptr<SkipTrialFallback> skip_fallback;
+  std::uint64_t skip_fallback_analysis = 0;
   // keep the analysis tree for the solve phase
   const AnalysisKeep *analysis = nullptr;
 };

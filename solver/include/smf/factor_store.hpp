@@ -28,9 +28,13 @@
 namespace smf {
 
 // Reserved address space committed on demand (src/vm_reserve.cpp).
-// vm_reserve: nullptr on failure, or when SMF_TEST_STORE_FAIL_RESERVE=1 (read
-// on every call; a test hook for the fallback path).
+// vm_reserve: nullptr on failure, or when SMF_TEST_STORE_FAIL_RESERVE=1 or
+// bytes > SMF_TEST_STORE_MAX_RESERVE (read on every call; test hooks for the
+// fallback paths).
 void *vm_reserve(std::size_t bytes) noexcept;
+// malloc for a slice's private memory: nullptr on failure, or for a block of at
+// least SMF_TEST_STORE_FAIL_PRIVATE bytes (tests).
+void *private_alloc(std::size_t bytes) noexcept;
 bool vm_commit(void *p, std::size_t bytes) noexcept;  // p, bytes: multiples of vm_page()
 void vm_decommit(void *p, std::size_t bytes) noexcept;
 // Bytes vm_decommit has released since process start (tests, diagnostics).
@@ -95,7 +99,7 @@ private:
 
   bool detach(std::size_t n) {
     const std::size_t cap = std::max<std::size_t>(2 * n, 64);
-    T *p = static_cast<T *>(std::malloc(cap * sizeof(T)));
+    T *p = static_cast<T *>(private_alloc(cap * sizeof(T)));
     if (p == nullptr) return false;
     if (size_ > 0) std::memcpy(p, base_, size_ * sizeof(T));
     // The rest reads as zeros, as fresh committed pages and std::vector's
@@ -151,6 +155,8 @@ public:
     std::swap(range_bytes_, o.range_bytes_);
     std::swap(stride_, o.stride_);
     std::swap(cap_, o.cap_);
+    std::swap(full_cap_, o.full_cap_);
+    std::swap(full_floor_, o.full_floor_);
     std::swap(requested_, o.requested_);
     std::swap(floor_, o.floor_);
     slices_.swap(o.slices_);
@@ -167,7 +173,17 @@ public:
   // and reuse its committed pages instead of detaching to fresh private
   // memory each time (qcqp1000-2c: 1M entries predicted, 32M realized, +8%
   // factor time). Another request (a new analysis) starts from its own size.
-  bool reserve_slices(int slices, std::size_t slice_capacity) {
+  //
+  // `allow_less`: slice_capacity is a generous guess (the engine's: four
+  // times the predicted factor), not a need. A range is then taken only if
+  // 3/4 of slice_capacity stays free besides, for the contribution blocks and
+  // everything else the process allocates. Where the address space is limited
+  // (ulimit -v, a batch system's limit) and that fails, smaller shares are
+  // tried: the size the slices reached before, if known, then steps of 3/4
+  // down to an eighth. Below that (half the predicted factor) the threads
+  // with the largest fronts outgrow their share and copy it to private
+  // memory with the range still held, which needs more than no range at all.
+  bool reserve_slices(int slices, std::size_t slice_capacity, bool allow_less = false) {
     const int k = std::max(1, slices);
     // Outgrowth counts only for the request it happened under: a slice still
     // detached from another analysis says nothing about this one.
@@ -178,7 +194,10 @@ public:
       requested_ = slice_capacity;
     }
     slice_capacity = std::max(slice_capacity, floor_);
-    if (base_ != nullptr && k == static_cast<int>(slices_.size()) && slice_capacity == cap_) {
+    // A reduced reservation is kept too, until a slice outgrows it.
+    const bool same = slice_capacity == cap_ ||
+                      (allow_less && slice_capacity == full_cap_ && floor_ == full_floor_);
+    if (base_ != nullptr && k == static_cast<int>(slices_.size()) && same) {
       for (std::size_t t = 0; t < slices_.size(); ++t) {
         auto &s = slices_[t];
         if (s.detached_) {
@@ -191,13 +210,16 @@ public:
       return true;
     }
     reset();
-    cap_ = slice_capacity;
-    const std::size_t g = vm_granule();
-    const std::size_t share = (std::max<std::size_t>(slice_capacity, 1) * sizeof(T) + g - 1) / g * g;
-    stride_ = share / sizeof(T);
     slices_.assign(static_cast<std::size_t>(k), FactorSlice<T>{});
-    range_bytes_ = share * static_cast<std::size_t>(k);
-    void *p = vm_reserve(range_bytes_);
+    const std::size_t spare = allow_less ? slice_capacity / 4 * 3 * sizeof(T) : 0;
+    void *p = reserve_range(k, slice_capacity, spare);
+    if (p == nullptr && allow_less) {
+      if (floor_ > 0 && floor_ < slice_capacity) p = reserve_range(k, floor_, spare);
+      for (std::size_t c = slice_capacity / 4 * 3; p == nullptr && c > slice_capacity / 8; c = c / 4 * 3)
+        p = reserve_range(k, c, spare);
+      full_cap_ = slice_capacity;
+      full_floor_ = floor_;
+    }
     if (p == nullptr) {
       range_bytes_ = 0;
       for (auto &s : slices_) s.cap_ = 0;  // every grow detaches
@@ -222,14 +244,15 @@ public:
     return std::none_of(slices_.begin(), slices_.end(), [](const auto &s) { return s.detached_; });
   }
 
-  // One contiguous slice holding every slice's values in slice order.
+  // One contiguous slice holding every slice's values in slice order. Out of
+  // memory: std::bad_alloc, the slices unchanged.
   void regather() {
     const std::size_t total = used();
     const std::size_t requested = requested_;
     const std::size_t floor = std::max(floor_, outgrown());
     FactorStore out;
     if (!out.reserve_slices(1, total)) { /* private memory: still one slice */ }
-    out.slice(0).grow(total);
+    grow_or_throw(out.slices_[0], total);
     std::size_t at = 0;
     for (const auto &s : slices_) {
       if (s.size_ > 0) std::memcpy(out.slice(0).data() + at, s.base_, s.size_ * sizeof(T));
@@ -272,7 +295,7 @@ public:
   void assign(std::size_t n, const T &v) {
     if (!(base_ != nullptr && slices_.size() == 1 && cap_ >= n)) reserve_slices(1, n);
     else slices_[0].size_ = 0;
-    slices_[0].grow(n);
+    grow_or_throw(slices_[0], n);
     std::fill(slices_[0].base_, slices_[0].base_ + n, v);
   }
   template <class F> void for_each_used(F &&f) const {
@@ -326,14 +349,14 @@ public:
   void resize(std::size_t n) {
     one_slice();
     if (slices_.empty()) reserve_slices(1, n);
-    slices_[0].grow(n);
+    grow_or_throw(slices_[0], n);
   }
   void push_back(const T &v) {
     one_slice();
     if (slices_.empty()) reserve_slices(1, 0);
     FactorSlice<T> &s = slices_[0];
     const std::size_t n = s.size_;
-    s.grow(n + 1);
+    grow_or_throw(s, n + 1);
     s.base_[n] = v;
   }
   template <class It> void insert(const T *pos, It first, It last) {
@@ -343,7 +366,7 @@ public:
     FactorSlice<T> &s = slices_[0];
     const std::size_t n = s.size_;
     const std::size_t k = static_cast<std::size_t>(std::distance(first, last));
-    s.grow(n + k);
+    grow_or_throw(s, n + k);
     std::copy(first, last, s.base_ + n);
   }
   // One slice holding exactly these values (hand-built factors in tests).
@@ -380,6 +403,21 @@ public:
   }
 
 private:
+  // Reserves k shares of `capacity` elements and sets the layout for them
+  // (also on failure: nullptr), only if `spare` bytes more are free.
+  void *reserve_range(int k, std::size_t capacity, std::size_t spare) noexcept {
+    const std::size_t g = vm_granule();
+    const std::size_t share = (std::max<std::size_t>(capacity, 1) * sizeof(T) + g - 1) / g * g;
+    cap_ = capacity;
+    stride_ = share / sizeof(T);
+    range_bytes_ = share * static_cast<std::size_t>(k);
+    if (spare > 0) {
+      void *const probe = vm_reserve(range_bytes_ + spare);
+      if (probe == nullptr) return nullptr;
+      vm_release(probe, range_bytes_ + spare);
+    }
+    return vm_reserve(range_bytes_);
+  }
   // Reservation floor from slices that outgrew theirs: the largest size such
   // a slice reached this factorization (or in its trim window), plus a quarter.
   std::size_t outgrown() const noexcept {
@@ -391,13 +429,16 @@ private:
     }
     return n == 0 ? 0 : n + n / 4;
   }
+  static void grow_or_throw(FactorSlice<T> &s, std::size_t n) {
+    if (!s.grow(n)) throw std::bad_alloc();
+  }
   void one_slice() {
     if (slices_.size() > 1) regather();
   }
   FactorStore &set(const T *first, const T *last) {
     const std::size_t n = static_cast<std::size_t>(last - first);
     reserve_slices(1, n);
-    slices_[0].grow(n);
+    grow_or_throw(slices_[0], n);
     if (n > 0) std::memcpy(slices_[0].base_, first, n * sizeof(T));
     return *this;
   }
@@ -409,6 +450,8 @@ private:
     range_bytes_ = 0;
     stride_ = 0;
     cap_ = 0;
+    full_cap_ = 0;
+    full_floor_ = 0;
   }
   void copy_from(const FactorStore &o) {
     if (o.slices_.empty()) return;
@@ -418,7 +461,10 @@ private:
         if (src.detached_) {  // keep it private: its offset is not the range's
           slices_[t].cap_ = 0;
         }
-        slices_[t].grow(src.size_);
+        if (!slices_[t].grow(src.size_)) {
+          reset();  // a copy constructor that throws runs no destructor
+          throw std::bad_alloc();
+        }
         if (src.size_ > 0) std::memcpy(slices_[t].base_, src.base_, src.size_ * sizeof(T));
       }
       requested_ = o.requested_;
@@ -430,7 +476,7 @@ private:
     // data() (the factor's offsets were taken there; the gaps read as zeros).
     slices_.assign(1, FactorSlice<T>{});
     const std::size_t extent = o.size();
-    if (!slices_[0].grow(extent)) throw std::bad_alloc();
+    grow_or_throw(slices_[0], extent);
     for (std::size_t t = 0; t < o.slices_.size(); ++t) {
       const auto &src = o.slices_[t];
       if (src.size_ == 0) continue;
@@ -445,6 +491,8 @@ private:
   std::size_t range_bytes_ = 0;
   std::size_t stride_ = 0;  // elements between slice starts
   std::size_t cap_ = 0;     // elements per slice (as reserved)
+  std::size_t full_cap_ = 0;    // the capacity refused, if the range is a reduced one
+  std::size_t full_floor_ = 0;  // and floor_ then
   std::size_t requested_ = 0;  // slice capacity last asked of reserve_slices
   std::size_t floor_ = 0;      // realized-size floor for that request (outgrown())
   std::vector<FactorSlice<T>> slices_;

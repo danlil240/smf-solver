@@ -556,6 +556,7 @@ int call_blas_threads(const Control &ctrl) noexcept {
 }
 
 CallBlasGuard::CallBlasGuard(const Control &ctrl) noexcept {
+    if (deterministic_mode(ctrl)) pin_.emplace();
     const int n = call_blas_threads(ctrl);
     if (n > 0) guard_.emplace(n, n > 1 ? ctrl.mkl_blocktime_ms : -1);
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "smf/types.hpp"
+#include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
 #include "smf/etree.hpp"
 #include "smf/supernode.hpp"
@@ -8,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <vector>
 
@@ -23,12 +25,16 @@ inline std::uint64_t next_analysis_serial() noexcept {
 struct SlackPlan;  // slack_elimination.hpp
 class ScalarLdlt;  // scalar_ldlt.hpp
 
+struct SkipTrialFallback;
+
 struct AnalysisKeep {
     /// Identifies this analysis (a copy is the same analysis): FactorKeep
     /// state tied to an analysis (FactorKeep::delay_analysis) compares it,
     /// never an address that a later analysis could reuse.
     std::uint64_t            serial = next_analysis_serial();
     CscLower                 cleaned;           ///< cleaned input (from check_matrix)
+    // The orig_* arrays are empty when input_clean: the input then has the
+    // layout of cleaned, and orig_to_perm_idx maps its entries.
     std::vector<Int>         orig_col_ptr;      ///< original input col_ptr for pattern validation
     std::vector<Int>         orig_row_idx;      ///< original input row_idx for pattern validation
     std::vector<Int>         orig_to_clean_idx; ///< map: original entry k -> slot in cleaned (-1 if out of range)
@@ -83,6 +89,13 @@ struct AnalysisKeep {
     /// (Info::matching_trial_skipped): factor() may arm the scale-on-delay
     /// rescue below kWeakPivotRatio (Control::skip_trial_rescue_ratio).
     bool                     matching_trial_skipped = false;
+    /// Control::skip_trial_fallback: set when the trial was skipped under
+    /// it, null otherwise. Shared by copies of this keep.
+    std::shared_ptr<SkipTrialFallback> skip_fallback;
+  /// A matching trial given up while its worker thread was inside a step
+  /// that cannot be interrupted (num_threads > 1): the worker finishes the
+  /// step on memory of its own and ends. Joined by the destructor.
+  std::shared_ptr<void> abandoned_trial;
     /// The base AMD flops per row the gate decided on (Info::
     /// matching_gate_flops_per_row); 0 when it was not evaluated.
     double                   matching_gate_flops_per_row = 0.0;
@@ -146,6 +159,26 @@ struct AnalysisKeep {
             static_cast<std::size_t>(cpr_ptr[t]),
             static_cast<std::size_t>(cpr_ptr[t + 1] - cpr_ptr[t]));
     }
+};
+
+/// What factor() found out about an analysis whose matching trial was
+/// skipped (Control::skip_trial_fallback): decided at most once. The
+/// analysis' own (AnalysisKeep::skip_fallback) serves every factorization of
+/// it; in deterministic mode each FactorKeep has one (its `owed` and
+/// `control` unused), so that no result depends on which came first.
+struct SkipTrialFallback {
+    std::mutex mutex;
+    bool decided = false;
+    int  confirmed_zeros = -1;  // zero pivots left under an exact matching scaling; -1: none
+    std::uint64_t confirmed_values = 0;  // a hash of the values they were found on
+    /// The fallback alone allowed the skip (pivot_u or the flops per row lie
+    /// outside the plain gate's bounds): a factor() that cannot run it makes
+    /// up for the trial first.
+    bool owed = false;
+    Control control;  // the analysis' own, for the new analysis
+    /// The analysis with the trial's matching ordering; null while not
+    /// decided, or when the trial kept the base ordering.
+    std::shared_ptr<const AnalysisKeep> analysis;
 };
 
 } // namespace smf

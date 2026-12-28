@@ -26,7 +26,8 @@ double scale_on_delay_probe(const AnalysisKeep &ak, std::span<const double> clea
 /// Whether a factor with a kept scale stands, given its probe error and the
 /// one recorded when the scale was fresh (negative: none recorded): at most
 /// 10x the fresh error (taken as at least 1e-14, below which the probe
-/// measures rounding) and at most 1e-9. A NaN fails.
+/// measures rounding) and, unless the fresh error itself lies in
+/// (1e-8, 1e-6], at most 1e-9. A NaN fails.
 bool scale_on_delay_reuse_passes(double probe_omega, double fresh_omega);
 
 /// Main solver class.
@@ -74,7 +75,10 @@ public:
   /// @param fkeep  output: factorization result
   /// @returns FactorStatus::Success, NotPositiveDefinite, or Singular;
   ///          InertiaExceeded when ctrl.max_negative_pivots was exceeded
-  ///          (the factor is then unusable and solve() refuses it)
+  ///          (the factor is then unusable and solve() refuses it). Out of
+  ///          memory: Singular with info.status == ErrorCode::AllocationError;
+  ///          fkeep then holds no factor, and the workspace's memory is freed.
+  ///          Both can be used again.
   FactorStatus factor(const AnalysisKeep &ak, const Control &ctrl, Info &info,
                       FactorKeep &fkeep) const;
 

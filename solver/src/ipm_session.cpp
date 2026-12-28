@@ -40,7 +40,9 @@ ErrorCode IpmSession::analyse(const CscLower& pattern, std::span<const double> v
   // IpmSession does its own re-analysis and checks fk_.analysis == ak_
   // identity; Solver::factor's RealizedDelays re-analysis would swap the
   // analysis behind its back, so the session always runs Predicted.
+  // Control::skip_trial_fallback would do the same.
   ctrl_.matching_trigger = MatchingTrigger::Predicted;
+  ctrl_.skip_trial_fallback = false;
   ipm_ = ipm;
   factor_ctrl_ = ctrl_;
   factor_scale_.clear();
@@ -155,6 +157,7 @@ bool IpmSession::restart(const Control& ctrl) {
   stats_ = IpmStats{};
   ctrl_ = ctrl;
   ctrl_.matching_trigger = MatchingTrigger::Predicted;  // see analyse()
+  ctrl_.skip_trial_fallback = false;
   factor_ctrl_ = ctrl_;
   factor_scale_.clear();
   expected_neg_.reset();
@@ -419,6 +422,7 @@ bool IpmSession::try_scalar() {
   // The values in the cleaned pattern's order (duplicates summed).
   if (ak_->orig_to_clean_idx.empty()) {
     scalar_values_.assign(mat_.values.begin(), mat_.values.end());
+    for (double& v : scalar_values_) v = 0.0 + v;  // -0.0 becomes 0.0, as in the sums below
   } else {
     scalar_values_.assign(A.row_idx.size(), 0.0);
     for (std::size_t k = 0; k < mat_.values.size(); ++k)
@@ -935,7 +939,10 @@ int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
 }
 
 InertiaCounts IpmSession::inertia() const {
-  if (last_spd_ok_) return InertiaCounts{static_cast<int>(mat_.n), 0, 0};
+  // SPD: pivots raised from rounding level (Control::posdef_pivot_tol) are
+  // zero eigenvalues.
+  if (last_spd_ok_)
+    return InertiaCounts{static_cast<int>(mat_.n) - info_.static_pivots, 0, info_.static_pivots};
   return InertiaCounts{info_.num_positive, info_.num_negative, info_.num_zero};
 }
 
@@ -946,6 +953,7 @@ bool IpmSession::row_is_constraint(Int i) const {
 void IpmSession::set_control(const Control& ctrl) {
   ctrl_ = ctrl;
   ctrl_.matching_trigger = MatchingTrigger::Predicted;  // see analyse()
+  ctrl_.skip_trial_fallback = false;
   user_scale_once_ = false;
 }
 

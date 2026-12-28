@@ -672,6 +672,7 @@ int main(int argc, char **argv) {
         else if (k == "cholmod") ctrl.amalgamation = smf::Amalgamation::SmfPlusCholmod;
         else if (k == "cost") ctrl.amalgamation = smf::Amalgamation::CostModel;
     }
+    if (const char *e = std::getenv("SMF_BENCH_MAX_FACTOR_ENTRIES")) ctrl.max_factor_entries = std::atoll(e);
     if (const char *e = std::getenv("SMF_BENCH_APTP_NB")) ctrl.aptp_nb = std::atoi(e);
     if (const char *e = std::getenv("SMF_BENCH_APTP_IB")) ctrl.aptp_ib = std::atoi(e);
     if (const char *e = std::getenv("SMF_BENCH_APTP_MIN_ELIG")) ctrl.aptp_min_elig = std::atoi(e);
@@ -701,6 +702,8 @@ int main(int argc, char **argv) {
         ctrl.lazy_diag_entries = std::atoi(e) != 0;
     if (const char *e = std::getenv("SMF_BENCH_CACHED_SOLVE_LAYOUT"))
         ctrl.cached_solve_layout = std::atoi(e) != 0;
+    // SMF_BENCH_ZERO_PIVOT_TOL (double; 0 = off): Control::zero_pivot_tol.
+    if (const char *e = std::getenv("SMF_BENCH_ZERO_PIVOT_TOL")) ctrl.zero_pivot_tol = std::atof(e);
     // SMF_BENCH_SCALE_ON_DELAY (double; negative = off): Control::scale_on_delay_ratio.
     if (const char *e = std::getenv("SMF_BENCH_SCALE_ON_DELAY")) ctrl.scale_on_delay_ratio = std::atof(e);
     // SMF_BENCH_SCALE_ON_DELAY_NEXT (double; negative = off): Control::scale_on_delay_next_ratio.
@@ -740,6 +743,12 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+    // SMF_BENCH_SOLVE_CHECK = 0 | 1: Control::check_solution (the accuracy
+    // check of every solve; the smf adapter runs it as smf_solve does).
+    if (const char *e = std::getenv("SMF_BENCH_SOLVE_CHECK")) ctrl.check_solution = std::atoi(e) != 0;
+    // SMF_BENCH_CHECK_SAFEGUARD = 0 | 1: Control::check_safeguard (full solves;
+    // checked correction solves run without it).
+    if (const char *e = std::getenv("SMF_BENCH_CHECK_SAFEGUARD")) ctrl.check_safeguard = std::atoi(e) != 0;
     // SMF_BENCH_REFINE_OMEGA_TARGET, SMF_BENCH_REFINE_GROWTH (double):
     // Control::refine_omega_target / refine_growth_threshold.
     if (const char *e = std::getenv("SMF_BENCH_REFINE_OMEGA_TARGET")) ctrl.refine_omega_target = std::atof(e);
@@ -767,6 +776,7 @@ int main(int argc, char **argv) {
         }
         ctrl.posdef_lapack_min_front = static_cast<int>(v);
     }
+    if (const char *e = std::getenv("SMF_BENCH_POSDEF_PIVOT_TOL")) ctrl.posdef_pivot_tol = std::atof(e);
     // SMF_BENCH_POSDEF_FRONT_KERNEL = ldlt | lapack: Control::posdef_front_kernel
     // (SPD fronts; Ldlt, Lapack). Anything else is an error (exit code 2).
     if (const char *e = std::getenv("SMF_BENCH_POSDEF_FRONT_KERNEL")) {
@@ -789,6 +799,8 @@ int main(int argc, char **argv) {
         if (std::getenv("KMP_BLOCKTIME"))
             std::fprintf(stderr, "warning: SMF_BENCH_MKL_BLOCKTIME and KMP_BLOCKTIME are both set\n");
     }
+    // SMF_BENCH_FRONT_TEAM_MIN_WORK = w (Control::front_team_min_work).
+    if (const char *e = std::getenv("SMF_BENCH_FRONT_TEAM_MIN_WORK")) ctrl.front_team_min_work = std::atof(e);
     // SMF_BENCH_AUTO_THREADS = 0 | 1 (Control::auto_threads).
     if (const char *e = std::getenv("SMF_BENCH_AUTO_THREADS")) ctrl.auto_threads = std::atoi(e) != 0;
     // SMF_BENCH_THREAD_COSTS = "per_thread,per_top_front" or "per_thread,
@@ -856,6 +868,11 @@ int main(int argc, char **argv) {
     if (const char *e = std::getenv("SMF_BENCH_SKIP_TRIAL_FLR_MIN")) ctrl.skip_trial_min_flops_per_row = std::atof(e);
     if (const char *e = std::getenv("SMF_BENCH_SKIP_TRIAL_FLR_MAX")) ctrl.skip_trial_max_flops_per_row = std::atof(e);
     if (const char *e = std::getenv("SMF_BENCH_SKIP_TRIAL_RESCUE")) ctrl.skip_trial_rescue_ratio = std::atof(e);
+    // SMF_BENCH_SKIP_FALLBACK = 0 | 1 (Control::skip_trial_fallback) and
+    // SMF_BENCH_SKIP_FALLBACK_RATIO, _EARLY (double): its limits.
+    if (const char *e = std::getenv("SMF_BENCH_SKIP_FALLBACK")) ctrl.skip_trial_fallback = std::atoi(e) != 0;
+    if (const char *e = std::getenv("SMF_BENCH_SKIP_FALLBACK_RATIO")) ctrl.skip_trial_fallback_ratio = std::atof(e);
+    if (const char *e = std::getenv("SMF_BENCH_SKIP_FALLBACK_EARLY")) ctrl.skip_trial_fallback_early_ratio = std::atof(e);
     // SMF_BENCH_CACHE_INVERSE_DIAG = 0 | 1 (Control::cache_inverse_diag).
     if (const char *e = std::getenv("SMF_BENCH_CACHE_INVERSE_DIAG")) ctrl.cache_inverse_diag = std::atoi(e) != 0;
     // SMF_BENCH_SMALL_SOLVE = 0 | 1 (Control::small_solve_kernels).
@@ -946,6 +963,8 @@ int main(int argc, char **argv) {
         double seq_delay_try_ms = 0.0;       // summed over the steps, like seq_delay_rescales
         double seq_delay_matching_ms = 0.0;
         int seq_skip_trial_rescues = 0;
+        int seq_skip_trial_fallbacks = 0;
+        double seq_work_ratio = 0.0;
         int seq_mc64_cascade_scales = -1;  // ipopt-plugin track only
         int seq_slack_armed = 0;
         int seq_slack_fallbacks = 0;
@@ -977,6 +996,8 @@ int main(int argc, char **argv) {
                 seq_delay_try_ms += adapter->stats().delay_try_ms;
                 seq_delay_matching_ms += adapter->stats().delay_matching_ms;
                 seq_skip_trial_rescues += adapter->stats().skip_trial_rescues;
+                seq_skip_trial_fallbacks += adapter->stats().skip_trial_fallbacks;
+                seq_work_ratio = std::max(seq_work_ratio, adapter->stats().work_ratio);
                 if (adapter->stats().mc64_answer >= 0)
                     seq_mc64_cascade_scales =
                         std::max(seq_mc64_cascade_scales, 0) + (adapter->stats().mc64_answer == 3 ? 1 : 0);
@@ -1019,7 +1040,7 @@ int main(int argc, char **argv) {
                     const auto tr0 = std::chrono::steady_clock::now();
                     smf::bench::refine_solution(
                         [&adapter](std::vector<double> &r) {
-                            return adapter->solve(r, 1) == smf::bench::Outcome::Success;
+                            return adapter->solve_correction(r) == smf::bench::Outcome::Success;
                         },
                         A, seq_values[static_cast<std::size_t>(step)], b,
                         step_solutions[static_cast<std::size_t>(step)], refine_steps);
@@ -1084,6 +1105,8 @@ int main(int argc, char **argv) {
             rec.trial_skipped = st.trial_skipped;
             rec.gate_flops_per_row = st.trial_skipped >= 0 ? st.gate_flops_per_row : -1.0;
             rec.skip_trial_rescues = seq_skip_trial_rescues;
+            rec.skip_trial_fallbacks = seq_skip_trial_fallbacks;
+            rec.work_ratio = seq_work_ratio;
             rec.mc64_cascade_scales = seq_mc64_cascade_scales;
             rec.slack_armed = seq_slack_armed;
             rec.slack_fallbacks = seq_slack_fallbacks;
@@ -1135,6 +1158,13 @@ int main(int argc, char **argv) {
         const int batch_count = (A.n <= 64) ? 10 : 1;
         rec.batch_count = batch_count;
         double sum_a = 0.0, sum_f = 0.0, sum_s = 0.0, sum_r = 0.0;
+        // smf's own refinement steps, over the solve and the harness'
+        // correction solves (last repetition), and the first solve's omega.
+        int own_steps = -1;
+        double own_omega_start = -1.0;
+        const auto count_own_steps = [&] {
+            if (const int it = adapter->stats().refine_iterations; it >= 0) own_steps = std::max(own_steps, 0) + it;
+        };
 
         const auto t0 = std::chrono::steady_clock::now();
         for (int b_it = 0; b_it < batch_count; ++b_it) {
@@ -1154,12 +1184,17 @@ int main(int argc, char **argv) {
                         : out_f;
             sum_s += adapter->stats().solve_ms;
             if (out_s != smf::bench::Outcome::Success) break;
+            own_steps = -1;
+            count_own_steps();
+            own_omega_start = adapter->stats().refine_omega_start;
             // IPOPT-style refinement on the ipopt track, identical for every
             // solver and to the warm_sequence path (R29). Not part of solve_ms.
             sum_r += smf::bench::refine_timed(
                 track, nrhs,
-                [&adapter](std::vector<double> &r) {
-                    return adapter->solve(r, 1) == smf::bench::Outcome::Success;
+                [&](std::vector<double> &r) {
+                    const bool solved = adapter->solve_correction(r) == smf::bench::Outcome::Success;
+                    count_own_steps();
+                    return solved;
                 },
                 A, A.values, b, x, refine_steps);
         }
@@ -1191,10 +1226,14 @@ int main(int argc, char **argv) {
             rec.trial_skipped = st.trial_skipped;
             rec.gate_flops_per_row = st.trial_skipped >= 0 ? st.gate_flops_per_row : -1.0;
             rec.skip_trial_rescues = st.skip_trial_rescues;
+            rec.skip_trial_fallbacks = st.skip_trial_fallbacks;
+            rec.work_ratio = st.work_ratio;
             rec.slack_armed = st.slack_armed;
             rec.slack_fallbacks = st.slack_fallbacks;
             rec.refine_iterations = st.refine_iterations;
             if (st.refine_iterations >= 0) rec.refine_method = st.refine_fgmres ? "fgmres" : "classical";
+            rec.refine_steps_total = own_steps;
+            rec.omega_unrefined = own_omega_start;
         }
         rec.factor_entries = st.factor_entries;
         rec.flops = st.flops;

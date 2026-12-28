@@ -13,6 +13,14 @@ struct Control {
     OrderingMethod ordering      = OrderingMethod::AutoSerial;
     int            nemin         = 8;       // min columns for supernode amalgamation
     Amalgamation   amalgamation  = Amalgamation::CostModel;  // merge rule (see Amalgamation)
+    // Largest predicted factor of an indefinite matrix, in stored entries
+    // (sum over fronts of pivots x rows); factor() returns AllocationError
+    // above it. Values over the default act as the default. Where the merge
+    // rule's explicit zeros take the factor over it, analyse() merges again
+    // with Amalgamation::Smf, then without any merge, and keeps the first
+    // tree that fits (Info::amalgamation_reduced). Si34H36: 5.85e8 entries
+    // with CostModel, 5.02e8 with Smf, 5.00e8 without merges, limit 5.37e8.
+    LongInt        max_factor_entries = kMaxFactorStorageEntries;
     // OrderingMethod::UserSupplied: user_perm[new] = old, length n, in
     // original index order; read by analyse() (null or not a permutation
     // gives ErrorCode::IllegalValue). It is used as given: no identity-band
@@ -94,13 +102,15 @@ struct Control {
     bool candidate_parallel_nd = true;
     // Skip-trial gate (on by default). On IPOPT-style
     // factorizations (pivot_u <= skip_trial_max_pivot_u: IPOPT drives HSL
-    // solvers at u = 1e-8) whose base AMD factor is cheap, the auto matching
+    // solvers at u = 1e-8), and with skip_trial_fallback below at every
+    // pivot_u, whose base AMD factor is cheap, the auto matching
     // trial costs more analysis time than its verdict saves: analyse()
     // skips it when the base AMD ordering's predicted flops per row (sum of
     // squared exact column counts / n, not times expected_refactors) lie in
-    // [skip_trial_min_flops_per_row, skip_trial_max_flops_per_row]. The
-    // matcher's initial phase still runs (its diagonal verdict and partial
-    // scale, MatchingTrial::Diagonal, are kept); only a non-diagonal trial
+    // [skip_trial_min_flops_per_row, skip_trial_max_flops_per_row]. A
+    // diagonal verdict and its partial scale (MatchingTrial::Diagonal) are
+    // kept: the matcher's initial phase still runs for it, except where a
+    // serial analysis proves it away first; only a non-diagonal trial
     // is skipped, and the analysis then keeps AMD with no matching scale
     // (AnalysisKeep::matching_rejected set, as for a rejected trial).
     // Info::matching_trial_skipped and Info::matching_gate_flops_per_row
@@ -140,6 +150,49 @@ struct Control {
     // after a trial that rejected the matching (the plugin has no other
     // safety net for a skip).
     double         skip_trial_rescue_ratio = 16.0;
+    // Fallback of a skipped trial. With it the gate is armed at every
+    // pivot_u and for every base ordering of at most
+    // skip_trial_max_flops_per_row (no lower limit), wherever factor() can
+    // run it (skip_trial_fallback_possible). A factorization after a skip
+    // first goes through the scale-on-delay rescue (its first try stopped on
+    // its front work, then the matching scaling of its values, on the base
+    // ordering), and also takes that rescue when it ends with zero pivots.
+    // Once per analysis, when the rescaled factorization's front work passes
+    // skip_trial_fallback_ratio times the delay-free one (it stops there; or
+    // past skip_trial_fallback_early_ratio times it, when its inflation so
+    // far projects past that limit, EarlyWorkStop), or when zero pivots
+    // remain also under the scaling of an exact matching, the factored values
+    // are analysed again with the trial. If the trial adopts its matching
+    // ordering, this and every later factorization of the AnalysisKeep use
+    // that analysis (kept inside it, under a lock); if not, the base
+    // ordering stands. Negative ratio: only
+    // zero pivots lead to a new analysis. analyse() decides by its own
+    // Control: a factor() with one that cannot run the fallback, on a skip
+    // that only the fallback allowed, runs the trial first (once). The new
+    // analysis uses the analysis' Control, its num_threads included (in
+    // deterministic mode the factorization's).
+    // Only front work and zero pivots are watched, not accuracy: a matrix
+    // that the trial would have scaled can be factored unscaled with a few
+    // digits less at u = 0.01 (qp_DTOC3 7e-14 -> 9e-7, c-54 1e-8 -> 2e-8
+    // backward error; one refinement step restores both). A caller that
+    // solves without refinement or a check of its own and needs those digits
+    // should turn this off.
+    // The decision belongs to the analysis: when several threads factor it
+    // with different values, the first to need the fallback decides the
+    // ordering of all later ones. In deterministic mode each FactorKeep
+    // decides from its own factorizations instead (and pays for its own new
+    // analysis).
+    // Zero pivots are confirmed for one set of values: a matrix that is
+    // singular with new values each time costs up to three factorizations
+    // and two matchings per call. MatchingTrigger::RealizedDelays given to
+    // factor() alone has no effect on a skipped analysis.
+    // The ratio separates two groups at u = 0.01: at most 5.8 on 38 rescued
+    // problems (PGLib OPF, lowThrust, ncvxqp9, c-*), where the base ordering
+    // is still the faster one, and 9.6 to 10.9 on CONT-100, CONT-101 and
+    // pde_control_120, where the matching ordering has next to no delays.
+    bool           skip_trial_fallback = true;
+    double         skip_trial_fallback_ratio = 7.0;
+    double         skip_trial_fallback_early_ratio = 1.0;
 
     // Scaling
     ScalingMethod  scaling       = ScalingMethod::Auto;
@@ -260,7 +313,11 @@ struct Control {
     // stayed accurate 0.01-0.15. A factor with a kept scale also has to pass
     // an accuracy probe (one solve with a fixed right-hand side: backward
     // error within 10x of the fresh scale's and at most 1e-9), else the
-    // matching scaling is computed anew. Negative: a new matching scaling
+    // matching scaling is computed anew. The probe runs at the first reuse,
+    // then only when some row's largest scaled entry has moved by more than
+    // 1.25x since a probe passed. If the new scale's own factor
+    // probes in (1e-8, 1e-6] too, the matrix is the cause: later probes only
+    // compare with that error. Negative: a new matching scaling
     // for every factorization once the trigger has fired (no probes).
     double         scale_on_delay_reuse_tol = 0.1;
     // Static fallback after a cascade: where the scale-on-delay rescue is
@@ -341,7 +398,7 @@ struct Control {
     //    smf_solve (SMF_SOLVE_FULL) and the IPOPT plugin refine such a
     //    factor; after Solver::factor + Solver::solve, call refine() when
     //    refinement_advised(fkeep). One that forced no pivot is a threshold
-    //    factorization and is solved without refinement.
+    //    factorization: only the accuracy check (check_solution) applies.
     // Positive definite factorizations ignore it. Set it from a string with
     // parse_pivoting(); the IPOPT plugin reads SMF_PIVOTING=threshold|static
     // and the C API has smf_set_pivoting(). Fast mode is reported apart from
@@ -351,6 +408,33 @@ struct Control {
     // Pivoting
     double         pivot_u       = 0.01;    // threshold pivoting parameter
     double         small_pivot   = 1e-20;   // zero-pivot threshold
+    // Rounding errors are not pivots. Linearly dependent constraints that are
+    // mixtures of others cancel to values around 1e-16, not to exact zeros,
+    // and a factorization that pivots on those can return a wrong solution.
+    // After an indefinite factorization that took tiny pivots (below
+    // zero_pivot_tol times the smallest column maximum of the scaled matrix),
+    // each is compared with the terms it is the difference of: below
+    // zero_pivot_tol times those it is a rounding error. If there are such
+    // pivots (of a 2x2 pivot, what is left after eliminating its largest entry
+    // counts), the matrix is factored again with everything below that
+    // threshold taken as zero (twice the factor time), unless that would also
+    // take genuine tiny pivots (1e15 leaves a -1e-15 beside it), or make the
+    // factorization fail (continue_on_singular off), or only correct the count
+    // (exact_zero_pivots off), and the first one solves a test system. The
+    // dependent constraints are then zero pivots (Info::num_zero). 0 turns
+    // this off. Not used with
+    // static pivots, by the tree_parallel engine, or by the IPOPT plugin and
+    // smf_ipm_*, where ma97_small and `small` alone decide.
+    double         zero_pivot_tol = 1e-13;
+    // With continue_on_singular: factor again also when the first factor
+    // solves the test system, so that Info::num_zero counts the dependent
+    // constraints and the status is Singular. Within 1% at pivot_u = 0.01 on
+    // constraints that are mixtures of others; at 1e-8 it can still miss many.
+    // false: keep a first factor that solves, as with continue_on_singular
+    // off. CurlCurl_1 then takes half the factor time, but reports no zero
+    // pivots, not 28,587, and Success. For a caller that needs neither the
+    // rank nor a bounded solution when the system has none.
+    bool           exact_zero_pivots = true;
     // Static pivoting (PARDISO-style), off at 0: indefinite fronts never
     // delay; a column with no acceptable 1x1/2x2 pivot is taken as a 1x1
     // pivot, its |d| raised to static_pivot_tol * max|A| if smaller. The
@@ -447,6 +531,33 @@ struct Control {
     // 2026-11-04, factor 0.996x at 1 thread (every case <= 1.010x), 0.946x
     // at 8 (Dubcova3 0.81x, oilpan 0.81x); 8T noise is about +-8%.
     int            posdef_lapack_min_front = 64;
+    // Positive definite matrices that are singular to working precision. Where
+    // the exact pivot is (nearly) zero, the sign of the computed one is an
+    // accident of rounding: the last pivot of uni_chimera_i2 (a connected
+    // graph's Laplacian, n = 100,000, A(k,k) = 2) comes out as -2.7e-13 with
+    // one front kernel and +2.9e-13 with the other. A pivot in [-tol, 0],
+    // tol = posdef_pivot_tol * n * eps * A(k,k), whose remaining column is at
+    // that level as well is therefore raised to a positive value of at most
+    // tol instead of failing the factorization. The factor is then that of
+    // A + D (up to the usual rounding), D diagonal, 0 <= D <= 2 tol on the
+    // raised entries and 0 elsewhere: the backward error is about twice the
+    // size of the negative pivot (3e-14 on uni_chimera_i3). So an indefinite
+    // matrix can pass only if, scaled to a unit diagonal, its smallest
+    // eigenvalue is above about -2 posdef_pivot_tol n eps (-4 n eps with the
+    // default, -9e-11 at n = 1e5). A(k,k) must be positive: an all-zero row
+    // still fails. Raised pivots count in Info::static_pivots and
+    // Info::num_zero and clear Info::inertia_exact; a factorization without a
+    // failed pivot is not touched. 0: every pivot that is not positive gives
+    // NotPositiveDefinite.
+    //
+    // 2: grid and random graph Laplacians of 10 to 490,000 unknowns needed up
+    // to 0.4 with random weights and up to 1.6 with equal weights of 0.1,
+    // where the rounding of the diagonal sums adds up over all rows. With
+    // weights spread over 8 decades at most 6 of 204 factorizations needed
+    // more or failed at any value: the error in the pivot of a small A(k,k)
+    // comes from much larger diagonal entries then, and such a matrix is
+    // still rejected.
+    double         posdef_pivot_tol = 2.0;
 
     // Factorization behaviour
     bool           continue_on_singular = false;
@@ -623,6 +734,14 @@ struct Control {
     // geomean 0.948 over the PR #64 cases (512: 0.971, 1024: 0.978).
     bool           parallel_front_assembly   = true;
     int            parallel_assembly_min_front = 256;
+    // front_team_min_work (with auto_threads): when the plan is one tree
+    // thread, the call's threads only split the BLAS of single fronts, on an
+    // OpenMP team that every panel update enters and leaves. A front of less
+    // work than this (eligible columns x rows^2; 1e8 is about 1 ms on one
+    // thread) runs its BLAS on one thread: the team gains at most a few
+    // tenths of a millisecond on it, and in some runs costs tens of
+    // milliseconds over a factorization. 0: every front on the call's threads.
+    double         front_team_min_work = 1e8;
     // top_critical_shares (8T engine Part 7): top fronts are taken by their
     // remaining path cost to the root (f^2 p + thread_cost_per_front_entry f^2
     // summed up the tree, realized sizes when known), start with a share in
@@ -687,6 +806,9 @@ struct Control {
     // ignored. Exception: on a factorization aborted early
     // (max_negative_pivots, InertiaExceeded) the status is deterministic but
     // the partial inertia reported can depend on thread timing.
+    // skip_trial_fallback then decides per FactorKeep, not per analysis:
+    // the results depend on what was factored into that FactorKeep before,
+    // never on another thread's.
     bool           deterministic = false;
     uint64_t       memory_budget_bytes = 0; // 0 = unbounded
     int64_t        factor_parallel_min_flops = 10000;
@@ -715,6 +837,25 @@ struct Control {
     // Classical refinement steps (refine(), factor_solve); 0 disables
     // refinement for every refine_method.
     int            refinement_max_iters          = 5;
+    // The accuracy check of a full solve (check_and_refine()): where the
+    // library has the matrix at hand (factor_solve, the C API's smf_solve),
+    // the backward errors of every solution are computed in FP64 from one
+    // pass over the matrix, and only a solution that misses the accuracy gate
+    // (normwise 1e-10, componentwise 1e-8) is refined. Threshold pivoting at
+    // u = 0.01 bounds the normwise error, not the componentwise one: badly
+    // scaled KKT systems solved without scaling miss 1e-8 by up to 100x, and
+    // one step brings them to 1e-13. False: factor_solve refines every solve
+    // with refine() (which checks in extended precision, on a sorted copy of
+    // the matrix) and smf_solve only refinement_advised() factors. Solver::
+    // solve has no matrix and never checks; the IPOPT plugin does not either
+    // (IPOPT refines its solves itself).
+    bool           check_solution                = true;
+    // The check excuses rows of pure roundoff, which very sparse right-hand
+    // sides leave (check_and_refine(), BackwardError::omega_safeguarded).
+    // False: every row has to meet the componentwise gate. For a solution
+    // that is added to another one, whose rows are not roundoff there: a
+    // caller's correction solve.
+    bool           check_safeguard               = true;
     // Refinement method (see RefineMethod and refinement.hpp). Fgmres / Auto:
     // classical steps plus FGMRES iterations together never exceed
     // refine_max_steps; FGMRES restarts every fgmres_restart iterations.
@@ -767,5 +908,13 @@ struct Control {
     // Diagnostics / logging
     int            print_level   = 0;
 };
+
+/// Whether factor() under `ctrl` can run the rescue and the new analysis that
+/// Control::skip_trial_fallback relies on: ScalingMethod::Auto, threshold
+/// pivoting with no static pivoting, delay budget or max_negative_pivots, the
+/// rescue for that pivot_u not switched off, not the legacy tree_parallel
+/// engine. False with the switch off. The IPOPT plugin scales itself (None or
+/// UserSupplied), so it never applies there.
+bool skip_trial_fallback_possible(const Control &ctrl);
 
 } // namespace smf

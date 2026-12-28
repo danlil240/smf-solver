@@ -30,6 +30,20 @@ TEST(MatrixCheck, ValidLowerCSC) {
     EXPECT_EQ(cp.clean.col_ptr, A.col_ptr);
     EXPECT_EQ(cp.clean.row_idx, A.row_idx);
     EXPECT_EQ(cp.clean.values,  A.values);
+
+    // Without the copy: the same verdict and counts, and the copy on its own.
+    Info info2;
+    auto nc = clean_lower_csc(A, info2, true, false);
+    EXPECT_EQ(info2.status, ErrorCode::Success);
+    EXPECT_TRUE(nc.was_clean);
+    EXPECT_EQ(nc.missing_diag, 0);
+    EXPECT_EQ(nc.clean.n, 4);
+    EXPECT_TRUE(nc.clean.row_idx.empty());
+    copy_clean_input(A, nc.clean);
+    EXPECT_EQ(nc.clean.n, 4);
+    EXPECT_EQ(nc.clean.col_ptr, A.col_ptr);
+    EXPECT_EQ(nc.clean.row_idx, A.row_idx);
+    EXPECT_EQ(nc.clean.values,  A.values);
 }
 
 // ---------------------------------------------------------------------------

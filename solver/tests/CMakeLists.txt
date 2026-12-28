@@ -358,6 +358,12 @@ add_executable(test_refactor_allocations test_refactor_allocations.cpp)
 target_link_libraries(test_refactor_allocations PRIVATE smf GTest::gtest_main)
 add_test(NAME RefactorAllocations COMMAND test_refactor_allocations)
 
+# A factorization that runs out of memory returns an error (replaces the
+# global operator new: its own executable).
+add_executable(test_out_of_memory test_out_of_memory.cpp)
+target_link_libraries(test_out_of_memory PRIVATE smf GTest::gtest_main)
+add_test(NAME OutOfMemory COMMAND test_out_of_memory)
+
 # --- IPM mode: engine hooks (max_negative_pivots) ---
 
 add_executable(test_ipm_hooks
@@ -521,6 +527,10 @@ add_test(NAME LdltAptp COMMAND test_ldlt_aptp)
 add_executable(test_posdef_front_kernel test_posdef_front_kernel.cpp)
 target_link_libraries(test_posdef_front_kernel PRIVATE smf GTest::gtest_main)
 add_test(NAME PosdefFrontKernel COMMAND test_posdef_front_kernel)
+
+add_executable(test_posdef_semidefinite test_posdef_semidefinite.cpp)
+target_link_libraries(test_posdef_semidefinite PRIVATE smf GTest::gtest_main)
+add_test(NAME PosdefSemidefinite COMMAND test_posdef_semidefinite)
 
 # --- Scale on delay (Control::scale_on_delay_ratio) ---
 
