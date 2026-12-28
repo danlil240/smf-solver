@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 470" width="880" height="470" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t">IPOPT is faster with smf than with MA57 on 40 of 41 problems</title>
+<desc id="d">Column chart of MA57's time divided by smf's time per problem, on a logarithmic scale, from 81 times faster to 1.4 times slower.</desc>
+<text x="14.0" y="24.0" font-size="18" fill="#f0f6fc" text-anchor="start" font-weight="600">IPOPT is faster with smf than with MA57 on 40 of 41 problems</text>
+<text x="14.0" y="45.0" font-size="12.5" fill="#9198a1" text-anchor="start" font-weight="400">MA57's solve time ÷ smf's, 1 thread each, on the public AMPL-NLP benchmark problems that both solve. Core i9-12900K, log scale.</text>
+<line x1="46.0" y1="288.9" x2="866.0" y2="288.9" stroke="#262c34" stroke-width="1"/>
+<text x="39.0" y="292.9" font-size="12" fill="#9198a1" text-anchor="end" font-weight="400">2×</text>
+<line x1="46.0" y1="240.9" x2="866.0" y2="240.9" stroke="#262c34" stroke-width="1"/>
+<text x="39.0" y="244.9" font-size="12" fill="#9198a1" text-anchor="end" font-weight="400">5×</text>
+<line x1="46.0" y1="204.6" x2="866.0" y2="204.6" stroke="#262c34" stroke-width="1"/>
+<text x="39.0" y="208.6" font-size="12" fill="#9198a1" text-anchor="end" font-weight="400">10×</text>
+<line x1="46.0" y1="168.3" x2="866.0" y2="168.3" stroke="#262c34" stroke-width="1"/>
+<text x="39.0" y="172.3" font-size="12" fill="#9198a1" text-anchor="end" font-weight="400">20×</text>
+<line x1="46.0" y1="120.3" x2="866.0" y2="120.3" stroke="#262c34" stroke-width="1"/>
+<text x="39.0" y="124.3" font-size="12" fill="#9198a1" text-anchor="end" font-weight="400">50×</text>
+<line x1="46.0" y1="84.0" x2="866.0" y2="84.0" stroke="#262c34" stroke-width="1"/>
+<text x="39.0" y="88.0" font-size="12" fill="#9198a1" text-anchor="end" font-weight="400">100×</text>
+<path d="M49.2 325.2V97.8Q49.2 94.8 52.2 94.8H59.8Q62.8 94.8 62.8 97.8V325.2Z" fill="#338ced"/>
+<text x="60.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 60.0 360.0)">gasoil_3200</text>
+<path d="M69.2 325.2V207.1Q69.2 204.1 72.2 204.1H79.8Q82.8 204.1 82.8 207.1V325.2Z" fill="#338ced"/>
+<text x="80.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 80.0 360.0)">steering_12800</text>
+<path d="M89.2 325.2V207.7Q89.2 204.7 92.2 204.7H99.8Q102.8 204.7 102.8 207.7V325.2Z" fill="#338ced"/>
+<text x="100.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 100.0 360.0)">optmass</text>
+<path d="M109.2 325.2V218.6Q109.2 215.6 112.2 215.6H119.8Q122.8 215.6 122.8 218.6V325.2Z" fill="#338ced"/>
+<text x="120.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 120.0 360.0)">NARX_CFy*</text>
+<path d="M129.2 325.2V220.1Q129.2 217.1 132.2 217.1H139.8Q142.8 217.1 142.8 220.1V325.2Z" fill="#338ced"/>
+<text x="140.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 140.0 360.0)">cont5_2_3_l</text>
+<path d="M149.2 325.2V226.7Q149.2 223.7 152.2 223.7H159.8Q162.8 223.7 162.8 226.7V325.2Z" fill="#338ced"/>
+<text x="160.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 160.0 360.0)">cont5_2_2_l*</text>
+<path d="M169.2 325.2V241.6Q169.2 238.6 172.2 238.6H179.8Q182.8 238.6 182.8 241.6V325.2Z" fill="#338ced"/>
+<text x="180.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 180.0 360.0)">cont5_2_1_l</text>
+<path d="M189.2 325.2V248.3Q189.2 245.3 192.2 245.3H199.8Q202.8 245.3 202.8 248.3V325.2Z" fill="#338ced"/>
+<text x="200.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 200.0 360.0)">cont5_1_l</text>
+<path d="M209.2 325.2V254.3Q209.2 251.3 212.2 251.3H219.8Q222.8 251.3 222.8 254.3V325.2Z" fill="#338ced"/>
+<text x="220.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 220.0 360.0)">corkscrw</text>
+<path d="M229.2 325.2V256.2Q229.2 253.2 232.2 253.2H239.8Q242.8 253.2 242.8 256.2V325.2Z" fill="#338ced"/>
+<text x="240.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 240.0 360.0)">rocket_12800</text>
+<path d="M249.2 325.2V257.2Q249.2 254.2 252.2 254.2H259.8Q262.8 254.2 262.8 257.2V325.2Z" fill="#338ced"/>
+<text x="260.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 260.0 360.0)">camshape_6400</text>
+<path d="M269.2 325.2V263.5Q269.2 260.5 272.2 260.5H279.8Q282.8 260.5 282.8 263.5V325.2Z" fill="#338ced"/>
+<text x="280.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 280.0 360.0)">marine_1600*</text>
+<path d="M289.2 325.2V270.8Q289.2 267.8 292.2 267.8H299.8Q302.8 267.8 302.8 270.8V325.2Z" fill="#338ced"/>
+<text x="300.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 300.0 360.0)">arki0003*</text>
+<path d="M309.2 325.2V271.8Q309.2 268.8 312.2 268.8H319.8Q322.8 268.8 322.8 271.8V325.2Z" fill="#338ced"/>
+<text x="320.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 320.0 360.0)">arki0009</text>
+<path d="M329.2 325.2V272.3Q329.2 269.3 332.2 269.3H339.8Q342.8 269.3 342.8 272.3V325.2Z" fill="#338ced"/>
+<text x="340.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 340.0 360.0)">pinene_3200*</text>
+<path d="M349.2 325.2V276.1Q349.2 273.1 352.2 273.1H359.8Q362.8 273.1 362.8 276.1V325.2Z" fill="#338ced"/>
+<text x="360.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 360.0 360.0)">dtoc2</text>
+<path d="M369.2 325.2V279.5Q369.2 276.5 372.2 276.5H379.8Q382.8 276.5 382.8 279.5V325.2Z" fill="#338ced"/>
+<text x="380.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 380.0 360.0)">svanberg</text>
+<path d="M389.2 325.2V280.0Q389.2 277.0 392.2 277.0H399.8Q402.8 277.0 402.8 280.0V325.2Z" fill="#338ced"/>
+<text x="400.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 400.0 360.0)">robot_1600</text>
+<path d="M409.2 325.2V283.8Q409.2 280.8 412.2 280.8H419.8Q422.8 280.8 422.8 283.8V325.2Z" fill="#338ced"/>
+<text x="420.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 420.0 360.0)">ex1_320</text>
+<path d="M429.2 325.2V289.9Q429.2 286.9 432.2 286.9H439.8Q442.8 286.9 442.8 289.9V325.2Z" fill="#338ced"/>
+<text x="440.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 440.0 360.0)">WM_CFy*</text>
+<path d="M449.2 325.2V298.0Q449.2 295.0 452.2 295.0H459.8Q462.8 295.0 462.8 298.0V325.2Z" fill="#338ced"/>
+<text x="460.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 460.0 360.0)">dirichlet_120</text>
+<path d="M469.2 325.2V299.1Q469.2 296.1 472.2 296.1H479.8Q482.8 296.1 482.8 299.1V325.2Z" fill="#338ced"/>
+<text x="480.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 480.0 360.0)">ex8_2_2</text>
+<path d="M489.2 325.2V301.1Q489.2 298.1 492.2 298.1H499.8Q502.8 298.1 502.8 301.1V325.2Z" fill="#338ced"/>
+<text x="500.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 500.0 360.0)">ex8_2_3</text>
+<path d="M509.2 325.2V301.8Q509.2 298.8 512.2 298.8H519.8Q522.8 298.8 522.8 301.8V325.2Z" fill="#338ced"/>
+<text x="520.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 520.0 360.0)">lane_emden_120</text>
+<path d="M529.2 325.2V307.2Q529.2 304.2 532.2 304.2H539.8Q542.8 304.2 542.8 307.2V325.2Z" fill="#338ced"/>
+<text x="540.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 540.0 360.0)">henon_120</text>
+<path d="M549.2 325.2V308.5Q549.2 305.5 552.2 305.5H559.8Q562.8 305.5 562.8 308.5V325.2Z" fill="#338ced"/>
+<text x="560.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 560.0 360.0)">elec_400</text>
+<path d="M569.2 325.2V310.9Q569.2 307.9 572.2 307.9H579.8Q582.8 307.9 582.8 310.9V325.2Z" fill="#338ced"/>
+<text x="580.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 580.0 360.0)">ex1_160</text>
+<path d="M589.2 325.2V311.3Q589.2 308.3 592.2 308.3H599.8Q602.8 308.3 602.8 311.3V325.2Z" fill="#338ced"/>
+<text x="600.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 600.0 360.0)">qcqp750-2nc</text>
+<path d="M609.2 325.2V311.5Q609.2 308.5 612.2 308.5H619.8Q622.8 308.5 622.8 311.5V325.2Z" fill="#338ced"/>
+<text x="620.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 620.0 360.0)">ex4_2_320</text>
+<path d="M629.2 325.2V312.9Q629.2 309.9 632.2 309.9H639.8Q642.8 309.9 642.8 312.9V325.2Z" fill="#338ced"/>
+<text x="640.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 640.0 360.0)">qcqp1500-1c</text>
+<path d="M649.2 325.2V313.7Q649.2 310.7 652.2 310.7H659.8Q662.8 310.7 662.8 313.7V325.2Z" fill="#338ced"/>
+<text x="660.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 660.0 360.0)">qcqp750-2c</text>
+<path d="M669.2 325.2V313.9Q669.2 310.9 672.2 310.9H679.8Q682.8 310.9 682.8 313.9V325.2Z" fill="#338ced"/>
+<text x="680.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 680.0 360.0)">qcqp1000-1nc</text>
+<path d="M689.2 325.2V314.1Q689.2 311.1 692.2 311.1H699.8Q702.8 311.1 702.8 314.1V325.2Z" fill="#338ced"/>
+<text x="700.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 700.0 360.0)">qcqp500-3nc</text>
+<path d="M709.2 325.2V315.2Q709.2 312.2 712.2 312.2H719.8Q722.8 312.2 722.8 315.2V325.2Z" fill="#338ced"/>
+<text x="720.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 720.0 360.0)">qcqp1000-2nc</text>
+<path d="M729.2 325.2V315.3Q729.2 312.3 732.2 312.3H739.8Q742.8 312.3 742.8 315.3V325.2Z" fill="#338ced"/>
+<text x="740.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 740.0 360.0)">qcqp1000-2c</text>
+<path d="M749.2 325.2V315.6Q749.2 312.6 752.2 312.6H759.8Q762.8 312.6 762.8 315.6V325.2Z" fill="#338ced"/>
+<text x="760.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 760.0 360.0)">qcqp500-3c</text>
+<path d="M769.2 325.2V317.0Q769.2 314.0 772.2 314.0H779.8Q782.8 314.0 782.8 317.0V325.2Z" fill="#338ced"/>
+<text x="780.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 780.0 360.0)">bearing_400</text>
+<path d="M789.2 325.2V319.8Q789.2 316.8 792.2 316.8H799.8Q802.8 316.8 802.8 319.8V325.2Z" fill="#338ced"/>
+<text x="800.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 800.0 360.0)">ex4_2_160</text>
+<path d="M809.2 325.2V321.6Q809.2 318.6 812.2 318.6H819.8Q822.8 318.6 822.8 321.6V325.2Z" fill="#338ced"/>
+<text x="820.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 820.0 360.0)">cont5_2_4_l*</text>
+<path d="M829.2 325.2V321.9Q829.2 318.9 832.2 318.9H839.8Q842.8 318.9 842.8 321.9V325.2Z" fill="#338ced"/>
+<text x="840.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 840.0 360.0)">dtoc1nd</text>
+<path d="M849.2 325.2V339.4Q849.2 342.4 852.2 342.4H859.8Q862.8 342.4 862.8 339.4V325.2Z" fill="#e76624"/>
+<text x="860.0" y="360.0" font-size="11" fill="#9198a1" text-anchor="end" font-weight="400" transform="rotate(-90 860.0 360.0)">qcqp1500-1nc*</text>
+<line x1="46.0" y1="325.2" x2="866.0" y2="325.2" stroke="#4a525c" stroke-width="1.5"/>
+<text x="39.0" y="329.2" font-size="12" fill="#f0f6fc" text-anchor="end" font-weight="400">1×</text>
+<text x="68.8" y="105.8" font-size="13" fill="#f0f6fc" text-anchor="start" font-weight="600">81×</text>
+<text x="844.0" y="347.4" font-size="12" fill="#f0f6fc" text-anchor="end" font-weight="600" stroke="#0d1117" stroke-width="4" stroke-linejoin="round" paint-order="stroke">MA57 faster: 1.4×</text>
+<text x="866.0" y="155.3" font-size="30" fill="#f0f6fc" text-anchor="end" font-weight="600">20 of 41</text>
+<text x="866.0" y="188.3" font-size="13" fill="#9198a1" text-anchor="end" font-weight="400">problems at least twice as fast</text>
+<text x="14.0" y="462.0" font-size="11.5" fill="#9198a1" text-anchor="start" font-weight="400">* the two runs differ by more than 10% in iterations, so part of the ratio is not the linear solver's speed</text>
+</svg>
