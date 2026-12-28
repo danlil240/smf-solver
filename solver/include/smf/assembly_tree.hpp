@@ -13,6 +13,8 @@ namespace smf {
 /// prediction stats in Info. Uses the original lower-CSC sparsity pattern (no
 /// symbolic fill): a front's rows are its pivot columns, its columns' pattern
 /// and its children's extension rows.
+/// analyse() gets the same fronts from the row form of the permuted pattern
+/// (symbolic_analysis.cpp, add_front_row); this version needs no column counts.
 ///
 /// @param A              cleaned (permuted) lower-CSC matrix
 /// @param supernodes     supernode list in column order (postorder)

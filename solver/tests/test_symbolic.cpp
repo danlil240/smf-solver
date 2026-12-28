@@ -282,6 +282,63 @@ RefSymbolic reference_symbolic(const CscLower &C, Int nemin, Amalgamation rule, 
     return ref;
 }
 
+void expect_pattern_and_fronts(const CscLower &A, const CscLower &C, const AnalysisKeep &ak,
+                               const Info &info) {
+    const Int n = C.n;
+    CscLower P = C;
+    std::vector<Int> to_perm(C.row_idx.size());
+    std::iota(to_perm.begin(), to_perm.end(), 0);
+    if (!ak.perm_col_ptr.empty()) {
+        std::vector<std::vector<std::pair<Int, Int>>> cols(static_cast<std::size_t>(n));
+        for (Int j = 0; j < n; ++j)
+            for (Int k = C.col_ptr[j]; k < C.col_ptr[j + 1]; ++k) {
+                const Int a = ak.iperm[C.row_idx[k]], b = ak.iperm[j];
+                cols[static_cast<std::size_t>(std::min(a, b))].emplace_back(std::max(a, b), k);
+            }
+        Int slot = 0;
+        for (Int c = 0; c < n; ++c) {
+            auto &col = cols[static_cast<std::size_t>(c)];
+            std::sort(col.begin(), col.end());
+            for (const auto &[r, k] : col) {
+                P.row_idx[slot] = r;
+                to_perm[k] = slot++;
+            }
+            P.col_ptr[c + 1] = slot;
+        }
+        EXPECT_EQ(ak.perm_col_ptr, P.col_ptr);
+        EXPECT_EQ(ak.perm_row_idx, P.row_idx);
+        EXPECT_EQ(ak.orig_to_perm_idx, to_perm);
+    }
+    if (ak.input_clean) {
+        // The input has the cleaned layout: no maps of its own.
+        EXPECT_EQ(ak.cleaned.col_ptr, A.col_ptr);
+        EXPECT_EQ(ak.cleaned.row_idx, A.row_idx);
+        EXPECT_TRUE(ak.orig_col_ptr.empty() && ak.orig_row_idx.empty());
+        EXPECT_TRUE(ak.orig_to_clean_idx.empty() && ak.orig_to_perm_direct.empty());
+    } else {
+        EXPECT_EQ(ak.orig_col_ptr, A.col_ptr);
+        EXPECT_EQ(ak.orig_row_idx, A.row_idx);
+        ASSERT_EQ(ak.orig_to_perm_direct.size(), A.row_idx.size());
+        for (std::size_t k = 0; k < A.row_idx.size(); ++k) {
+            const Int c = ak.orig_to_clean_idx[k];
+            ASSERT_EQ(ak.orig_to_perm_direct[k], c >= 0 ? to_perm[c] : -1) << "k=" << k;
+        }
+    }
+    std::vector<Int> child_ptr, child_idx, row_ptr, row_idx;
+    build_children_csr(ak.supernodes, child_ptr, child_idx);
+    Info ref;
+    build_assembly_tree(P, ak.supernodes, child_ptr, child_idx, row_ptr, row_idx, ref);
+    EXPECT_EQ(ak.child_ptr, child_ptr);
+    EXPECT_EQ(ak.child_idx, child_idx);
+    EXPECT_EQ(ak.front_row_ptr, row_ptr);
+    EXPECT_EQ(ak.front_row_idx, row_idx);
+    EXPECT_EQ(info.predicted_factor_entries, ref.predicted_factor_entries);
+    EXPECT_EQ(info.predicted_flops, ref.predicted_flops);
+    EXPECT_EQ(info.max_front_size, ref.max_front_size);
+    EXPECT_EQ(info.max_supernode_size, ref.max_supernode_size);
+    EXPECT_EQ(info.max_tree_depth, ref.max_tree_depth);
+}
+
 void expect_fast_path_matches(const CscLower &A, MatrixType type, int refactors = 1,
                               AmdDenseRows dense = AmdDenseRows::WholeMatrix) {
     Info cinfo;
@@ -319,6 +376,30 @@ void expect_fast_path_matches(const CscLower &A, MatrixType type, int refactors 
     EXPECT_EQ(depth, et.max_depth);
     EXPECT_EQ(cnt, cc);
 
+    // The same from the combined routine, with the relabelling by the
+    // postorder and the entries below the diagonal of each column.
+    std::vector<Int> parent_c(sn), post_c(sn), cnt_c(sn), above(sn), inv_c(sn), par_po(sn), cnt_po(sn);
+    std::vector<Int> wc(symbolic_tree_counts_work_size(n, adj.size()));
+    const Int depth_c = symbolic_tree_counts(
+        n, xadj.data(), adj.data(), p_ref.data(), iperm.data(),
+        {parent_c.data(), post_c.data(), cnt_c.data(), above.data(), inv_c.data(), par_po.data(), cnt_po.data()},
+        wc.data());
+    EXPECT_EQ(depth_c, et.max_depth);
+    EXPECT_EQ(parent_c, et.parent);
+    EXPECT_EQ(post_c, et.postorder);
+    EXPECT_EQ(cnt_c, cc);
+    std::vector<Int> above_ref(sn, 0);
+    for (Int k = 0; k < n; ++k)
+        for (Int t = rp[k]; t < rp[k + 1]; ++t)
+            if (rc[t] != k) ++above_ref[rc[t]];
+    EXPECT_EQ(above, above_ref);
+    for (Int k = 0; k < n; ++k) {
+        const Int j = et.postorder[k];
+        ASSERT_EQ(inv_c[j], k);
+        ASSERT_EQ(par_po[k], et.parent[j] >= 0 ? inv_c[et.parent[j]] : -1);
+        ASSERT_EQ(cnt_po[k], cc[j]);
+    }
+
     // End to end: analyse's permutation, etree and supernode partition.
     Control ctrl;
     ctrl.matrix_type = type;
@@ -336,6 +417,10 @@ void expect_fast_path_matches(const CscLower &A, MatrixType type, int refactors 
         EXPECT_EQ(ak->supernodes[s].col_end, ref.snodes[s].col_end) << "s=" << s;
         EXPECT_EQ(ak->supernodes[s].parent, ref.snodes[s].parent) << "s=" << s;
     }
+
+    // Permuted pattern (sorted columns), the maps into it, and the front
+    // rows and predictions build_assembly_tree computes from it.
+    expect_pattern_and_fronts(A, C, *ak, info);
 }
 
 void expect_same_keep(const AnalysisKeep &a, const AnalysisKeep &b) {
@@ -493,6 +578,41 @@ TEST(Symbolic, AmdKeepsTheDefaultThresholdElsewhere) {
     expect_default(from_edges(2500, std::move(block)), "dense block");
     // From 10000 vertices up both use the same threshold.
     expect_default(long_row_kkt(12000, 40, 500), "n >= 10000");
+}
+
+// Missing diagonal entries, unsorted columns, duplicates, entries outside
+// the lower triangle, empty columns and several trees.
+TEST(Symbolic, FastPathMatchesReferenceOnRaggedInput) {
+    for (unsigned seed = 1; seed <= 6; ++seed) {
+        SCOPED_TRACE(seed);
+        std::mt19937 rng(seed);
+        const Int n = seed % 2 ? 2600 : 300; // identity ordering is for n <= 2048
+        std::uniform_int_distribution<Int> any(0, n - 1), degree(0, 3);
+        CscLower A;
+        A.n = n;
+        A.col_ptr.assign(1, 0);
+        for (Int j = 0; j < n; ++j) {
+            const bool diag = degree(rng) != 0;
+            for (Int d = degree(rng); d > 0; --d) {
+                const Int i = any(rng); // above the diagonal: discarded
+                A.row_idx.push_back(i);
+                A.values.push_back(1.0);
+                if (d == 2) { // twice the same entry
+                    A.row_idx.push_back(i);
+                    A.values.push_back(0.5);
+                }
+            }
+            if (diag) {
+                A.row_idx.push_back(j);
+                A.values.push_back(8.0);
+            }
+            A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+        }
+        expect_fast_path_matches(A, MatrixType::RealSymmetricIndefinite);
+        // The cleaned matrix takes the already-clean path.
+        Info info;
+        expect_fast_path_matches(clean_lower_csc(A, info).clean, MatrixType::RealSymmetricIndefinite);
+    }
 }
 
 TEST(Symbolic, CheckInputFalseOnCleanInput) {

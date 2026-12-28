@@ -30,12 +30,12 @@ CleanedPattern clean_lower_csc(const CscLower& A, Info& info, bool check) {
     }
 
     // col_ptr must be monotonically non-decreasing
-    for (Int j = 0; j < n; ++j) {
-        if (A.col_ptr[static_cast<std::size_t>(j) + 1u] <
-            A.col_ptr[static_cast<std::size_t>(j)]) {
-            info.status = ErrorCode::IllegalValue;
-            return result;
-        }
+    const Int *cp = A.col_ptr.data();
+    int decreasing = 0;
+    for (Int j = 0; j < n; ++j) decreasing |= cp[j + 1] < cp[j] ? 1 : 0;
+    if (decreasing != 0) {
+        info.status = ErrorCode::IllegalValue;
+        return result;
     }
 
     const Int  nnz    = A.col_ptr[n_sz];
@@ -52,41 +52,42 @@ CleanedPattern clean_lower_csc(const CscLower& A, Info& info, bool check) {
     // per-column Entry sort/dedup machinery and copies the arrays wholesale
     // instead of pushing entries one by one. Missing diagonals are only
     // counted (the slow path does not insert them either).
-    bool clean = true;
+    //
+    // Columns are short, so the sortedness test runs over the whole index
+    // array at once (vectorizable): it counts the places where a row index
+    // does not increase, and the pattern is sorted when all of them are
+    // column boundaries. A sorted column is in range when its first row is
+    // >= j and its last < n.
     int missing_diag = 0;
-    if (!check) {
-        // Clean by contract: sorted rows >= j, so a diagonal is first.
-        for (Int j = 0; j < n; ++j) {
-            const Int k0 = A.col_ptr[static_cast<std::size_t>(j)];
-            const Int k1 = A.col_ptr[static_cast<std::size_t>(j) + 1];
-            if (k0 == k1 || A.row_idx[static_cast<std::size_t>(k0)] != j) ++missing_diag;
-        }
-    }
-    for (Int j = 0; j < n && clean && check; ++j) {
-        const Int k0 = A.col_ptr[static_cast<std::size_t>(j)];
-        const Int k1 = A.col_ptr[static_cast<std::size_t>(j) + 1];
-        Int prev = j - 1;
-        for (Int k = k0; k < k1; ++k) {
-            const Int i = A.row_idx[static_cast<std::size_t>(k)];
-            if (i <= prev || i >= n) {
-                clean = false;
-                break;
-            }
-            prev = i;
+    const Int *ri = A.row_idx.data();
+    Int steps_down = 0;     // k in 1 .. nnz-1 with ri[k] <= ri[k-1]
+    if (check)
+        for (Int k = 1; k < nnz; ++k) steps_down += ri[k] <= ri[k - 1] ? 1 : 0;
+    Int boundary_down = 0;  // those at a column's first entry
+    int out = 0;
+    for (Int j = 0; j < n; ++j) {
+        const Int k0 = cp[j];
+        const Int k1 = cp[j + 1];
+        if (k0 == k1) {
+            ++missing_diag;
+            continue;
         }
         // Sorted rows >= j: the diagonal, when present, is the first entry.
-        if (k0 == k1 || A.row_idx[static_cast<std::size_t>(k0)] != j) ++missing_diag;
+        const Int r0 = ri[k0];
+        missing_diag += r0 != j ? 1 : 0;
+        if (check) {
+            boundary_down += (k0 > 0 && r0 <= ri[k0 - 1]) ? 1 : 0;
+            out |= ((r0 < j) | (ri[k1 - 1] >= n)) ? 1 : 0;
+        }
     }
+    // check = false: clean by contract.
+    const bool clean = !check || (out == 0 && steps_down == boundary_down);
 
     if (clean) {
         result.clean.n = n;
         result.clean.col_ptr = A.col_ptr;
         result.clean.row_idx = A.row_idx;
         result.clean.values = A.values;
-        result.original_to_clean.resize(nnz_sz);
-        for (Int k = 0; k < nnz; ++k) {
-            result.original_to_clean[static_cast<std::size_t>(k)] = k;
-        }
         result.missing_diag = missing_diag;
         result.was_clean = true;
         info.matrix_duplicates = 0;
