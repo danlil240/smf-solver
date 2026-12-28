@@ -1314,6 +1314,47 @@ TEST(DelayedPivots, RoundoffPivotsAreZeroPivots) {
         }
 }
 
+// exact_zero_pivots off: the second factorization only where the first factor
+// does not solve, so every system is still solved, with fewer factorizations.
+TEST(DelayedPivots, RoundoffPivotsWithoutExactCount) {
+    const int k = 40, m = k * k;
+    int kept = 0;
+    for (const double u : {0.01, 1e-8})
+        for (const int copies : {m / 10, m / 2})
+            for (const ScalingMethod scaling : {ScalingMethod::None, ScalingMethod::Matching}) {
+                SCOPED_TRACE("u=" + std::to_string(u) + " copies=" + std::to_string(copies) +
+                             " scaling=" + std::to_string(static_cast<int>(scaling)));
+                const CscLower A = kkt_with_mixed_rows(k, copies, 1.0);
+                const std::vector<double> b = row_sums(A);
+                Control ctrl;
+                ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+                ctrl.pivot_u = u;
+                ctrl.scaling = scaling;
+                ctrl.continue_on_singular = true;
+                int refactors[2] = {0, 0}, zeros[2] = {0, 0};
+                for (const bool exact : {false, true}) {
+                    ctrl.exact_zero_pivots = exact;
+                    Solver solver;
+                    Info info;
+                    auto ak = solver.analyse(A, ctrl, info);
+                    ASSERT_NE(ak.get(), nullptr);
+                    FactorKeep fk;
+                    solver.factor(*ak, ctrl, info, fk);
+                    refactors[exact] = info.roundoff_refactors;
+                    zeros[exact] = info.num_zero;
+                    std::vector<double> x = b;
+                    ASSERT_EQ(solver.solve(fk, ctrl, info, x.data(), A.n, 1), 0);
+                    const auto val = smf::bench::validate(A, b, x, 1);
+                    EXPECT_TRUE(smf::bench::is_qualified_validation(val))
+                        << "exact=" << exact << " eta_inf=" << val.eta_inf << " omega=" << val.omega;
+                }
+                EXPECT_LE(refactors[0], refactors[1]);
+                EXPECT_LE(zeros[0], copies);
+                kept += refactors[1] - refactors[0];
+            }
+    EXPECT_GT(kept, 0);
+}
+
 // With continue_on_singular off, such a matrix is either solved accurately or
 // reported singular: no wrong solution, and no error where the factor works.
 TEST(DelayedPivots, RoundoffPivotsWithoutContinueOnSingular) {

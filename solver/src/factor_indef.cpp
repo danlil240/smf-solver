@@ -155,16 +155,17 @@ std::vector<std::pair<std::size_t, std::size_t>> steps_below(const AnalysisKeep 
 // takes values as zero, or 0 when the finished factor needs none: it has no
 // pivot that is a rounding error and that the threshold would take as zero, or
 // the threshold would also change other tiny pivots and the factor solves as
-// it is. `zeros_fail`: a factor with zero pivots is an error (Control::
-// continue_on_singular off), so one that solves as it is stays. (ptr, idx,
-// val): the factored matrix, permuted and scaled.
+// it is. `keep_if_solves`: one that solves as it is stays in any case, since
+// a factor with zero pivots is an error (Control::continue_on_singular off) or
+// their count is not wanted (Control::exact_zero_pivots off). (ptr, idx, val):
+// the factored matrix, permuted and scaled.
 // `fronts`: SerialFactorStats::tiny_pivot_fronts by `bound`, a zero threshold
 // at least as large as the one returned.
 double roundoff_pivot_threshold(const AnalysisKeep &keep, const FactorKeep &fkeep,
                                 const std::vector<Int> &fronts, double bound,
                                 const std::vector<Int> &ptr, const std::vector<Int> &idx,
                                 const std::vector<double> &val,
-                                double tol, bool zeros_fail, int threads) {
+                                double tol, bool keep_if_solves, int threads) {
   // Pivots at or above the threshold would stay in a second factorization. That
   // includes a 2x2 pivot with a tiny determinant beside a huge entry, common in
   // barrier KKT matrices: (6e-4 1e5; 1e5 -7e12) leaves 3e-3 once -7e12 is
@@ -284,8 +285,8 @@ double roundoff_pivot_threshold(const AnalysisKeep &keep, const FactorKeep &fkee
   scan(bound, true);
   if (!found) return 0.0;
   const double threshold = tol * smallest_column_max(ptr, idx, val);
-  scan(threshold, zeros_fail);
-  if (!found || ((others || zeros_fail) && factor_solves(fkeep, ptr, idx, val, threads))) return 0.0;
+  scan(threshold, keep_if_solves);
+  if (!found || ((others || keep_if_solves) && factor_solves(fkeep, ptr, idx, val, threads))) return 0.0;
   return threshold;
 }
 
@@ -1044,7 +1045,8 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
               : 1;
       *next_zero_below =
           roundoff_pivot_threshold(keep, fkeep, st.tiny_pivot_fronts, ws.tiny_pivot_below, ap_col_ptr, ap_row_idx,
-                                   ws.perm_values, ctrl.zero_pivot_tol, !ctrl.continue_on_singular, solve_threads);
+                                   ws.perm_values, ctrl.zero_pivot_tol,
+                                   !ctrl.continue_on_singular || !ctrl.exact_zero_pivots, solve_threads);
     }
 
     ++ws.warmup_calls;
