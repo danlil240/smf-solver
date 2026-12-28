@@ -236,3 +236,36 @@ TEST(IpmRefine, AnUnusableRaisedFactorIsUndone) {
     }
     EXPECT_GT(undone, 0);
 }
+
+// A caller that raises the threshold itself (IPOPT after a refinement that
+// failed) gets the scaling that belongs to it, also after Auto went passive.
+// Not with Off, and not for a threshold that never rose.
+TEST(IpmRefine, ACallersHigherThresholdIsEquilibrated) {
+    CscLower A = refinable(1);
+    // Badly scaled rows and columns: equilibration is visible in the factor.
+    for (std::size_t c = 0; c < static_cast<std::size_t>(A.n); ++c)
+        for (Int p = A.col_ptr[c]; p < A.col_ptr[c + 1]; ++p)
+            A.values[static_cast<std::size_t>(p)] *=
+                std::pow(4.0, static_cast<double>(c % 5) + static_cast<double>(A.row_idx[static_cast<std::size_t>(p)] % 5));
+    for (const IpmRefine mode : {IpmRefine::Off, IpmRefine::Auto, IpmRefine::On}) {
+        IpmSession s;
+        ASSERT_EQ(s.analyse(A, A.values, careless(), refining(mode)), ErrorCode::Success);
+        for (int k = 0; k < 6; ++k) {
+            Control c = careless();
+            if (k >= 4) c.pivot_u = 1e-6;
+            s.set_control(c);
+            ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+            const std::vector<double> b = ones(A);
+            std::vector<double> x = b;
+            ASSERT_EQ(s.solve(x.data(), A.n, 1), 0);
+            std::vector<double> r = residual(A, b, x);
+            ASSERT_EQ(s.solve(r.data(), A.n, 1), 0); // the caller refines
+            const bool raised = k >= 4 && mode != IpmRefine::Off;
+            if (mode != IpmRefine::On) EXPECT_EQ(!s.factor_keep().scale.empty(), raised) << k;
+            EXPECT_EQ(s.stats().refine_equilibrated, raised ? k - 3 : 0) << k;
+        }
+        ASSERT_TRUE(s.restart(careless()));
+        ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+        EXPECT_EQ(s.stats().refine_equilibrated, 0);
+    }
+}

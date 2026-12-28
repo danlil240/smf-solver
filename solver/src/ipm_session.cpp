@@ -361,7 +361,16 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
 
   if (!ak_ && run_analysis() != ErrorCode::Success) return IpmFactorStatus::Error;
   prepare_analysis();
-  if (refine_raised_) raise_pivoting(factor_ctrl_);
+  if (refine_first_u_ < 0.0) refine_first_u_ = factor_ctrl_.pivot_u;
+  if (refine_raised_) {
+    raise_pivoting(factor_ctrl_);
+  } else if (ipm_.refine != IpmRefine::Off && ipm_.static_mode == StaticMode::Off &&
+             factor_ctrl_.pivot_u > refine_first_u_ &&
+             factor_ctrl_.matrix_type != MatrixType::RealSymmetricPositiveDefinite) {
+    factor_ctrl_.scaling = ScalingMethod::Equilibration;
+    factor_ctrl_.user_scale = nullptr;
+    ++stats_.refine_equilibrated;
+  }
 
   // Early abort: armed with an expectation (explicit, else learned) on an
   // indefinite matrix. Negative pivots only accumulate, so exceeding the
@@ -695,6 +704,7 @@ void IpmSession::reset_refinement() {
   refine_watching_ = ipm_.refine == IpmRefine::Auto;
   refine_raised_ = false;
   refine_raise_tried_ = false;
+  refine_first_u_ = -1.0;
   watch_solved_ = false;
   watch_followed_ = false;
   watch_run_ = 0;

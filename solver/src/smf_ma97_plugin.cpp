@@ -311,6 +311,7 @@ struct PluginStats
         ipm.refine_raised += st.refine_raised;
         ipm.refine_undone += st.refine_undone;
         ipm.refine_contradicted += st.refine_contradicted;
+        ipm.refine_equilibrated += st.refine_equilibrated;
     }
     ~PluginStats()
     {
@@ -345,8 +346,9 @@ struct PluginStats
                      "[smf_ma97] scalar: kept=%d breakdowns=%d wrong_inertia=%d (checked %d) stalled=%d contradicted=%d refine_steps=%ld\n",
                      ipm.scalar_kept, ipm.scalar_breakdowns, ipm.scalar_wrong_inertia, ipm.scalar_checked, ipm.scalar_stalled,
                      ipm.scalar_contradicted, ipm.scalar_refine_steps);
-        std::fprintf(stderr, "[smf_ma97] refine: sessions=%ld steps=%ld raised=%d undone=%d contradicted=%d\n",
-                     refine_sessions, ipm.refine_steps, ipm.refine_raised, ipm.refine_undone, ipm.refine_contradicted);
+        std::fprintf(stderr, "[smf_ma97] refine: sessions=%ld steps=%ld raised=%d undone=%d contradicted=%d equilibrated=%ld\n",
+                     refine_sessions, ipm.refine_steps, ipm.refine_raised, ipm.refine_undone, ipm.refine_contradicted,
+                     ipm.refine_equilibrated);
     }
 };
 static PluginStats g_stats;

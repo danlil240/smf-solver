@@ -88,6 +88,8 @@ By default IPOPT checks each step against its linear system and refines it. When
 
 The plugin then does this itself: it refines every solve to the same tolerance (1e-10), and when a refinement stalls it raises the pivot threshold to 1e-6 with equilibration scaling for the rest of the solve. It finds out from the first few factorizations whether IPOPT refines, and if so it stops. Nothing needs to be set. `SMF_IPM_REFINE=off` turns it off.
 
+When IPOPT does refine, it raises the pivot threshold itself after a failed refinement. The plugin then adds the equilibration scaling, without which the higher threshold can delay very many pivots and take seconds per factorization.
+
 On a minimum-time quadcopter flip with 5,000 points this took IPOPT from a median of 194 iterations to 100. Not every problem gains, see [the results](performance/2026-12-28-refined-solves.md). It applies to the MA97 plugin. The native interface (`linear_solver=smf`) does not do it.
 
 ## Run-to-run differences

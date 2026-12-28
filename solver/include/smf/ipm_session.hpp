@@ -90,6 +90,7 @@ struct IpmStats {
   int refine_raised = 0;           // 1 after a stall raised the pivoting (once per history)
   int refine_undone = 0;           // 1 when the raised pivoting left no usable factor
   int refine_contradicted = 0;     // the raised factor has another inertia than factor() reported
+  long refine_equilibrated = 0;    // factorizations equilibrated because the caller raised pivot_u
 };
 
 /// One KKT pattern factorized repeatedly by an interior-point method.
@@ -200,7 +201,11 @@ struct IpmStats {
 ///    scaling belongs to the threshold: without it the higher one runs into
 ///    delay cascades on badly scaled KKT systems. The inertia may then differ
 ///    from the one factor() reported: handled as for a contradicted scalar
-///    factor (Feature 4).
+///    factor (Feature 4);
+///  - a caller that raises Control::pivot_u itself, above the one the history
+///    began with, gets the equilibration scaling too (IPOPT raises ma97_u
+///    after a refinement that fails, and leaves the scaling as it was). This
+///    holds in Auto also after the session stopped refining.
 /// IpmRefine::Auto starts like On and decides once, from the right-hand sides
 /// of the first factors. A caller that refines follows every solve with one
 /// for its residual on the same factor, which after a refined solve is tiny.
@@ -358,6 +363,7 @@ class IpmSession {
   bool refine_raised_ = false;         // factor() raises the pivoting
   bool refine_raise_tried_ = false;    // never again in this history
   bool refine_watching_ = false;       // Auto, not decided yet
+  double refine_first_u_ = -1.0;       // Control::pivot_u of the history's first factor
   bool watch_solved_ = false;          // the last factor was solved with
   bool watch_followed_ = false;        // and one solve was a refinement
   int watch_run_ = 0;                  // solved factors in a row: > 0 with, < 0 without one
