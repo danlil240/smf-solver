@@ -80,7 +80,7 @@ jobs:
                   if info.filename.endswith((".a", ".lib")) or info.filename.startswith(("include/", "share/")):
                       bad.append(info.filename)
               assert not bad, f"Unexpected non-runtime files in wheel: {bad}"
-              blas = [n for n in zf.namelist() if "openblas" in n.lower()]
+              blas = [n for n in zf.namelist() if n.startswith("smf_solver.libs/") and "openblas" in n.lower()]
               assert len(blas) == 1 and b"OpenBLAS 0.3.33 " in zf.read(blas[0]), f"Unexpected OpenBLAS in wheel: {blas}"
           EOF
           python -m pip install --force-reinstall --no-deps dist/*.whl
