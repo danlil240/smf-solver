@@ -2,7 +2,7 @@
 
 Over 1,250 systems from 699 matrices, smf gives an accurate answer within twice the fastest solver's time on 84% of them, at 1 and at 8 threads. The next best solver, MA57, does so on 75% at 1 thread and 65% at 8.
 
-Against the fastest accurate other solver on each system, which is a different solver from one system to the next, smf is level at 1 thread (1.00 of its time) and faster at 8 (0.95).
+No single other solver is that good, but the best of the seven, picked afterwards for each system, is a harder rival: smf takes 1.14 times its time at 1 thread and 1.05 times at 8. smf is slower than it on small systems and faster on large ones, as the table under [By size](#by-size) shows.
 
 ## 1 thread
 
@@ -40,8 +40,24 @@ Against the fastest accurate other solver on each system, which is a different s
 
 CHOLMOD ran on the 148 positive definite matrices only. It has no curve, but it counts when the fastest solver is picked.
 
+## By size
+
+smf's time divided by the time of the fastest accurate other solver on each system, geometric mean. Below 1 smf is faster. Only systems that smf and at least one other solver solve accurately count.
+
+| unknowns | systems | 1 thread | 8 threads | 1 thread, 10 ms shift | 8 threads, 10 ms shift |
+|---|---:|---:|---:|---:|---:|
+| under 1,000 | 277 | 1.28 | 1.30 | 1.00 | 1.00 |
+| 1,000 to 10,000 | 413 | 1.08 | 1.01 | 1.00 | 0.99 |
+| 10,000 to 50,000 | 304 | 1.25 | 1.11 | 1.07 | 0.98 |
+| 50,000 to 150,000 | 121 | 0.93 | 0.77 | 0.92 | 0.77 |
+| 150,000 and more | 55 | 0.83 | 0.65 | 0.83 | 0.65 |
+| all | 1,170 | 1.14 | 1.05 | 1.00 | 0.95 |
+
+The shifted columns add 10 ms to both times before dividing, as our other boards do. That gives little weight to systems that take only a few milliseconds, where the plain ratio counts every system the same.
+
 ## Where smf does not lead
 
+- On systems under 50,000 unknowns, picking the best other solver for each system beats smf at 1 thread.
 - With the IPOPT pivoting setting at 1 thread, MA57 is the fastest solver on 45% of the systems and smf on 28%. Within twice the fastest time smf leads, 89% to 80%.
 - On the QP and LP systems at 1 thread, MA57 is slightly ahead within twice the fastest time (78.1% to 77.1%), and MA27 and MA57 are the fastest more often than smf at both thread counts.
 - smf's losses are mostly in the analysis: on matrices of 10,000 to 50,000 unknowns it spends more time on choosing an ordering and a scaling than the best other solver does.
