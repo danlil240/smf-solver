@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -161,6 +162,28 @@ BackwardError dense_backward_error(const CscLower &A, const std::vector<double> 
 
 } // namespace
 
+namespace {
+
+struct Factored {
+    CscLower A;
+    Control ctrl;
+    std::unique_ptr<AnalysisKeep> ak;
+    FactorKeep fk;
+};
+
+void factor_indefinite(const CscLower &A, Factored &f) {
+    f.A = A;
+    f.ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+    Solver solver;
+    Info info;
+    NumericWorkspace nws;
+    f.ak = solver.analyse(f.A, f.ctrl, info);
+    ASSERT_NE(f.ak.get(), nullptr);
+    ASSERT_EQ(solver.factor(*f.ak, f.A, f.ctrl, info, f.fk, nws), FactorStatus::Success);
+}
+
+} // namespace
+
 // The one-pass FP64 backward errors against the definitions on the dense
 // matrix, for solutions perturbed by 1e-12 ... 1e-2.
 TEST(Refinement, BackwardErrorMatchesDenseReference) {
@@ -219,29 +242,111 @@ TEST(Refinement, BackwardErrorSpecialCases) {
         v[0] = bad;
         EXPECT_EQ(backward_error(A, v, good, std::vector<double>{1.0, 0.0, 0.0}, ws).omega, inf);
     }
+    // The values are the ones given, not the matrix' own.
+    CscLower pattern = A;
+    pattern.values.clear();
+    EXPECT_EQ(backward_error(pattern, A.values, good, std::vector<double>{1.0, 0.0, 0.0}, ws).omega, 0.0);
+    // Rows outside the lower triangle.
+    for (Int row : {Int{-1}, Int{0}, Int{3}}) {
+        pattern = A;
+        pattern.row_idx[2] = row;
+        EXPECT_EQ(backward_error(pattern, A.values, good, std::vector<double>{1.0, 0.0, 0.0}, ws).omega, inf);
+        FactorKeep none;
+        std::vector<double> x{1.0, 0.0, 0.0};
+        EXPECT_EQ(check_and_refine(pattern, A.values, none, Control{}, good, x, 1, ws).status, ErrorCode::IllegalValue);
+        EXPECT_EQ(x, (std::vector<double>{1.0, 0.0, 0.0}));
+    }
 }
 
-namespace {
-
-struct Factored {
+// A product that overflows in a row after one with an error of its own: the
+// residual and the denominator are both infinite there.
+TEST(Refinement, OverflowInALaterRowIsNotAccurate) {
+    const double inf = std::numeric_limits<double>::infinity();
     CscLower A;
-    Control ctrl;
-    std::unique_ptr<AnalysisKeep> ak;
-    FactorKeep fk;
-};
+    A.n = 2;
+    A.col_ptr = {0, 1, 2};
+    A.row_idx = {0, 1};
+    A.values = {1.0, 1e200};
+    const std::vector<double> b{1.0, 1.0, 1.0, 1.0};
+    std::vector<double> x{1.0 + 1e-15, 1e200, 1.0 + 1e-15, 1e-200};
+    SolveWorkspace ws;
+    EXPECT_EQ(backward_error(A, A.values, std::span(b).first(2), std::span(x).first(2), ws).omega, inf);
+    Control only;
+    only.refinement_max_iters = 0;
+    FactorKeep none;
+    for (int nrhs : {1, 2}) {
+        SCOPED_TRACE(nrhs);
+        const RefinementResult rr = check_and_refine(A, A.values, none, only, b, x, nrhs, ws);
+        EXPECT_EQ(rr.status, ErrorCode::MaxIterations);
+        EXPECT_EQ(rr.omega, inf);
+    }
+}
 
-void factor_indefinite(const CscLower &A, Factored &f) {
-    f.A = A;
-    f.ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+// A row that holds only roundoff: b_i = 0, and x_i, exactly 0, came out as
+// 1e-17 next to entries of size 1. Its plain omega is 1, the safeguarded one
+// 1e-17, and there is nothing to refine. An error of 1e-6 in the same place
+// is not excused.
+TEST(Refinement, RowsOfRoundoffAreNotRefined) {
+    CscLower A;
+    A.n = 3;
+    A.col_ptr = {0, 2, 3, 4};
+    A.row_idx = {0, 1, 1, 2};
+    A.values = {2.0, 1.0, 2.0, 1.0};
+    Factored f;
+    ASSERT_NO_FATAL_FAILURE(factor_indefinite(A, f));
+    const std::vector<double> b{3.0, 3.0, 0.0};
+    SolveWorkspace ws;
+    for (double error : {1e-17, 1e-6}) {
+        SCOPED_TRACE(error);
+        const bool noise = error < 1e-10;
+        std::vector<double> x{1.0, 1.0, error};
+        const BackwardError e = backward_error(A, A.values, b, x, ws);
+        EXPECT_EQ(e.omega, 1.0);
+        EXPECT_NEAR(e.omega_safeguarded, noise ? error : 1.0, 1e-20);
+        Control c = f.ctrl;
+        c.refine_method = RefineMethod::Fgmres;
+        const RefinementResult rr = check_and_refine(A, A.values, f.fk, c, b, x, 1, ws);
+        EXPECT_EQ(rr.status, ErrorCode::Success);
+        EXPECT_EQ(rr.iterations == 0, noise);
+        EXPECT_EQ(rr.omega_start, 1.0);
+        c.check_safeguard = false;
+        x[2] = error;
+        EXPECT_GE(check_and_refine(A, A.values, f.fk, c, b, x, 1, ws).iterations, 1);
+        if (!noise) EXPECT_LE(rr.omega, 1e-8);
+    }
+}
+
+// A singular matrix, a right-hand side out of its range and the factor of a
+// regular neighbour: FGMRES cannot reduce the residual below the part out of
+// range, and stops before the step budget instead of trying on.
+TEST(Refinement, HopelessColumnStopsEarly) {
+    std::mt19937 rng(41);
+    std::uniform_real_distribution<double> unit(-1.0, 1.0);
+    CscLower A = random_symmetric(60, 3, 0.5, rng);
+    A.n = 62;
+    for (Int row : {60, 61, 61}) A.row_idx.push_back(row);
+    A.values.insert(A.values.end(), {1.0, 1.0, 1.0});
+    A.col_ptr.push_back(A.col_ptr.back() + 2);
+    A.col_ptr.push_back(A.col_ptr.back() + 1);
+    CscLower E = A;
+    E.values.back() = 3.0;
+    Factored f;
+    ASSERT_NO_FATAL_FAILURE(factor_indefinite(E, f));
+    std::vector<double> b(62);
+    for (double &v : b) v = unit(rng);
+    b[60] = 1.0;
+    b[61] = -1.0;
+    std::vector<double> x = b;
     Solver solver;
     Info info;
-    NumericWorkspace nws;
-    f.ak = solver.analyse(f.A, f.ctrl, info);
-    ASSERT_NE(f.ak.get(), nullptr);
-    ASSERT_EQ(solver.factor(*f.ak, f.A, f.ctrl, info, f.fk, nws), FactorStatus::Success);
+    SolveWorkspace ws;
+    ASSERT_EQ(solver.solve(f.fk, f.ctrl, info, x.data(), 62, 1, ws), 0);
+    const RefinementResult rr = check_and_refine(A, A.values, f.fk, f.ctrl, b, x, 1, ws);
+    EXPECT_EQ(rr.status, ErrorCode::MaxIterations);
+    EXPECT_EQ(rr.method_used, RefineMethod::Fgmres);
+    EXPECT_LE(rr.iterations, 6);
+    EXPECT_LE(rr.omega, rr.omega_start);
 }
-
-} // namespace
 
 // Several right-hand sides: each column is judged on its own. Columns that
 // pass keep their solution bit for bit, a zero right-hand side included; the
@@ -294,16 +399,17 @@ TEST(Refinement, CheckRefinesOnlyTheColumnsThatMiss) {
     }
 }
 
-// Groups of columns, on one thread and on several, against one column at a
-// time: the same columns pass and stay untouched, the same ones are refined,
-// and a column that is not finite does not disturb its group.
+// Groups of columns, on one thread and on several: the same bits in x, the
+// columns that pass stay untouched, the others are refined, and a column that
+// is not finite does not disturb its group. 64 columns are enough work for
+// the check to use its threads.
 TEST(Refinement, CheckGroupsColumns) {
     constexpr int n = 3000;
     std::mt19937 rng(23);
     std::uniform_real_distribution<double> unit(-1.0, 1.0);
     Factored f;
     ASSERT_NO_FATAL_FAILURE(factor_indefinite(random_symmetric(n, 2, 2.0, rng), f));
-    for (int nrhs : {2, 3, 7, 15, 40}) {
+    for (int nrhs : {2, 3, 7, 15, 64}) {
         SCOPED_TRACE(nrhs);
         std::vector<double> b(static_cast<std::size_t>(n) * nrhs);
         for (double &v : b) v = unit(rng);
@@ -321,14 +427,34 @@ TEST(Refinement, CheckGroupsColumns) {
                 if (c == broken && i == 17) v = std::numeric_limits<double>::quiet_NaN();
             }
         const std::vector<double> start = x;
+        // One column at a time, checked only.
+        std::vector<double> omega(static_cast<std::size_t>(nrhs));
+        double worst = 0.0;
+        for (int c = 0; c < nrhs; ++c) {
+            const std::size_t off = static_cast<std::size_t>(c) * n;
+            omega[static_cast<std::size_t>(c)] =
+                backward_error(f.A, f.A.values, std::span(b).subspan(off, n), std::span(x).subspan(off, n), ws).omega;
+            worst = std::max(worst, omega[static_cast<std::size_t>(c)]);
+            if (c != broken) EXPECT_EQ(omega[static_cast<std::size_t>(c)] > 1e-8, corrupted(c)) << c;
+        }
+        std::vector<double> serial;
         for (int threads : {1, 4}) {
             SCOPED_TRACE(threads);
             Control c4 = f.ctrl;
             c4.num_threads = threads;
+            c4.deterministic = true;  // else the correction solves split the columns by thread count
+            Control only = c4;
+            only.refinement_max_iters = 0;
+            SolveWorkspace fresh;
+            const RefinementResult checked = check_and_refine(f.A, f.A.values, f.fk, only, b, x = start, nrhs, fresh);
+            EXPECT_EQ(checked.omega, worst);
+            EXPECT_EQ(fresh.column_ws.size(), threads == 4 && nrhs == 64 ? 4u : 0u);
             x = start;
             const RefinementResult rr = check_and_refine(f.A, f.A.values, f.fk, c4, b, x, nrhs, ws);
             EXPECT_EQ(rr.status, broken < 0 ? ErrorCode::Success : ErrorCode::MaxIterations);
             EXPECT_GE(rr.iterations, 1);
+            if (threads == 1) serial = x;
+            EXPECT_EQ(std::memcmp(x.data(), serial.data(), x.size() * sizeof(double)), 0);
             for (int c = 0; c < nrhs; ++c) {
                 const std::size_t off = static_cast<std::size_t>(c) * n;
                 const std::vector<double> xc(x.begin() + off, x.begin() + off + n);
@@ -344,8 +470,9 @@ TEST(Refinement, CheckGroupsColumns) {
     }
 }
 
-// Input with every entry split in two and the rows of a column in reverse
-// order is checked on the analysis' cleaned pattern, with the halves summed.
+// Input with every entry split in two parts of opposite sign and the rows of
+// a column in reverse order is checked on the analysis' cleaned pattern, with
+// the parts summed: taken separately they would make |A| five times as large.
 TEST(Refinement, CheckSumsDuplicateEntries) {
     std::mt19937 rng(31);
     std::uniform_real_distribution<double> unit(-1.0, 1.0);
@@ -355,7 +482,7 @@ TEST(Refinement, CheckSumsDuplicateEntries) {
     D.col_ptr.push_back(0);
     for (Int j = 0; j < A.n; ++j) {
         for (Int p = A.col_ptr[j + 1]; p-- > A.col_ptr[j];)
-            for (double part : {0.25, 0.75}) {
+            for (double part : {3.0, -2.0}) {
                 D.row_idx.push_back(A.row_idx[p]);
                 D.values.push_back(part * A.values[p]);
             }
@@ -369,6 +496,7 @@ TEST(Refinement, CheckSumsDuplicateEntries) {
     EXPECT_EQ(f.ak->cleaned.row_idx, A.row_idx);
     ASSERT_EQ(values.size(), A.values.size());
     for (std::size_t k = 0; k < values.size(); ++k) EXPECT_NEAR(values[k], A.values[k], 1e-15 * std::fabs(A.values[k]));
+    const std::vector<double> summed = values;
     values.pop_back();
     EXPECT_FALSE(cleaned_values(*f.ak, values, values));
 
@@ -381,6 +509,16 @@ TEST(Refinement, CheckSumsDuplicateEntries) {
     // The solve passes the check, so nothing is refined.
     EXPECT_EQ(info.refinement_iterations, 0);
     EXPECT_TRUE(smf::bench::is_qualified_validation(smf::bench::validate(A, b, x, 1)));
+
+    // An error that the parts taken separately would report differently: the
+    // omega is the one of the summed matrix.
+    for (double &v : x) v *= 1.0 + 1e-3 * unit(rng);
+    SolveWorkspace ws;
+    const double omega = backward_error(A, summed, b, x, ws).omega;
+    EXPECT_NE(backward_error(D, D.values, b, x, ws).omega, omega);
+    const RefinementResult rr = check_and_refine(*f.ak, summed, f.fk, f.ctrl, b, x, 1, ws);
+    EXPECT_EQ(rr.omega_start, omega);
+    EXPECT_EQ(rr.status, ErrorCode::Success);
 }
 
 // A factor of another matrix, so bad that plain steps contract slowly or not

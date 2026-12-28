@@ -739,6 +739,9 @@ int main(int argc, char **argv) {
     // SMF_BENCH_SOLVE_CHECK = 0 | 1: Control::check_solution (the accuracy
     // check of every solve; the smf adapter runs it as smf_solve does).
     if (const char *e = std::getenv("SMF_BENCH_SOLVE_CHECK")) ctrl.check_solution = std::atoi(e) != 0;
+    // SMF_BENCH_CHECK_SAFEGUARD = 0 | 1: Control::check_safeguard (full solves;
+    // checked correction solves run without it).
+    if (const char *e = std::getenv("SMF_BENCH_CHECK_SAFEGUARD")) ctrl.check_safeguard = std::atoi(e) != 0;
     // SMF_BENCH_REFINE_OMEGA_TARGET, SMF_BENCH_REFINE_GROWTH (double):
     // Control::refine_omega_target / refine_growth_threshold.
     if (const char *e = std::getenv("SMF_BENCH_REFINE_OMEGA_TARGET")) ctrl.refine_omega_target = std::atof(e);

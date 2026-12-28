@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <algorithm>
+#include <utility>
 
 #if defined(SMF_HAS_MA27_IMPL) && SMF_HAS_MA27_IMPL
 // MA27 double-precision Fortran interface (CoinHSL / libcoinhsl).
@@ -480,7 +481,7 @@ public:
             stats_.refine_omega_start = rr.omega_start;
         } else if (rc == 0 && do_check && (ak_->input_clean || summed_values_ready())) {
             const bool clean = ak_->input_clean;
-            const RefinementResult rr = check_and_refine(clean ? *pattern_ : ak_->cleaned,
+            const RefinementResult rr = check_and_refine(*ak_,
                                                          clean ? values_ : std::span<const double>(summed_),
                                                          fk_, ctrl_, rhs_copy_,
                                                          b_and_x.first(static_cast<std::size_t>(n) * nrhs), nrhs, sws_);
@@ -508,11 +509,15 @@ public:
     // Exception: when the full solve needed FGMRES, plain steps with this
     // factor do not reduce the error, so the corrections are checked and
     // refined too. Without it the loop undoes the refined solution of
-    // kkt_nsct (omega 1e-9 -> 1.5e-5).
+    // kkt_nsct (omega 1e-9 -> 1.5e-5). Without the safeguard for rows of
+    // roundoff, for the same reason: the loop adds the correction to x, where
+    // those rows are not roundoff.
     Outcome solve_correction(std::span<double> r) override {
         const bool weak_factor = needed_fgmres_;
         correction_ = !weak_factor;
+        const bool safeguard = std::exchange(ctrl_.check_safeguard, false);
         const Outcome out = solve(r, 1);
+        ctrl_.check_safeguard = safeguard;
         correction_ = false;
         needed_fgmres_ = weak_factor;
         return out;
