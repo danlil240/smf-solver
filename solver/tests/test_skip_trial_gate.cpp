@@ -1118,6 +1118,42 @@ TEST(SkipTrialGate, NotDiagonalProofCountsNonzerosOnly) {
     EXPECT_FALSE(provably_not_diagonal(A));
 }
 
+// With threads a skip leaves the trial's worker behind when it is in a step
+// that cannot be interrupted: the analysis is the serial one whenever that
+// happens, and the worker outlives the Solver, the input and the arena.
+TEST(SkipTrialGate, ASkipWithThreadsDoesNotDependOnTheWorker) {
+    const CscLower mats[] = {opf_like_kkt(10000, 1000, 7), control_kkt(80, 4.1, 1e-9), opf_like_kkt(30000, 9000, 3)};
+    for (const CscLower &A : mats) {
+        Control c;
+        c.matrix_type = MatrixType::RealSymmetricIndefinite;
+        c.auto_threads = false;
+        c.num_threads = 1;
+        Info i1;
+        const auto a1 = Solver().analyse(A, c, i1);
+        ASSERT_NE(a1, nullptr);
+        ASSERT_TRUE(i1.matching_trial_skipped);
+        c.num_threads = 4;
+        std::vector<std::unique_ptr<AnalysisKeep>> kept;
+        auto s = std::make_unique<Solver>();
+        for (int rep = 0; rep < 12; ++rep) {
+            Info i4;
+            auto copy = std::make_unique<CscLower>(A);
+            auto a4 = s->analyse(*copy, c, i4);
+            copy.reset();
+            if (rep % 3 == 1) s = std::make_unique<Solver>();
+            ASSERT_NE(a4, nullptr);
+            EXPECT_TRUE(i4.matching_trial_skipped);
+            EXPECT_EQ(a4->perm, a1->perm);
+            EXPECT_EQ(a4->front_row_idx, a1->front_row_idx);
+            if (rep % 2 == 0) kept.push_back(std::move(a4));
+        }
+        s.reset();
+        Info inf;
+        FactorKeep fk;
+        EXPECT_EQ(Solver().factor(*kept.back(), c, inf, fk), FactorStatus::Success);
+    }
+}
+
 // provably_not_diagonal() only ever claims what the matcher finds: random
 // matrices from diagonally dominant to not, with dense columns, zero
 // diagonals and wide ranges.

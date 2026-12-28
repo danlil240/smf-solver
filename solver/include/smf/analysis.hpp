@@ -92,6 +92,10 @@ struct AnalysisKeep {
     /// Control::skip_trial_fallback: set when the trial was skipped under
     /// it, null otherwise. Shared by copies of this keep.
     std::shared_ptr<SkipTrialFallback> skip_fallback;
+  /// A matching trial given up while its worker thread was inside a step
+  /// that cannot be interrupted (num_threads > 1): the worker finishes the
+  /// step on memory of its own and ends. Joined by the destructor.
+  std::shared_ptr<void> abandoned_trial;
     /// The base AMD flops per row the gate decided on (Info::
     /// matching_gate_flops_per_row); 0 when it was not evaluated.
     double                   matching_gate_flops_per_row = 0.0;
