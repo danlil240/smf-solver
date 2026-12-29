@@ -100,6 +100,8 @@ At IPOPT's pivot threshold (1e-8) a factorization may take a pivot that costs ma
 - in the factorization after one that IPOPT refused, for its inertia for example;
 - in all later ones once IPOPT raised the pivot threshold.
 
+IPOPT raises the threshold up to `ma97_umax` (1e-4). If you set `ma97_u` to that value, or `ma97_umax` down to `ma97_u`, IPOPT cannot raise it, and a step that it cannot refine does not bring the search back. Use `SMF_PIVOT_SEARCH=always` then.
+
 `SMF_PIVOT_SEARCH=always` searches in every factorization, `off` in none.
 
 ## Slow factorizations and "Singular system, estimated rank 0"
