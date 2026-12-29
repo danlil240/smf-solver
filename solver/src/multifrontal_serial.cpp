@@ -220,6 +220,9 @@ struct FrontPass {
   TileWorkspace *tiles = nullptr; // tile-task scratch (top of the tree only)
   std::size_t fo = 0, ro = 0, cv_top = 0, cr_top = 0;
   SerialFactorStats st;
+  // Tree-parallel under a work limit: how much of st.front_work the threads'
+  // shared count (FactorContext::work_shared) already holds.
+  long long work_counted = 0;
   int64_t growths = 0;
   // Small-front buffers (Control::small_front_kernels): a front of at most
   // kSmallFrontMax rows is assembled and factored in one of these, in the
@@ -372,7 +375,9 @@ struct FactorContext {
   bool small_fronts = false;
   // Work limit (scale on delay; -1 = off): a front whose own work would take
   // the count past it is not factored. work_shared: the threads' shared
-  // count (null: the pass's own, the serial engine).
+  // count (null: the pass's own, the serial engine). A pass adds its work to
+  // it in batches, so it can run behind by less than a batch per pass; the
+  // passes' rest is added when the threads have joined.
   long long work_cap = -1;
   const std::atomic<long long> *work_shared = nullptr;
   // Tree-parallel: the top-part flags per supernode (null: the serial
@@ -658,7 +663,8 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   if (cx.work_cap >= 0) {
     const long long w = static_cast<long long>(num_elig) * f * f;
     const long long done = cx.work_shared != nullptr
-                               ? cx.work_shared->load(std::memory_order_relaxed)
+                               ? cx.work_shared->load(std::memory_order_relaxed) +
+                                     (P.st.front_work - P.work_counted)
                                : P.st.front_work;
     if (done + w > cx.work_cap || (cx.early != nullptr && cx.early->reach(s, w))) {
       P.st.front_work += w;
@@ -1867,13 +1873,28 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       failed.compare_exchange_strong(ok, static_cast<int>(ErrorCode::InertiaExceeded),
                                      std::memory_order_relaxed);
     };
-    // work_limit: the same, with the fronts' work.
-    const auto count_work = [&](long long added) {
-      if (added <= 0 || work_done.fetch_add(added, std::memory_order_relaxed) + added <= work_cap)
-        return;
+    // work_limit: the same, with the fronts' work. Every thread reads the
+    // count before each front, so an add per front makes the threads wait for
+    // each other's cache line (10% of the factor time on 8 threads on trees
+    // of small fronts). A pass adds once it has work_batch to add: the passes
+    // together hold back at most 1/kWorkLimitBatches of the limit, and a
+    // factorization that stays below it makes at most kWorkLimitBatches x
+    // threads adds. The rest is added after each phase (count_rest), so the
+    // exact total decides whether the factorization stops.
+    constexpr long long kWorkLimitBatches = 1024;
+    const long long work_batch = std::max<long long>(1, work_cap / (kWorkLimitBatches * threads));
+    const auto count_work = [&](FrontPass &P, long long batch) {
+      const long long added = P.st.front_work - P.work_counted;
+      if (added < batch) return;
+      P.work_counted = P.st.front_work;
+      if (work_done.fetch_add(added, std::memory_order_relaxed) + added <= work_cap) return;
       int ok = static_cast<int>(ErrorCode::Success);
       failed.compare_exchange_strong(ok, static_cast<int>(ErrorCode::WorkLimitExceeded),
                                      std::memory_order_relaxed);
+    };
+    const auto count_rest = [&] {  // the threads have joined
+      if (!work_armed) return;
+      for (FrontPass &P : tpass) count_work(P, 1);
     };
     // Workers count no BLAS threads outside their own guards: the caller,
     // worker 0, stops counting its outer guard before the others start.
@@ -1954,7 +1975,6 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
           if (failed.load(std::memory_order_relaxed) != static_cast<int>(ErrorCode::Success))
             break;
           const int neg0 = P.st.inertia.negative;
-          const long long work0 = P.st.front_work;
           const Int next_s = k < hi ? keep.postorder[k + 1] : Int{-1};
           const ErrorCode e = process_front(cx, P, 1 + tid, keep.postorder[k], true,
                                             budget_regions ? &budget : nullptr, det_tc, next_s);
@@ -1965,7 +1985,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
           }
           P.diag_marks.emplace_back(keep.postorder[k], P.diag->size());
           if (armed) count_negatives(P.st.inertia.negative - neg0);
-          if (work_armed) count_work(P.st.front_work - work0);
+          if (work_armed) count_work(P, work_batch);
         }
         // The subtree root's end state, read by the top part after the join.
         if (budget_regions && complete)
@@ -1988,6 +2008,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         out_of_memory();
       }
     });
+    count_rest();
     st.subtree_seconds = seconds_since(phase1_start);
     main.growths += static_cast<int64_t>(ws.tree_par->root_values.growths() +
                                          ws.tree_par->root_rows.growths() - arena_growths0);
@@ -2113,7 +2134,6 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
           BudgetState top_state;
           if (budget_regions) top_state = top_in_state(s);
           const int neg0 = P.st.inertia.negative;
-          const long long work0 = P.st.front_work;
           ErrorCode e;
           {
             // Deterministic mode: BLAS on one thread whatever the front's
@@ -2132,7 +2152,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
             return false;
           }
           if (armed) count_negatives(P.st.inertia.negative - neg0);
-          if (work_armed) count_work(P.st.front_work - work0);
+          if (work_armed) count_work(P, work_batch);
           top_pass[static_cast<std::size_t>(local)] = lane;
           top_step[static_cast<std::size_t>(local)] = P.steps->size() - 1;
           ++P.st.top_part_fronts;
@@ -2172,6 +2192,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     }
     st.top_part_queue_pops = sched.queue_pops();
     st.top_seconds = seconds_since(phase2_start);
+    count_rest();
     status = static_cast<ErrorCode>(failed.load());
     st.parallel_subtrees = static_cast<int>(subtrees.size());
 
