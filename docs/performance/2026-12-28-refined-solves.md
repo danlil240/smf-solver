@@ -150,7 +150,7 @@ median of the runs that were solved. "Solved" counts models solved in at least o
 | `no` (default) | i9-12900K | 48 / 48 / 48 | 0.999 | 0.996 |
 | `no` (default) | Ryzen 9 9950X3D | 47 / 47 / 47 | 0.999 | 0.991 |
 | `yes` | i9-12900K | 45 / 46 / 45 | 0.998 | 0.994 |
-| `yes` | Ryzen 9 9950X3D | 46 / 46 / 45 | 1.002 | 0.997 |
+| `yes` | Ryzen 9 9950X3D | 46 / 46 / 45 | 0.999 | 0.997 |
 
 By the rule the scaling stays on. The rules act on 5 of the 53 models, and a retry after a cascade happened in one run.
 The additional model solved with `yes` is `cont5_2_4_l`, which ends close to the time limit.
