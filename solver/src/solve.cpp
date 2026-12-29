@@ -14,6 +14,7 @@
 #include "smf/solve_pool.hpp"
 #include "smf/solver.hpp"
 #include "smf/workspace.hpp"
+#include "solve_kernels.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -1668,11 +1669,13 @@ int solve_core(const FactorKeep &fkeep, const Control &ctrl, Info &info,
 
   switch (job) {
   case SolveJob::Full: {
+    // The threads that this factor's layout has work for.
+    const int team = std::min(threads, fkeep.solve_threads);
     // Serial solves of several right-hand sides, and any serial solve of a
     // factor of small fronts only (one right-hand side there runs in place,
     // without gathering each front): interleaved, each factor entry loaded
     // once for up to kInterleavedMaxRhs of them.
-    if (ctrl.small_solve_kernels && threads == 1 && interleaved_solve_supported(fkeep) &&
+    if (ctrl.small_solve_kernels && team <= 1 && interleaved_solve_supported(fkeep) &&
         (fkeep.solve_small_fronts || nrhs > 1)) {
       solve_full_interleaved(fkeep, b, n, nrhs, ldb, ws);
       break;
@@ -1693,8 +1696,12 @@ int solve_core(const FactorKeep &fkeep, const Control &ctrl, Info &info,
         for (int i = 0; i < n; ++i)
           dst[i] = src[perm[i]];
     }
-    solve_forward(fkeep, w, n, nrhs, ws, threads, /*permute=*/false);
-    diag_back(w, /*permute=*/false);
+    if (ctrl.small_solve_kernels && team <= 1 && nrhs == 1 && front_kernels_supported(fkeep, n)) {
+      solve_in_order(fkeep, w, ws);
+    } else {
+      solve_forward(fkeep, w, n, nrhs, ws, threads, /*permute=*/false);
+      diag_back(w, /*permute=*/false);
+    }
     for (int r = 0; r < nrhs; ++r) {
       const double *src = w + static_cast<std::ptrdiff_t>(r) * n;
       double *dst = b + static_cast<std::ptrdiff_t>(r) * ldb;

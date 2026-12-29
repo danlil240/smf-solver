@@ -190,7 +190,7 @@ struct FactorKeep {
   // 3 * dinv_offset[k]): a 1x1 pivot [1/d, 0, 0] (0 for a zero or
   // non-finite d); the first pivot of a 2x2 block [e00, e10, e11] of the
   // block's inverse (all zero for a singular block), its second pivot
-  // unused. dinv_kind: 1, 2 (first of a 2x2), 0 (second of a 2x2). Empty:
+  // [e11, 0, 0]. dinv_kind: 1, 2 (first of a 2x2), 0 (second of a 2x2). Empty:
   // apply D from the factor's diagonal slots (apply_inline_d).
   std::vector<double> dinv;
   std::vector<std::int8_t> dinv_kind;

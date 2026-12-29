@@ -838,7 +838,9 @@ struct Control {
     // factorization (FactorKeep::dinv), several right-hand sides of a serial
     // solve interleaved row by row, and every serial solve
     // of a factor of small fronts only (FactorKeep::solve_small_fronts) on
-    // those kernels, one right-hand side in place. Off: the front kernels of
+    // those kernels, one right-hand side in place. One right-hand side of any
+    // other indefinite factor takes the kernels of solve_kernels.hpp when the
+    // solve is serial. Off: the front kernels of
     // solve_forward / solve_backward as before. On the trajectory KKTs (949
     // fronts of 2-4 pivots) IPOPT's solve time drops 12 -> 4 ms.
     bool           small_solve_kernels           = true;

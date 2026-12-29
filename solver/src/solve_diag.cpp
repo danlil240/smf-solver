@@ -61,7 +61,8 @@ inline void put_dinv_2x2(double *e, std::int8_t *kind, double d00, double d10, d
     e[1] = -(d10 / sc) / det_s / sc;
     e[2] = (d00 / sc) / det_s / sc;
   }
-  e[3] = e[4] = e[5] = 0.0;
+  e[3] = e[2];
+  e[4] = e[5] = 0.0;
   kind[0] = 2;
   kind[1] = 0;
 }
