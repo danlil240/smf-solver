@@ -530,6 +530,93 @@ template <class T> void grow(FactorSlice<T> &s, std::size_t need, int64_t &growt
   if (s.detached() && (!was || s.size() > need)) ++growths;
 }
 
+// SerialFactorStats::tiny_pivot_fronts: s, when a pivot stored since entry
+// diag0 vanishes (NumericWorkspace::tiny_pivot_below).
+inline void note_tiny_pivots(const FactorContext &cx, FrontPass &P, Int s, std::size_t diag0) {
+  const double below = cx.ws.tiny_pivot_below;
+  if (below > 0.0 && std::any_of(P.diag->begin() + static_cast<std::ptrdiff_t>(diag0), P.diag->end(),
+                                 [below](const DiagSolveEntry &e) { return vanishing_pivot(e, below); }))
+    P.st.tiny_pivot_fronts.push_back(s);
+}
+
+inline void put_diag(DiagSolveEntry *e, int8_t tag, int8_t was_zero, Int row0, Int row1, double d00,
+                     double d10, double d11) {
+  e->tag = tag;
+  e->was_zero = was_zero;
+  e->row0 = row0;
+  e->row1 = row1;
+  e->d00 = d00;
+  e->d10 = d10;
+  e->d11 = d11;
+}
+
+// Stores the pivot columns [0, p_store) of the small front s (Fa, leading
+// dimension lda, the small-front layout) at F (leading dimension f), one pass
+// per column: L below the diagonal, D as FactorKeep::inline_d keeps it, zeros
+// above, and one DiagSolveEntry per pivot. Returns whether D is finite. The
+// same values as process_front's loops for the larger fronts.
+bool store_small_pivots(const FactorContext &cx, FrontPass &P, Int s, const double *Fa, std::size_t lda,
+                        double *F, int f, int p_store, const Int *rows, const int8_t *tags) {
+  const std::size_t sf = static_cast<std::size_t>(f);
+  std::vector<DiagSolveEntry> &diag = *P.diag;
+  const std::size_t diag0 = diag.size();
+  diag.resize(diag0 + static_cast<std::size_t>(p_store));
+  DiagSolveEntry *de = diag.data() + diag0;
+  bool finite = true;
+  double d10 = 0.0;
+#if defined(__AVX2__)
+  alignas(32) static constexpr long long kKeepFrom[4][4] = {
+      {-1, -1, -1, -1}, {0, -1, -1, -1}, {0, 0, -1, -1}, {0, 0, 0, -1}};
+#endif
+  for (int c = 0; c < p_store; ++c) {
+    const std::size_t uc = static_cast<std::size_t>(c);
+    const double *const src = Fa + uc * lda;
+    double *const dst = F + uc * sf;
+    const int8_t tag = tags[c];
+    if (tag == 0) {
+      put_diag(de++, 1, 1, rows[c], 0, 0.0, 0.0, 0.0);
+      std::fill_n(dst, sf, 0.0);
+      continue;
+    }
+#if defined(__AVX2__)
+    // Whole vectors: up to 3 doubles past the column's end, which the next
+    // column's store overwrites (or, after the last one, the front's dead
+    // trailing block). The last column of a square L has no room there.
+    if (uc + 1 < sf) {
+      const std::size_t r0 = uc & ~std::size_t{3};
+      std::size_t r = 0;
+      for (; r < r0; r += 4) _mm256_storeu_pd(dst + r, _mm256_setzero_pd());
+      const __m256d from_diagonal =
+          _mm256_castsi256_pd(_mm256_load_si256(reinterpret_cast<const __m256i *>(kKeepFrom[uc & 3])));
+      _mm256_storeu_pd(dst + r, _mm256_and_pd(from_diagonal, _mm256_load_pd(src + r)));
+      for (r += 4; r < sf; r += 4) _mm256_storeu_pd(dst + r, _mm256_load_pd(src + r));
+    } else {
+      std::fill_n(dst, uc, 0.0);
+      dst[uc] = src[uc];
+    }
+#else
+    std::fill_n(dst, uc, 0.0);
+    std::copy(src + uc, src + sf, dst + uc);
+#endif
+    if (tag == 1) {
+      put_diag(de++, 1, 0, rows[c], 0, src[uc], 0.0, 0.0);
+      finite = finite && is_finite_fast(src[uc]);
+    } else if (tag == 2) {
+      d10 = src[uc + 1];
+      const double d11 = src[lda + uc + 1];
+      put_diag(de++, 2, 0, rows[c], rows[c + 1], src[uc], d10, d11);
+      ++P.st.two_by_two_pivots;
+      finite = finite && is_finite_fast(src[uc]) && is_finite_fast(d10) && is_finite_fast(d11);
+      dst[uc + 1] = 0.0;
+    } else {  // the second column of a 2x2 block
+      dst[uc - 1] = d10;
+    }
+  }
+  diag.resize(static_cast<std::size_t>(de - diag.data()));
+  note_tiny_pivots(cx, P, s, diag0);
+  return finite;
+}
+
 // Assemble, factor and store supernode s with pass P (index `me` in
 // cx.passes). Children's contribution blocks are read from whichever pass
 // produced them; with `pop` (postorder passes, where they are the top of the
@@ -982,9 +1069,10 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   for (const Int c : kids) {
     if (const int b = held_buf(static_cast<std::size_t>(c)); b >= 0) P.sbuf[b].node = -1;
   }
-  // A small front's L columns (with D) go to the factor; its contribution
-  // block is read from the buffer below.
-  if (small) {
+  // A small front's L columns (with D) go to the factor below, in one pass
+  // with D (SPD fronts: here, then D as for the larger fronts); its
+  // contribution block is read from the buffer.
+  if (small && cx.posdef) {
     for (int c = 0; c < kr.num_accepted; ++c) {
       const std::size_t uc = static_cast<std::size_t>(c);
       copy_short(Fa + uc * lda + uc, F + uc * sf + uc, sf - uc);
@@ -1044,22 +1132,14 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
       Lc[c] = sd;
       for (int i = c + 1; i < f; ++i) Lc[i] *= sd;
     }
+  } else if (small) {
+    finite_d = store_small_pivots(cx, P, s, Fa, lda, F, f, p_store, rows, tags);
   } else {
     // L is unit lower, so its diagonal slots keep D (FactorKeep::inline_d):
     // d on the diagonal, a 2x2 block's off-diagonal in the strictly upper
     // slot (c, c + 1), which no triangular kernel reads.
     // One entry per pivot (none for a 2x2 block's second column): sized for
     // p_store up front and written in place through a pointer, then trimmed.
-    const auto put = [](DiagSolveEntry *e, int8_t tag, int8_t was_zero, Int row0, Int row1, double d00,
-                        double d10v, double d11) {
-      e->tag = tag;
-      e->was_zero = was_zero;
-      e->row0 = row0;
-      e->row1 = row1;
-      e->d00 = d00;
-      e->d10 = d10v;
-      e->d11 = d11;
-    };
     std::vector<DiagSolveEntry> &diag = *P.diag;
     const std::size_t diag0 = diag.size();
     diag.resize(diag0 + static_cast<std::size_t>(p_store));
@@ -1069,30 +1149,27 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
       double *Lc = F + static_cast<std::size_t>(c) * sf;
       const int8_t tag = tags[c];
       if (tag == 0) {
-        put(de++, 1, 1, rows[c], 0, 0.0, 0.0, 0.0);
+        put_diag(de++, 1, 1, rows[c], 0, 0.0, 0.0, 0.0);
         std::fill_n(Lc + c + 1, f - c - 1, 0.0);
         Lc[c] = 0.0;
       } else if (tag == 2) {
-        put(de++, 2, 0, rows[c], rows[c + 1], Lc[c], Lc[c + 1], Lc[sf + c + 1]);
+        put_diag(de++, 2, 0, rows[c], rows[c + 1], Lc[c], Lc[c + 1], Lc[sf + c + 1]);
         ++st.two_by_two_pivots;
         finite_d = finite_d && is_finite_fast(Lc[c]) && is_finite_fast(Lc[c + 1]) &&
                    is_finite_fast(Lc[sf + c + 1]);
         d10 = Lc[c + 1];
         Lc[c + 1] = 0.0;
       } else if (tag == 1) {
-        put(de++, 1, 0, rows[c], 0, Lc[c], 0.0, 0.0);
+        put_diag(de++, 1, 0, rows[c], 0, Lc[c], 0.0, 0.0);
         finite_d = finite_d && is_finite_fast(Lc[c]);
       }
       std::fill_n(Lc, c, 0.0);
       if (tag == -1) Lc[c - 1] = d10;
     }
     diag.resize(static_cast<std::size_t>(de - diag.data()));
-    if (ws.tiny_pivot_below > 0.0 &&
-        std::any_of(diag.begin() + static_cast<std::ptrdiff_t>(diag0), diag.end(),
-                    [&](const DiagSolveEntry &e) { return vanishing_pivot(e, ws.tiny_pivot_below); }))
-      st.tiny_pivot_fronts.push_back(s);
-    fkeep.front_pivots[si] = p_store;
+    note_tiny_pivots(cx, P, s, diag0);
   }
+  if (!cx.posdef) fkeep.front_pivots[si] = p_store;
   fkeep.factor_col_ptr[si] = static_cast<LongInt>(P.fo);
   SolveStep step;
   step.row_offset = static_cast<LongInt>(P.ro);
