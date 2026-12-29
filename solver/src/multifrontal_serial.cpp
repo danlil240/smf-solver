@@ -9,6 +9,7 @@
 #include "parallel/tile_tasks.hpp"
 #include "parallel/thread_plan.hpp"
 #include "front_assembly.hpp"
+#include "small_front_maps.hpp"
 #include "phase_trace.hpp"
 #include "parallel/par_for.hpp"
 #include "parallel/top_scheduler.hpp"
@@ -239,6 +240,9 @@ struct FrontPass {
     int off = 0;               // the held block starts at row and column off
   };
   SmallBuf sbuf[2];
+  // Row positions of the small fronts (small_front_maps.hpp), or null: every
+  // front builds its row list and maps (process_front).
+  const SmallFrontMaps *small_maps = nullptr;
 };
 
 
@@ -532,6 +536,17 @@ template <class T> void grow(FactorSlice<T> &s, std::size_t need, int64_t &growt
   if (s.detached() && (!was || s.size() > need)) ++growths;
 }
 
+inline void add_front_stats(SerialFactorStats &st, const LdltKernelResult &kr, long long front_work, int f) {
+  st.inertia.positive += kr.inertia.positive;
+  st.inertia.negative += kr.inertia.negative;
+  st.inertia.zero += kr.inertia.zero;
+  st.static_pivots += kr.static_pivots;
+  st.max_growth = std::max(st.max_growth, kr.max_growth);
+  st.flops += kr.flops;
+  st.front_work += front_work;
+  st.max_front = std::max(st.max_front, f);
+}
+
 // SerialFactorStats::tiny_pivot_fronts: s, when a pivot stored since entry
 // diag0 vanishes (NumericWorkspace::tiny_pivot_below).
 inline void note_tiny_pivots(const FactorContext &cx, FrontPass &P, Int s, std::size_t diag0) {
@@ -644,6 +659,12 @@ inline void prefetch_next_fronts(const FactorContext &cx, const FrontPass &P, st
   const std::size_t entry = static_cast<std::size_t>(cx.acp[cx.keep.supernodes[si].col_end]);
   prefetch_line(cx.ari + entry, kLine / 2, false);
   prefetch_line(cx.ari + entry, kLine / 2 + kLine, false);
+  if (P.small_maps != nullptr) {
+    const SmallFrontMaps &maps = *P.small_maps;
+    prefetch_line(maps.entry_row.data() + entry, kLine / 2, false);
+    prefetch_line(maps.blocks.data() + si, kLine / 2, false);
+    prefetch_line(maps.block_row.data() + maps.blocks[si].at, kLine, false);
+  }
   prefetch_line(cx.av + entry, kLine, false);
   prefetch_line(cx.av + entry, 2 * kLine, false);
   prefetch_line(cx.keep.front_row_idx.data() + cx.keep.front_row_ptr[si + 1], kLine, false);
@@ -654,6 +675,228 @@ inline void prefetch_next_fronts(const FactorContext &cx, const FrontPass &P, st
   for (std::size_t l = 2; l < 5; ++l) prefetch_line(diag, l * kLine, true);
 }
 
+// Contribution blocks of at least this many rows are copied out on the
+// front's team when it assembled in parallel; smaller ones cost less than
+// waking the team.
+constexpr int kParallelBlockCopyMin = 128;
+
+// Hands the Schur complement of the front s (rows and columns [p_store, f) of
+// Fa, delayed columns first) to its parent: in the small-front buffer `sb`
+// (-1: not a small front) when the parent is next, on P's stack, or in its own
+// node buffer when stacks are not popped. `threads`: the team that assembled
+// the front.
+void push_contribution(const FactorContext &cx, FrontPass &P, int me, Int s, bool pop, Int next, int sb,
+                       const double *Fa, std::size_t lda, const Int *rows, int f, int p_store,
+                       int num_elig, int threads) {
+  NumericWorkspace &ws = cx.ws;
+  SerialFactorStats &st = P.st;
+  const std::size_t si = static_cast<std::size_t>(s);
+  const Supernode &sn = cx.keep.supernodes[si];
+  const bool is_root = sn.parent == -1;
+  const bool small = sb >= 0;
+  const int q = f - p_store;
+  if (!is_root && q > 0 && small && pop && next == sn.parent) {
+    // The parent is next: it assembles the block from the buffer.
+    FrontPass::SmallBuf &h = P.sbuf[sb];
+    h.node = s;
+    h.ld = static_cast<int>(lda);
+    h.off = p_store;
+    copy_ids(rows + p_store, h.rows, static_cast<std::size_t>(q));
+    ws.cb_owner[si] = me;
+    ws.cb_value_off[si] = static_cast<LongInt>(P.cv_top);
+    ws.cb_row_off[si] = static_cast<LongInt>(P.cr_top);
+    ws.cb_size[si] = q;
+    ws.cb_delayed[si] = num_elig - p_store;
+    st.delayed += num_elig - p_store;
+    ++st.small_front_handovers;
+  } else if (!is_root && q > 0) {
+    const std::size_t sq = static_cast<std::size_t>(q);
+    double *dst;
+    Int *dst_rows;
+    const bool root_block = pop && cx.top != nullptr &&
+                            cx.top[static_cast<std::size_t>(sn.parent)] != 0 &&
+                            sq * (sq + 1) / 2 >= kRootBlockMinEntries;
+    if (pop && !root_block) {
+      grow(*P.cbv, P.cv_top + sq * (sq + 1) / 2, P.growths);
+      grow(*P.cbr, P.cr_top + sq, P.growths);
+      dst = P.cbv->data() + P.cv_top;
+      dst_rows = P.cbr->data() + P.cr_top;
+      ws.cb_owner[si] = me;
+      ws.cb_value_off[si] = static_cast<LongInt>(P.cv_top);
+      ws.cb_row_off[si] = static_cast<LongInt>(P.cr_top);
+      P.cv_top += sq * (sq + 1) / 2;
+      P.cr_top += sq;
+    } else {
+      NodeBlock &nb = (*cx.node_blocks)[si];
+      if (root_block) {
+        dst = cx.root_values->take(sq * (sq + 1) / 2);
+        dst_rows = cx.root_rows->take(sq);
+        g_root_arena_blocks.fetch_add(1, std::memory_order_relaxed);
+      } else {
+        nb.values = cx.pool->acquire(sq * (sq + 1) / 2, nb.cap);
+        nb.rows.resize(sq);
+        dst = nb.values.get();
+        dst_rows = nb.rows.data();
+      }
+      nb.v = dst;
+      nb.r = dst_rows;
+      ws.cb_owner[si] = -1;
+      ws.cb_value_off[si] = 0;
+      ws.cb_row_off[si] = 0;
+    }
+    if (small) {
+      for (int jj = 0; jj < q; ++jj) {
+        const double *src = Fa + static_cast<std::size_t>(p_store + jj) * lda + (p_store + jj);
+        copy_short(src, dst, static_cast<std::size_t>(q - jj));
+        dst += q - jj;
+      }
+    } else {
+      // A front assembled in parallel copies its block out on the same
+      // team (front_assembly.hpp), when the block is worth splitting.
+      const int copy_threads = q >= kParallelBlockCopyMin ? threads : 1;
+      const std::size_t sp = static_cast<std::size_t>(p_store);
+      copy_contribution_block(dst, Fa + sp * lda + sp, lda, q,
+                              copy_threads);
+      dst += sq * (sq + 1) / 2;
+    }
+    copy_ids(rows + p_store, dst_rows, sq);
+    ws.cb_size[si] = q;
+    ws.cb_delayed[si] = num_elig - p_store;
+    st.delayed += num_elig - p_store;
+  } else {
+    ws.cb_size[si] = 0;
+    ws.cb_delayed[si] = 0;
+  }
+}
+
+// The front s when it is small and no child delayed a column (else nothing
+// happens and *done stays false: process_front takes it): its rows are the
+// analysis' own, and P.small_maps knows where every entry and child row goes.
+// The same factor as process_front's general path, bit for bit.
+ErrorCode process_small_static_front(const FactorContext &cx, FrontPass &P, int me, Int s, Int next, bool *done) {
+  const AnalysisKeep &keep = cx.keep;
+  NumericWorkspace &ws = cx.ws;
+  const SmallFrontMaps &maps = *P.small_maps;
+  const std::size_t si = static_cast<std::size_t>(s);
+  const std::span<const Int> frows = keep.front_rows(s);
+  if (frows.size() > static_cast<std::size_t>(kSmallFrontMax)) return ErrorCode::Success;
+  const std::span<const Int> kids = keep.children(s);
+  for (const Int c : kids) {
+    const std::size_t ci = static_cast<std::size_t>(c);
+    if (ws.cb_delayed[ci] != 0 || ws.cb_size[ci] != maps.blocks[ci].q) return ErrorCode::Success;
+  }
+  const Supernode &sn = keep.supernodes[si];
+  const int f = static_cast<int>(frows.size());
+  const int num_elig = static_cast<int>(sn.width());
+  const std::size_t sf = frows.size();
+  const long long front_work = static_cast<long long>(num_elig) * f * f;
+  if (cx.work_cap >= 0) {
+    // process_front decides a stop, and the early gate counts there.
+    const long long before = cx.work_shared != nullptr
+                                 ? cx.work_shared->load(std::memory_order_relaxed)
+                                 : P.st.front_work;
+    if (cx.early != nullptr || before + front_work > cx.work_cap) return ErrorCode::Success;
+  }
+  *done = true;
+  cx.front_pass[si] = me;
+  prefetch_next_fronts(cx, P, si);
+  grow(*P.fv, P.fo + sf * sf, P.growths);
+  grow(*P.sri, P.ro + sf, P.growths);
+  double *const F = P.fv->data() + P.fo;
+  // The kernel permutes the row list where the solve reads it.
+  Int *const rows = P.sri->data() + P.ro;
+  copy_ids(frows.data(), rows, sf);
+
+  const int sb = P.sbuf[0].node >= 0 ? 1 : 0;
+  assert(P.sbuf[sb].node < 0);
+  double *const Fa = P.sbuf[sb].v;
+  const std::size_t lda = static_cast<std::size_t>(small_front_ld(f));
+  const std::size_t fe = (sf + 3) & ~std::size_t{3};
+#if defined(__AVX2__)
+  const __m256d zero = _mm256_setzero_pd();
+  if (lda <= 8) {
+    for (std::size_t r = 0; r < sf * lda; r += 4) _mm256_store_pd(Fa + r, zero);
+  } else {
+    for (std::size_t j = 0; j < sf; ++j)
+      for (std::size_t r = j & ~std::size_t{3}; r < fe; r += 4) _mm256_store_pd(Fa + j * lda + r, zero);
+  }
+#else
+  for (std::size_t j = 0; j < sf; ++j) std::fill_n(Fa + j * lda + j, fe - j, 0.0);
+#endif
+
+  const std::uint8_t *const entry_row = maps.entry_row.data();
+  double *Fj = Fa;
+  for (Int j = sn.col_start; j < sn.col_end; ++j, Fj += lda)
+    for (Int k = cx.acp[j]; k < cx.acp[j + 1]; ++k) Fj[entry_row[k]] += cx.av[k];
+
+  std::size_t new_cv_top = P.cv_top;
+  std::size_t new_cr_top = P.cr_top;
+  for (const Int c : kids) {
+    const std::size_t ci = static_cast<std::size_t>(c);
+    const std::size_t q = static_cast<std::size_t>(ws.cb_size[ci]);
+    if (q == 0) continue;
+    const std::uint8_t *const map = maps.block_row.data() + maps.blocks[ci].at;
+    const int b = P.sbuf[0].node == c ? 0 : (P.sbuf[1].node == c ? 1 : -1);
+    if (b >= 0) {
+      FrontPass::SmallBuf &h = P.sbuf[b];
+      const std::size_t ld = static_cast<std::size_t>(h.ld);
+      const double *cv = h.v + static_cast<std::size_t>(h.off) * (ld + 1);
+      for (std::size_t jj = 0; jj < q; ++jj, cv += ld) {
+        double *const Fc = Fa + map[jj] * lda;
+        for (std::size_t ii = jj; ii < q; ++ii) Fc[map[ii]] += cv[ii];
+      }
+      h.node = -1;
+    } else {
+      const double *cv = ws.cb_owner[ci] < 0
+                             ? (*cx.node_blocks)[ci].v
+                             : cx.passes[ws.cb_owner[ci]]->cbv->data() + ws.cb_value_off[ci];
+      for (std::size_t jj = 0; jj < q; ++jj) {
+        double *const Fc = Fa + map[jj] * lda;
+        for (std::size_t ii = jj; ii < q; ++ii) Fc[map[ii]] += *cv++;
+      }
+    }
+    if (ws.cb_owner[ci] == me) {
+      new_cv_top = std::min(new_cv_top, static_cast<std::size_t>(ws.cb_value_off[ci]));
+      new_cr_top = std::min(new_cr_top, static_cast<std::size_t>(ws.cb_row_off[ci]));
+    }
+  }
+  P.cv_top = new_cv_top;
+  P.cr_top = new_cr_top;
+
+  int8_t tags[kSmallFrontMax];
+  const LdltKernelResult kr =
+      ldlt_factor_small_front(Fa, static_cast<int>(lda), f, num_elig, rows, cx.prm, tags);
+  const bool is_root = sn.parent == -1;
+  const int p = kr.num_accepted;
+  int zero_cols = 0;
+  if (!is_root && p < num_elig)
+    zero_cols = ldlt_collect_zero_columns(Fa, static_cast<int>(lda), f, p, num_elig, rows, cx.prm.eff_small);
+  const int p_store = is_root ? num_elig : p + zero_cols;
+  for (int c = p; c < p_store; ++c) tags[c] = 0;
+
+  SerialFactorStats &st = P.st;
+  add_front_stats(st, kr, front_work, f);
+  st.inertia.zero += p_store - p;
+  ++st.small_static_fronts;
+  if (!ws.realized_rows.empty()) {
+    ws.realized_rows[si] = f;
+    ws.realized_pivots[si] = p;
+  }
+  const bool finite_d = store_small_pivots(cx, P, s, Fa, lda, F, f, p_store, rows, tags);
+  P.steps->push_back(SolveStep{});
+  SolveStep &step = P.steps->back();
+  cx.fkeep.front_pivots[si] = p_store;
+  cx.fkeep.factor_col_ptr[si] = static_cast<LongInt>(P.fo);
+  step.row_offset = static_cast<LongInt>(P.ro);
+  step.factor_offset = static_cast<LongInt>(P.fo);
+  step.p = p_store;
+  step.f = f;
+  P.fo += sf * static_cast<std::size_t>(p_store);
+  P.ro += sf;
+  push_contribution(cx, P, me, s, /*pop=*/true, next, sb, Fa, lda, rows, f, p_store, num_elig, 1);
+  return finite_d ? ErrorCode::Success : ErrorCode::IllegalValue;
+}
+
 // Assemble, factor and store supernode s with pass P (index `me` in
 // cx.passes). Children's contribution blocks are read from whichever pass
 // produced them; with `pop` (postorder passes, where they are the top of the
@@ -662,13 +905,13 @@ inline void prefetch_next_fronts(const FactorContext &cx, const FrontPass &P, st
 // `next` is the front P processes right after s (-1: none or unknown): a
 // small front whose parent it is hands its contribution block over in
 // P.sbuf.
-// Contribution blocks of at least this many rows are copied out on the
-// front's team when it assembled in parallel; smaller ones cost less than
-// waking the team.
-constexpr int kParallelBlockCopyMin = 128;
-
 ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bool pop,
                         BudgetState *bs, const TileCtx *tc = nullptr, Int next = -1) {
+  if (P.small_maps != nullptr && pop) {
+    bool done = false;
+    const ErrorCode e = process_small_static_front(cx, P, me, s, next, &done);
+    if (done) return e;
+  }
   const AnalysisKeep &keep = cx.keep;
   NumericWorkspace &ws = cx.ws;
   FactorKeep &fkeep = cx.fkeep;
@@ -1125,14 +1368,7 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   P.cv_top = new_cv_top;
   P.cr_top = new_cr_top;
   release_child_blocks();
-  st.inertia.positive += kr.inertia.positive;
-  st.inertia.negative += kr.inertia.negative;
-  st.inertia.zero += kr.inertia.zero;
-  st.static_pivots += kr.static_pivots;
-  st.max_growth = std::max(st.max_growth, kr.max_growth);
-  st.flops += kr.flops;
-  st.front_work += static_cast<long long>(num_elig) * f * f;
-  st.max_front = std::max(st.max_front, f);
+  add_front_stats(st, kr, static_cast<long long>(num_elig) * f * f, f);
   if (!ws.realized_rows.empty()) {  // Control::thread_plan_front_costs
     ws.realized_rows[si] = f;
     ws.realized_pivots[si] = p;
@@ -1220,81 +1456,8 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   P.fo += sf * static_cast<std::size_t>(p_store);
   P.ro += sf;
 
-  // Push the Schur complement (delayed columns first) for the parent: on
-  // P's stack, or into its own node buffer when stacks are not popped.
-  const int q = f - p_store;
-  if (!is_root && q > 0 && small && pop && next == sn.parent) {
-    // The parent is next: it assembles the block from the buffer.
-    FrontPass::SmallBuf &h = P.sbuf[sb];
-    h.node = s;
-    h.ld = static_cast<int>(lda);
-    h.off = p_store;
-    copy_ids(rows + p_store, h.rows, static_cast<std::size_t>(q));
-    ws.cb_owner[si] = me;
-    ws.cb_value_off[si] = static_cast<LongInt>(P.cv_top);
-    ws.cb_row_off[si] = static_cast<LongInt>(P.cr_top);
-    ws.cb_size[si] = q;
-    ws.cb_delayed[si] = num_elig - p_store;
-    st.delayed += num_elig - p_store;
-    ++st.small_front_handovers;
-  } else if (!is_root && q > 0) {
-    const std::size_t sq = static_cast<std::size_t>(q);
-    double *dst;
-    Int *dst_rows;
-    const bool root_block = pop && cx.top != nullptr &&
-                            cx.top[static_cast<std::size_t>(sn.parent)] != 0 &&
-                            sq * (sq + 1) / 2 >= kRootBlockMinEntries;
-    if (pop && !root_block) {
-      grow(*P.cbv, P.cv_top + sq * (sq + 1) / 2, P.growths);
-      grow(*P.cbr, P.cr_top + sq, P.growths);
-      dst = P.cbv->data() + P.cv_top;
-      dst_rows = P.cbr->data() + P.cr_top;
-      ws.cb_owner[si] = me;
-      ws.cb_value_off[si] = static_cast<LongInt>(P.cv_top);
-      ws.cb_row_off[si] = static_cast<LongInt>(P.cr_top);
-      P.cv_top += sq * (sq + 1) / 2;
-      P.cr_top += sq;
-    } else {
-      NodeBlock &nb = (*cx.node_blocks)[si];
-      if (root_block) {
-        dst = cx.root_values->take(sq * (sq + 1) / 2);
-        dst_rows = cx.root_rows->take(sq);
-        g_root_arena_blocks.fetch_add(1, std::memory_order_relaxed);
-      } else {
-        nb.values = cx.pool->acquire(sq * (sq + 1) / 2, nb.cap);
-        nb.rows.resize(sq);
-        dst = nb.values.get();
-        dst_rows = nb.rows.data();
-      }
-      nb.v = dst;
-      nb.r = dst_rows;
-      ws.cb_owner[si] = -1;
-      ws.cb_value_off[si] = 0;
-      ws.cb_row_off[si] = 0;
-    }
-    if (small) {
-      for (int jj = 0; jj < q; ++jj) {
-        const double *src = Fa + static_cast<std::size_t>(p_store + jj) * lda + (p_store + jj);
-        copy_short(src, dst, static_cast<std::size_t>(q - jj));
-        dst += q - jj;
-      }
-    } else {
-      // A front assembled in parallel copies its block out on the same
-      // team (front_assembly.hpp), when the block is worth splitting.
-      const int copy_threads = par_asm && q >= kParallelBlockCopyMin ? tc->nthreads : 1;
-      const std::size_t sp = static_cast<std::size_t>(p_store);
-      copy_contribution_block(dst, Fa + sp * lda + sp, lda, q,
-                              copy_threads);
-      dst += sq * (sq + 1) / 2;
-    }
-    copy_ids(rows + p_store, dst_rows, sq);
-    ws.cb_size[si] = q;
-    ws.cb_delayed[si] = num_elig - p_store;
-    st.delayed += num_elig - p_store;
-  } else {
-    ws.cb_size[si] = 0;
-    ws.cb_delayed[si] = 0;
-  }
+  push_contribution(cx, P, me, s, pop, next, small ? sb : -1, Fa, lda, rows, f, p_store, num_elig,
+                    par_asm ? tc->nthreads : 1);
 
   for (int t = 0; t < f; ++t) pos[rows[t]] = -1;
   return finite_d ? ErrorCode::Success : ErrorCode::IllegalValue;
@@ -1302,6 +1465,7 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
 
 void add_stats(SerialFactorStats &to, const SerialFactorStats &from) {
   to.two_by_two_pivots += from.two_by_two_pivots;
+  to.small_static_fronts += from.small_static_fronts;
   to.tiny_pivot_fronts.insert(to.tiny_pivot_fronts.end(), from.tiny_pivot_fronts.begin(),
                               from.tiny_pivot_fronts.end());
   to.inertia.positive += from.inertia.positive;
@@ -1606,6 +1770,22 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
   main.work = &ws.kernel_work;
   main.pos = ws.row_pos.data();
 
+  // The small fronts' row positions, from an analysis' second factorization
+  // on. Only where process_front would take the small-front kernel with this
+  // Control: threshold pivoting with delays, no static pivots of any kind.
+  if (!posdef && ctrl.small_front_kernels && aptp == nullptr && budget_static == 0.0 && ctrl.delay_budget < 0 &&
+      fallback_static == 0.0 && prm.nb > 1 && prm.blocked_min_front > kSmallFrontMax &&
+      !(tiles_on && tile_min <= kSmallFrontMax)) {
+    if (ws.small_maps_analysis != keep.serial) {
+      ws.small_maps_analysis = keep.serial;
+      ws.small_maps_built = false;
+      ws.small_maps.reset();
+    } else if (!ws.small_maps_built) {
+      ws.small_maps = build_small_front_maps(keep, acp, ari, kSmallFrontMax);
+      ws.small_maps_built = true;
+    }
+    main.small_maps = ws.small_maps.get();
+  }
   std::vector<FrontPass *> passes{&main};
   std::vector<int> front_pass(ns, 0);
   std::vector<NodeBlock> node_blocks;
@@ -1940,6 +2120,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       P.work = &b.work;
       P.pos = b.pos.data();
       P.tiles = &b.tiles;
+      P.small_maps = main.small_maps;
       passes.push_back(&P);
     }
     std::vector<NodeBlock> &blocks = ws.tree_par->node_blocks;

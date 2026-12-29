@@ -6,7 +6,9 @@
 // and D, inertia, solution) to a fresh factorization of the same values,
 // also with the buffer poisoned with NaN in between, under threshold and
 // static pivoting, at 1 thread and at 8 threads in deterministic mode (tiled
-// top fronts).
+// top fronts). The second factorization of an analysis on also assembles the
+// small fronts whose children delayed nothing with the analysis' row
+// positions (small_front_maps.hpp), which a fresh factorization never does.
 #include "kkt_test_matrices.hpp"
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
@@ -39,7 +41,7 @@ struct NodeFactor {
 
 struct Result {
     FactorStatus status = FactorStatus::Success;
-    int pos = 0, neg = 0, zero = 0, delays = 0, tiled = 0;
+    int pos = 0, neg = 0, zero = 0, delays = 0, tiled = 0, static_fronts = 0;
     std::vector<NodeFactor> nodes;
     std::vector<double> x;
 };
@@ -54,6 +56,7 @@ Result factor_and_solve(const Solver &s, const AnalysisKeep &ak, const CscLower 
     r.zero = i.num_zero;
     r.delays = i.delayed_pivots;
     r.tiled = i.top_tile_fronts;
+    r.static_fronts = i.small_static_fronts;
     // Each step with pivots starts at its own factor offset.
     std::map<LongInt, const SolveStep *> by_offset;
     for (const SolveStep &st : fk.solve_steps)
@@ -137,8 +140,17 @@ void run_sequence(Control ctrl, const char *name) {
     FactorKeep fk;
     NumericWorkspace ws;
     expect_identical(factor_and_solve(s, *ak, V1, ctrl, fk, ws), f1, "V1 (first)");
-    expect_identical(factor_and_solve(s, *ak, V2, ctrl, fk, ws), f2, "V2 after V1");
-    expect_identical(factor_and_solve(s, *ak, V1, ctrl, fk, ws), f1, "V1 after V2");
+    const Result r2 = factor_and_solve(s, *ak, V2, ctrl, fk, ws);
+    expect_identical(r2, f2, "V2 after V1");
+    const Result r1 = factor_and_solve(s, *ak, V1, ctrl, fk, ws);
+    expect_identical(r1, f1, "V1 after V2");
+    EXPECT_EQ(f1.static_fronts + f2.static_fronts, 0) << "an analysis' first factorization has no maps";
+    if (ctrl.pivoting == Pivoting::Threshold) {
+        // V1's delays send some of the fronts V2 takes with the maps down the
+        // general path, not all of them.
+        EXPECT_GT(r1.static_fronts, 0);
+        EXPECT_GT(r2.static_fronts, r1.static_fronts);
+    }
     // Whatever a front leaves unwritten keeps the poison; none of it may be
     // read before it is written.
     fk.factor_values.assign(fk.factor_values.capacity(),

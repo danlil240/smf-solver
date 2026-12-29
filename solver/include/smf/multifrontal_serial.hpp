@@ -30,6 +30,7 @@ struct SerialFactorStats {
   int blas_team_fronts = 0;          // Info::blas_team_fronts
   int top_priority_from_realized = 0;  // Info::top_priority_from_realized
   int small_front_handovers = 0;  // contribution blocks handed to the parent in a small-front buffer
+  int small_static_fronts = 0;    // Info::small_static_fronts
   int threads_used = 1;  // threads the factorization ran on (1 when serial)
   // Control::thread_plan_front_costs: the thread plan was rebuilt from the
   // previous factorization's realized front sizes (Info::plan_from_realized).

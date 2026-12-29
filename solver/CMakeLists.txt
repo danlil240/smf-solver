@@ -577,6 +577,7 @@ add_library(smf STATIC
     src/multifrontal_serial.cpp
     src/phase_trace.cpp
     src/front_assembly.cpp
+    src/small_front_maps.cpp
     src/vm_reserve.cpp
     src/factor_stack.cpp
     src/pivoting.cpp
