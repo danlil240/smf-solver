@@ -660,7 +660,7 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
   info.top_seconds = 0.0;
   info.gather_seconds = 0.0;
   info.small_front_handovers = 0;
-  info.small_static_fronts = 0;
+  info.small_mapped_fronts = 0;
   info.aborted_flops_skipped = 0.0;
   info.front_work = 0.0;
   ws.front_heap_allocations_last_call = 0;
@@ -988,7 +988,7 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
     info.top_seconds = st.top_seconds;
     info.gather_seconds = st.gather_seconds;
       info.small_front_handovers = st.small_front_handovers;
-      info.small_static_fronts = st.small_static_fronts;
+      info.small_mapped_fronts = st.small_mapped_fronts;
       info.num_positive = st.inertia.positive;
       info.num_negative = st.inertia.negative;
       info.num_zero = st.inertia.zero;
@@ -1028,7 +1028,7 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
     info.top_seconds = st.top_seconds;
     info.gather_seconds = st.gather_seconds;
     info.small_front_handovers = st.small_front_handovers;
-    info.small_static_fronts = st.small_static_fronts;
+    info.small_mapped_fronts = st.small_mapped_fronts;
     info.num_positive = st.inertia.positive;
     info.num_negative = st.inertia.negative;
     info.num_zero = st.inertia.zero;

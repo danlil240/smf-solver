@@ -7,8 +7,8 @@
 // also with the buffer poisoned with NaN in between, under threshold and
 // static pivoting, at 1 thread and at 8 threads in deterministic mode (tiled
 // top fronts). The second factorization of an analysis on also assembles the
-// small fronts whose children delayed nothing with the analysis' row
-// positions (small_front_maps.hpp), which a fresh factorization never does.
+// small fronts with the analysis' row positions (small_front_maps.hpp), which
+// a fresh factorization never does.
 #include "kkt_test_matrices.hpp"
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
@@ -41,7 +41,7 @@ struct NodeFactor {
 
 struct Result {
     FactorStatus status = FactorStatus::Success;
-    int pos = 0, neg = 0, zero = 0, delays = 0, tiled = 0, static_fronts = 0;
+    int pos = 0, neg = 0, zero = 0, delays = 0, tiled = 0, mapped_fronts = 0;
     std::vector<NodeFactor> nodes;
     std::vector<double> x;
 };
@@ -56,7 +56,7 @@ Result factor_and_solve(const Solver &s, const AnalysisKeep &ak, const CscLower 
     r.zero = i.num_zero;
     r.delays = i.delayed_pivots;
     r.tiled = i.top_tile_fronts;
-    r.static_fronts = i.small_static_fronts;
+    r.mapped_fronts = i.small_mapped_fronts;
     // Each step with pivots starts at its own factor offset.
     std::map<LongInt, const SolveStep *> by_offset;
     for (const SolveStep &st : fk.solve_steps)
@@ -144,12 +144,12 @@ void run_sequence(Control ctrl, const char *name) {
     expect_identical(r2, f2, "V2 after V1");
     const Result r1 = factor_and_solve(s, *ak, V1, ctrl, fk, ws);
     expect_identical(r1, f1, "V1 after V2");
-    EXPECT_EQ(f1.static_fronts + f2.static_fronts, 0) << "an analysis' first factorization has no maps";
+    EXPECT_EQ(f1.mapped_fronts + f2.mapped_fronts, 0) << "an analysis' first factorization has no maps";
     if (ctrl.pivoting == Pivoting::Threshold) {
-        // V1's delays send some of the fronts V2 takes with the maps down the
-        // general path, not all of them.
-        EXPECT_GT(r1.static_fronts, 0);
-        EXPECT_GT(r2.static_fronts, r1.static_fronts);
+        // V1's delays make some of the fronts V2 takes with the maps too large
+        // for them, not all.
+        EXPECT_GT(r1.mapped_fronts, 0);
+        EXPECT_GT(r2.mapped_fronts, r1.mapped_fronts);
     }
     // Whatever a front leaves unwritten keeps the poison; none of it may be
     // read before it is written.

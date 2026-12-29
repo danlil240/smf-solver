@@ -1,9 +1,9 @@
 #pragma once
 // Row positions of the small fronts that the pattern alone decides: where each
-// original entry and each row of a child's contribution block goes in its
-// front. They hold for a front whose children delayed nothing (its rows are
-// then the analysis' own list, in order). Built once per analysis and read by
-// every later factorization of it.
+// original entry and each row of a child's contribution block goes among the
+// analysis' rows of its front. A front keeps those rows in order after the
+// columns its children delayed, so with nd of them every position is nd
+// higher. Built once per analysis and read by every later factorization of it.
 
 #include "smf/analysis.hpp"
 
@@ -14,7 +14,7 @@
 namespace smf {
 
 struct SmallFrontMaps {
-  // The contribution block of a supernode that delays nothing.
+  // The contribution block of a supernode, without the columns it delays.
   struct Block {
     std::uint32_t at = 0;  // its rows' positions in the parent front: block_row[at, at + q)
     Int q = -1;            // its order; -1: the parent has no maps

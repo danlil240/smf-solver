@@ -574,7 +574,7 @@ inline void put_diag(DiagSolveEntry *e, int8_t tag, int8_t was_zero, Int row0, I
 // same values as process_front's loops for the larger fronts.
 bool store_small_pivots(const FactorContext &cx, FrontPass &P, Int s, const double *Fa, std::size_t lda,
                         double *F, int f, int p_store, const Int *rows, const int8_t *tags) {
-  const std::size_t sf = static_cast<std::size_t>(f);
+  const std::size_t uf = static_cast<std::size_t>(f);
   std::vector<DiagSolveEntry> &diag = *P.diag;
   const std::size_t diag0 = diag.size();
   diag.resize(diag0 + static_cast<std::size_t>(p_store));
@@ -588,32 +588,32 @@ bool store_small_pivots(const FactorContext &cx, FrontPass &P, Int s, const doub
   for (int c = 0; c < p_store; ++c) {
     const std::size_t uc = static_cast<std::size_t>(c);
     const double *const src = Fa + uc * lda;
-    double *const dst = F + uc * sf;
+    double *const dst = F + uc * uf;
     const int8_t tag = tags[c];
     if (tag == 0) {
       put_diag(de++, 1, 1, rows[c], 0, 0.0, 0.0, 0.0);
-      std::fill_n(dst, sf, 0.0);
+      std::fill_n(dst, uf, 0.0);
       continue;
     }
 #if defined(__AVX2__)
     // Whole vectors: up to 3 doubles past the column's end, which the next
     // column's store overwrites (or, after the last one, the front's dead
     // trailing block). The last column of a square L has no room there.
-    if (uc + 1 < sf) {
+    if (uc + 1 < uf) {
       const std::size_t r0 = uc & ~std::size_t{3};
       std::size_t r = 0;
       for (; r < r0; r += 4) _mm256_storeu_pd(dst + r, _mm256_setzero_pd());
       const __m256d from_diagonal =
           _mm256_castsi256_pd(_mm256_load_si256(reinterpret_cast<const __m256i *>(kKeepFrom[uc & 3])));
       _mm256_storeu_pd(dst + r, _mm256_and_pd(from_diagonal, _mm256_load_pd(src + r)));
-      for (r += 4; r < sf; r += 4) _mm256_storeu_pd(dst + r, _mm256_load_pd(src + r));
+      for (r += 4; r < uf; r += 4) _mm256_storeu_pd(dst + r, _mm256_load_pd(src + r));
     } else {
       std::fill_n(dst, uc, 0.0);
       dst[uc] = src[uc];
     }
 #else
     std::fill_n(dst, uc, 0.0);
-    std::copy(src + uc, src + sf, dst + uc);
+    std::copy(src + uc, src + uf, dst + uc);
 #endif
     if (tag == 1) {
       put_diag(de++, 1, 0, rows[c], 0, src[uc], 0.0, 0.0);
@@ -769,26 +769,31 @@ void push_contribution(const FactorContext &cx, FrontPass &P, int me, Int s, boo
   }
 }
 
-// The front s when it is small and no child delayed a column (else nothing
-// happens and *done stays false: process_front takes it): its rows are the
-// analysis' own, and P.small_maps knows where every entry and child row goes.
-// The same factor as process_front's general path, bit for bit.
-ErrorCode process_small_static_front(const FactorContext &cx, FrontPass &P, int me, Int s, Int next, bool *done) {
+// The front s when it is small and its children's blocks have the analysis'
+// rows (else nothing happens and *done stays false: process_front takes it):
+// its rows are the columns its children delayed, then the analysis' own, and
+// P.small_maps knows where every entry and child row goes among those. The
+// same factor as process_front's general path, bit for bit.
+ErrorCode process_small_mapped_front(const FactorContext &cx, FrontPass &P, int me, Int s, Int next, bool *done) {
   const AnalysisKeep &keep = cx.keep;
   NumericWorkspace &ws = cx.ws;
   const SmallFrontMaps &maps = *P.small_maps;
   const std::size_t si = static_cast<std::size_t>(s);
   const std::span<const Int> frows = keep.front_rows(s);
-  if (frows.size() > static_cast<std::size_t>(kSmallFrontMax)) return ErrorCode::Success;
+  if (frows.size() > static_cast<std::size_t>(kSmallFrontMax)) return ErrorCode::Success;  // no maps
   const std::span<const Int> kids = keep.children(s);
+  Int nd = 0;  // columns the children delayed: this front's first
   for (const Int c : kids) {
     const std::size_t ci = static_cast<std::size_t>(c);
-    if (ws.cb_delayed[ci] != 0 || ws.cb_size[ci] != maps.blocks[ci].q) return ErrorCode::Success;
+    if (ws.cb_size[ci] - ws.cb_delayed[ci] != maps.blocks[ci].q) return ErrorCode::Success;
+    nd += ws.cb_delayed[ci];
   }
+  const std::size_t und = static_cast<std::size_t>(nd);
+  const std::size_t sf = und + frows.size();
+  if (sf > static_cast<std::size_t>(kSmallFrontMax)) return ErrorCode::Success;
   const Supernode &sn = keep.supernodes[si];
-  const int f = static_cast<int>(frows.size());
-  const int num_elig = static_cast<int>(sn.width());
-  const std::size_t sf = frows.size();
+  const int f = static_cast<int>(sf);
+  const int num_elig = nd + static_cast<int>(sn.width());
   const long long front_work = static_cast<long long>(num_elig) * f * f;
   if (cx.work_cap >= 0) {
     // process_front decides a stop, and the early gate counts there.
@@ -803,9 +808,10 @@ ErrorCode process_small_static_front(const FactorContext &cx, FrontPass &P, int 
   grow(*P.fv, P.fo + sf * sf, P.growths);
   grow(*P.sri, P.ro + sf, P.growths);
   double *const F = P.fv->data() + P.fo;
-  // The kernel permutes the row list where the solve reads it.
+  // The kernel permutes the row list where the solve reads it. The delayed
+  // columns' rows, the first nd, come with their children's blocks below.
   Int *const rows = P.sri->data() + P.ro;
-  copy_ids(frows.data(), rows, sf);
+  copy_ids(frows.data(), rows + und, frows.size());
 
   const int sb = P.sbuf[0].node >= 0 ? 1 : 0;
   assert(P.sbuf[sb].node < 0);
@@ -825,18 +831,36 @@ ErrorCode process_small_static_front(const FactorContext &cx, FrontPass &P, int 
 #endif
 
   const std::uint8_t *const entry_row = maps.entry_row.data();
-  double *Fj = Fa;
+  double *Fj = Fa + und * (lda + 1);  // entry_row counts from the front's own first row
   for (Int j = sn.col_start; j < sn.col_end; ++j, Fj += lda)
     for (Int k = cx.acp[j]; k < cx.acp[j + 1]; ++k) Fj[entry_row[k]] += cx.av[k];
 
   std::size_t new_cv_top = P.cv_top;
   std::size_t new_cr_top = P.cr_top;
+  std::uint8_t shifted[kSmallFrontMax];
+  Int first_delayed = 0;
   for (const Int c : kids) {
     const std::size_t ci = static_cast<std::size_t>(c);
     const std::size_t q = static_cast<std::size_t>(ws.cb_size[ci]);
     if (q == 0) continue;
-    const std::uint8_t *const map = maps.block_row.data() + maps.blocks[ci].at;
+    const std::uint8_t *map = maps.block_row.data() + maps.blocks[ci].at;
     const int b = P.sbuf[0].node == c ? 0 : (P.sbuf[1].node == c ? 1 : -1);
+    if (nd > 0) {
+      // The child's delayed columns come first in its block and, child after
+      // child, in this front; the analysis' rows follow all of them.
+      const Int cd = ws.cb_delayed[ci];
+      const Int *const cr = b >= 0 ? P.sbuf[b].rows
+                            : ws.cb_owner[ci] < 0
+                                ? (*cx.node_blocks)[ci].r
+                                : cx.passes[ws.cb_owner[ci]]->cbr->data() + ws.cb_row_off[ci];
+      for (Int t = 0; t < cd; ++t) {
+        rows[first_delayed] = cr[t];
+        shifted[t] = static_cast<std::uint8_t>(first_delayed++);
+      }
+      for (std::size_t t = static_cast<std::size_t>(cd); t < q; ++t)
+        shifted[t] = static_cast<std::uint8_t>(map[t - static_cast<std::size_t>(cd)] + nd);
+      map = shifted;
+    }
     if (b >= 0) {
       FrontPass::SmallBuf &h = P.sbuf[b];
       const std::size_t ld = static_cast<std::size_t>(h.ld);
@@ -877,7 +901,7 @@ ErrorCode process_small_static_front(const FactorContext &cx, FrontPass &P, int 
   SerialFactorStats &st = P.st;
   add_front_stats(st, kr, front_work, f);
   st.inertia.zero += p_store - p;
-  ++st.small_static_fronts;
+  ++st.small_mapped_fronts;
   if (!ws.realized_rows.empty()) {
     ws.realized_rows[si] = f;
     ws.realized_pivots[si] = p;
@@ -909,7 +933,7 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
                         BudgetState *bs, const TileCtx *tc = nullptr, Int next = -1) {
   if (P.small_maps != nullptr && pop) {
     bool done = false;
-    const ErrorCode e = process_small_static_front(cx, P, me, s, next, &done);
+    const ErrorCode e = process_small_mapped_front(cx, P, me, s, next, &done);
     if (done) return e;
   }
   const AnalysisKeep &keep = cx.keep;
@@ -1456,6 +1480,7 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   P.fo += sf * static_cast<std::size_t>(p_store);
   P.ro += sf;
 
+  // Push the Schur complement (delayed columns first) for the parent.
   push_contribution(cx, P, me, s, pop, next, small ? sb : -1, Fa, lda, rows, f, p_store, num_elig,
                     par_asm ? tc->nthreads : 1);
 
@@ -1465,7 +1490,7 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
 
 void add_stats(SerialFactorStats &to, const SerialFactorStats &from) {
   to.two_by_two_pivots += from.two_by_two_pivots;
-  to.small_static_fronts += from.small_static_fronts;
+  to.small_mapped_fronts += from.small_mapped_fronts;
   to.tiny_pivot_fronts.insert(to.tiny_pivot_fronts.end(), from.tiny_pivot_fronts.begin(),
                               from.tiny_pivot_fronts.end());
   to.inertia.positive += from.inertia.positive;
