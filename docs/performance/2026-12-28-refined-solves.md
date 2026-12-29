@@ -16,6 +16,10 @@ iteration rose by 3 to 7% on climb and solar problems, 16 to 21% on a point-mass
 2,000 points and 1.6 to 2.1 times on the flip at 5,000 points. There the iterations fell, but the median CPU time over
 144 starts was 22% higher than with 0.3.5. The 16 starts below were too few to see that.
 
+The scaling rules stay on because they remove most of the slow factorizations on the flip, and on 53 PGLib and
+Mittelmann models they lost no problem and cost at most 1.3% of the time (first pass, see "PGLib and Mittelmann models"
+below).
+
 With `no`, the rule for a raised threshold did what it should on that machine too: starts of the flip at 5,000 points
 with "singular" reports went from 29 to 2 of 144, and the median CPU time from 10.6 s to 8.8 s.
 
@@ -131,6 +135,29 @@ The same test without the refinement (today's default), option `yes`, 60 further
 IPOPT's CPU time rises from 1.6 s to 2.0 s (p = 0.002). At 5,000 points (16 starts) it is 195 and 113 iterations, 8.3 s
 and 7.0 s (p = 0.33).
 
+## PGLib and Mittelmann models
+
+2026-12-29, `d300d23`: do the scaling rules stay on by default? 8 PGLib models and 45 of Mittelmann's AMPL-NLP benchmark,
+8 threads, 600 s limit, IPOPT 3.14.20, OpenBLAS, on two machines. "On" is the default, "off" sets `SMF_IPM_RESCALE=off`.
+The rule was fixed before the runs: the scaling stays on if it loses no problem and the time is at most 1.02 times the
+other's. Time is the shifted geometric mean (10 s) of IPOPT's wall time over the problems both solve.
+
+These are the numbers of the first pass, one run per problem and setting. Problems that differ are being repeated.
+
+| `fast_step_computation` | machine | solved off / on / 0.3.5 | time, on / off | time, on / 0.3.5 |
+|---|---|---:|---:|---:|
+| `no` (default) | i9-12900K | 48 / 48 / 48 | 1.013 | 1.004 |
+| `no` (default) | Ryzen 9 9950X3D | 47 / 47 / 47 | 0.993 | 0.989 |
+
+With `yes` the first pass is not complete. So far no problem is lost there either.
+
+- The rules act on 5 of the 53 models, so most of these differences are noise. Without `NARX_CFy` the second row is
+  1.005 (on / off).
+- `cont5_2_4_l` takes longer with the scaling on both machines: 9.9 s and 12.9 s, 8.3 s and 10.9 s, with 14 and 19, 12
+  and 16 iterations. On the first machine 0.3.5 needs 13.0 s as well.
+- IPOPT ran without the fix for its MA97 interface ([`tools/ipopt/ma97-numneg.patch`](../../tools/ipopt/ma97-numneg.patch)),
+  so an iteration count can change by chance.
+
 ## What the design rests on
 
 - **Both parts are needed.** At 5,000 points a prototype with refinement alone had a median of 148 iterations and
@@ -147,5 +174,6 @@ and 7.0 s (p = 0.33).
 
 - The iteration count of the flip is close to chaotic: rounding alone moves it between 79 and 316. Only distributions
   can be compared.
-- Not measured: PGLib and Mittelmann models. With several threads only three starts were run.
+- The refinement was not measured on PGLib and Mittelmann models. With several threads only three starts of the flip
+  were run.
 - The native interface (`linear_solver=smf`) and the C API do not use it.
