@@ -379,6 +379,80 @@ TEST(LdltDense, WeakPivotIsTakenWhenNothingIsBetter) {
     EXPECT_NEAR(largest_multiplier(A, 2, 1, prm), 1e5, 1.0);
 }
 
+// P A P^T = L D L^T + S entry by entry, for fronts above the small-front size on
+// the unblocked path: its trailing columns take every pivot of the call in one
+// pass. Also with columns eliminated by an earlier call (`first`), and with more
+// pivots than that pass has room for at once (f > 96, blocked path off).
+TEST(LdltDense, UnblockedFrontsReconstruct) {
+    std::mt19937 rng(20261230);
+    int two_by_twos = 0, delays = 0, continued = 0;
+    for (int t = 0; t < 240; ++t) {
+        const int f = t % 4 == 3 ? 97 + static_cast<int>(rng() % 60) : 33 + static_cast<int>(rng() % 63);
+        const int e = 1 + static_cast<int>(rng() % f);
+        const std::vector<double> A = small_random_front(f, t % 5, rng);
+        const std::size_t sf = static_cast<std::size_t>(f);
+        LdltKernelParams prm;
+        prm.u = t % 2 == 0 ? 0.01 : 0.1;
+        prm.posdef = t % 5 == 4;
+        prm.blocked_min_front = 1000;
+        SCOPED_TRACE("front " + std::to_string(t) + " f=" + std::to_string(f) + " elig=" + std::to_string(e));
+
+        std::vector<double> F = A;
+        std::vector<Int> rows(sf);
+        std::iota(rows.begin(), rows.end(), Int{0});
+        std::vector<int8_t> tags(sf, 0);
+        std::vector<double> work(ldlt_work_size(f, prm));
+        int first = 0;
+        if (t % 3 == 0 && e > 1) {
+            first = ldlt_factor_front(F.data(), f, e / 2, rows.data(), prm, tags.data(), work.data()).num_accepted;
+            ++continued;
+        }
+        const int p = ldlt_factor_front(F.data(), f, e, rows.data(), prm, tags.data(), work.data(), first).num_accepted;
+        ASSERT_GE(p, first);
+        if (p < e) ++delays;
+
+        // B = P A P^T - L D L^T and the size of its terms, pivot by pivot.
+        std::vector<double> B(sf * sf), M(sf * sf);
+        for (int j = 0; j < f; ++j)
+            for (int i = j; i < f; ++i) {
+                const std::size_t r = static_cast<std::size_t>(std::max(rows[i], rows[j]));
+                const std::size_t c = static_cast<std::size_t>(std::min(rows[i], rows[j]));
+                B[j * sf + i] = A[c * sf + r];
+                M[j * sf + i] = std::abs(A[c * sf + r]);
+            }
+        for (int k = 0; k < p;) {
+            const int kind = tags[k];
+            ASSERT_TRUE(kind == 1 || kind == 2);
+            if (kind == 2) ++two_by_twos;
+            const auto l = [&](int i, int c) { return i == c ? 1.0 : (i < k + kind ? 0.0 : F[c * sf + i]); };
+            const double d00 = F[k * sf + k], d10 = kind == 2 ? F[k * sf + k + 1] : 0.0;
+            const double d11 = kind == 2 ? F[(k + 1) * sf + k + 1] : 0.0;
+            for (int j = k; j < f; ++j) {
+                const double lj0 = l(j, k), lj1 = kind == 2 ? l(j, k + 1) : 0.0;
+                const double x0 = d00 * lj0 + d10 * lj1, x1 = d10 * lj0 + d11 * lj1;
+                const double m0 = std::abs(d00 * lj0) + std::abs(d10 * lj1), m1 = std::abs(d10 * lj0) + std::abs(d11 * lj1);
+                for (int i = j; i < f; ++i) {
+                    const double li0 = l(i, k), li1 = kind == 2 ? l(i, k + 1) : 0.0;
+                    B[j * sf + i] -= li0 * x0 + li1 * x1;
+                    M[j * sf + i] += std::abs(li0) * m0 + std::abs(li1) * m1;
+                }
+            }
+            k += kind;
+        }
+        double worst = 0.0;
+        for (int j = 0; j < f; ++j)
+            for (int i = j; i < f; ++i) {
+                const double s = j < p ? 0.0 : F[j * sf + i];
+                const double size = M[j * sf + i] + std::abs(s);
+                if (size > 0.0) worst = std::max(worst, std::abs(B[j * sf + i] - s) / size);
+            }
+        ASSERT_LT(worst, 1e-13);
+    }
+    EXPECT_GT(two_by_twos, 100);
+    EXPECT_GT(delays, 5);
+    EXPECT_GT(continued, 50);
+}
+
 // The blocked kernel's first pass on a KKT-like front whose leading eligible
 // columns have no pivot of their own, like the delayed columns a front
 // receives: m constraint columns c (zero diagonal) coupled only to variable
