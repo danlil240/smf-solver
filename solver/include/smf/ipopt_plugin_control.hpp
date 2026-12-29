@@ -203,6 +203,14 @@ inline Pivoting plugin_pivoting()
     return r.pivoting;
 }
 
+/// SMF_PIVOT_SEARCH=off: Control::pivot_search_growth = 0, the first pivot
+/// that passes IPOPT's threshold is taken, as up to smf 0.3.5. On by default.
+inline double plugin_pivot_search_growth()
+{
+    const char *v = std::getenv("SMF_PIVOT_SEARCH");
+    return v != nullptr && std::strcmp(v, "off") == 0 ? 0.0 : Control{}.pivot_search_growth;
+}
+
 /// SMF_SLACK_ELIM: Control::slack_elimination ("on", "auto"; "off" or unset:
 /// Off, the default). `valid` is false for another value (then Off).
 struct PluginSlackElimination {
@@ -298,6 +306,7 @@ inline bool apply_ma97_options(Control &out_ctrl, const Ma97Options &opt, int de
     out_ctrl.num_threads = num_threads > 0 ? num_threads : plugin_num_threads();
     out_ctrl.pivoting = pivoting ? *pivoting : plugin_pivoting();
     out_ctrl.slack_elimination = plugin_slack_elimination();
+    out_ctrl.pivot_search_growth = plugin_pivot_search_growth();
     if (opt.nemin > 0)
         out_ctrl.nemin = opt.nemin;
     if (opt.u >= 0.0 && opt.u <= 0.5)

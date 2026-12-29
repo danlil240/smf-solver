@@ -44,6 +44,7 @@ Plugin settings come from environment variables, each read once per process:
 |---|---|
 | `SMF_NUM_THREADS` | Thread count. Unset: `OMP_NUM_THREADS`, else the machine's performance cores |
 | `SMF_PIVOTING=static` | Fast mode, see below |
+| `SMF_PIVOT_SEARCH` | `off`: take the first pivot that passes IPOPT's threshold, as smf did up to 0.3.5. By default smf looks for a better one in the same block when that pivot is weak |
 | `SMF_SLACK_ELIM=on` | Slack-pair elimination, see below |
 | `SMF_IPM_SCALAR=1` | Shifted scalar factorization for small, very sparse problems, see below |
 | `SMF_IPM_REFINE` | Refined solves, see below. Default `off`; `auto`: when IPOPT does not refine them (`fast_step_computation=yes`); `on`: always |

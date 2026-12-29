@@ -121,9 +121,20 @@ bool two_by_two_ok(const double *F, std::size_t ld, int f, int cand, int r, cons
     return true;
 }
 
+// Candidates that select_pivot still tries once it holds a pivot whose growth
+// is above prm.pivot_search_growth: a panel's width, and a bound on the work
+// where the candidates are all remaining columns of a front.
+constexpr int kPivotSearchTries = 32;
+
 // Threshold pivot selection over candidates [k, limit). Partners for the
 // secondary 1x1 / 2x2 tests must also lie in [k, limit) so that every column
 // touched by the chosen pivot is up to date.
+//
+// The first pivot that passes the test on u is taken if its growth is at most
+// prm.pivot_search_growth. At a small u (IPOPT's 1e-8 and 1e-6) that test
+// admits growth up to 1/u, and a chain of such pivots leaves a factor too
+// inaccurate for refinement, so the search then goes on and takes the pivot
+// of least growth.
 PivotChoice select_pivot(const double *F, std::size_t ld, int f, int k, int num_elig,
                          int limit, const LdltKernelParams &prm) noexcept {
     const std::size_t sf = ld;
@@ -138,10 +149,21 @@ PivotChoice select_pivot(const double *F, std::size_t ld, int f, int k, int num_
         if (is_finite_fast(d) && std::abs(d) >= prm.min_abs_pivot) return {1, k, -1};
         return {};
     }
+    const bool search = prm.pivot_search_growth > 0.0 && prm.u * prm.pivot_search_growth < 1.0;
+    PivotChoice best{};
+    double best_growth = std::numeric_limits<double>::infinity();
+    // Keeps the pivot of least growth; true if it can be taken at once.
+    const auto offer = [&](PivotChoice pc, double growth) noexcept {
+        if (growth < best_growth) {
+            best = pc;
+            best_growth = growth;
+        }
+        return growth <= prm.pivot_search_growth;
+    };
     // Fast path for cand = k: contiguous column scan via branchless AVX2 max.
-    // Whenever |a(k,k)| satisfies both the threshold test and the non-weak 1x1
-    // guard over the full column [k+1, f), select_pivot is guaranteed to pick
-    // {1, k, -1} without needing m1/m2/r_best tracking.
+    // Whenever |a(k,k)| satisfies the threshold test, the non-weak 1x1 guard
+    // and the growth limit over the full column [k+1, f), select_pivot is
+    // guaranteed to pick {1, k, -1} without needing m1/m2/r_best tracking.
     if (k < limit) {
         const double *col0 = F + static_cast<std::size_t>(k) * sf;
         const double a0 = std::abs(col0[k]);
@@ -171,12 +193,15 @@ PivotChoice select_pivot(const double *F, std::size_t ld, int f, int k, int num_
                 const double v = std::abs(col0[i]);
                 if (v > colmax) colmax = v;
             }
-            if (!(prm.u * colmax > a0) && !(a0 < kWeakPivotRatio * colmax)) {
+            if (!(prm.u * colmax > a0) && !(a0 < kWeakPivotRatio * colmax) &&
+                (!search || colmax <= prm.pivot_search_growth * a0)) {
                 return {1, k, -1};
             }
         }
     }
+    int tries = kPivotSearchTries;
     for (int cand = k; cand < limit; ++cand) {
+        if (best.kind != 0 && tries-- == 0) break;
         const double *col = F + static_cast<std::size_t>(cand) * sf;
         const double a_cand = std::abs(col[cand]);
 
@@ -224,7 +249,9 @@ PivotChoice select_pivot(const double *F, std::size_t ld, int f, int k, int num_
                 }
                 colmax = std::max(colmax, v);
             }
-            if (ok) {
+            if (ok && search) {
+                if (offer({1, cand, -1}, colmax / a_cand)) return best;
+            } else if (ok) {
                 if (!(a_cand < kWeakPivotRatio * colmax)) return {1, cand, -1};
                 weak_1x1 = true;
                 weak_growth = colmax / a_cand;
@@ -262,16 +289,17 @@ PivotChoice select_pivot(const double *F, std::size_t ld, int f, int k, int num_
         double growth2 = 0.0;
         if (k + 1 < limit &&
             two_by_two_ok(F, ld, f, cand, r_best, col, col_r, m2, off1, ext0, prm, &growth2) &&
-            (!weak_1x1 || growth2 < weak_growth))
-            return {2, cand, r_best};
+            (!weak_1x1 || growth2 < weak_growth)) {
+            if (!search || offer({2, cand, r_best}, growth2)) return {2, cand, r_best};
+        }
         if (weak_1x1) return {1, cand, -1};
 
         const double a_r = std::abs(col_r[r_best]);
         if (a_r >= prm.eff_small && (om2 == 0.0 || a_r >= prm.u * om2)) {
-            return {1, r_best, -1};
+            if (!search || offer({1, r_best, -1}, om2 / a_r)) return {1, r_best, -1};
         }
     }
-    return {};
+    return best;
 }
 
 // Static pivoting, when no threshold pivot exists among [k, num_elig) (all

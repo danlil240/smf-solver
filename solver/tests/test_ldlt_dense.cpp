@@ -179,10 +179,11 @@ TEST(LdltDense, SmallFrontKernelsMatchGeneric) {
 // Factors the 4x4 front A (column-major, lower triangle) with both the
 // generic unblocked kernel and the small-front kernel, all columns eligible,
 // checks that they agree, and returns the pivot tags.
-static std::vector<int8_t> weak_front_tags(const std::vector<double> &A, double u) {
+static std::vector<int8_t> weak_front_tags(const std::vector<double> &A, double u, double search_growth) {
     constexpr int f = 4;
     LdltKernelParams prm;
     prm.u = u;
+    prm.pivot_search_growth = search_growth;
     std::vector<double> G = A;
     std::vector<Int> grows(f);
     std::iota(grows.begin(), grows.end(), Int{0});
@@ -228,13 +229,15 @@ static std::vector<double> weak_front(double d00, double a21) {
 
 // select_pivot's weak 1x1 rule: at IPOPT's u = 1e-8, a 1x1 that passes the
 // threshold test with |d| below 1e-6 of its column maximum gives way to the
-// 2x2 with its partner when the 2x2's growth bound is smaller.
+// 2x2 with its partner when the 2x2's growth bound is smaller. Cases (a) and
+// (c) hold with the search for a pivot of less growth as well; in (b) that
+// search finds a better pivot than either.
 TEST(LdltDense, WeakOneByOneGivesWayToStableTwoByTwo) {
     // (a) |a00| = 5e-8 of its column (1x1 growth 2e7) and a well-conditioned
     // 2x2 (0, 1) with growth bound 0.2: the 2x2 is taken.
-    {
-        SCOPED_TRACE("(a) weak 1x1, stable 2x2");
-        const std::vector<int8_t> t = weak_front_tags(weak_front(5e-8, 0.2), 1e-8);
+    for (double growth : {0.0, 100.0}) {
+        SCOPED_TRACE("(a) weak 1x1, stable 2x2, search growth " + std::to_string(growth));
+        const std::vector<int8_t> t = weak_front_tags(weak_front(5e-8, 0.2), 1e-8, growth);
         EXPECT_EQ(t[0], 2);
         EXPECT_EQ(t[1], -1);
     }
@@ -242,24 +245,138 @@ TEST(LdltDense, WeakOneByOneGivesWayToStableTwoByTwo) {
     // of 3e7 (still within 1/u), larger than the 1x1's 2e7: the 1x1 stays.
     {
         SCOPED_TRACE("(b) weak 1x1, 2x2 with larger growth");
-        const std::vector<int8_t> t = weak_front_tags(weak_front(5e-8, 3e7), 1e-8);
+        const std::vector<int8_t> t = weak_front_tags(weak_front(5e-8, 3e7), 1e-8, 0.0);
         EXPECT_EQ(t[0], 1);
     }
     // (c) u = 0.01 (and u = 1e-8 with a 1x1 that is not weak, ratio 0.05):
     // the rule never fires and the 1x1 on column 0 is taken as before.
     for (double u : {0.01, 1e-8}) {
         SCOPED_TRACE("(c) not weak, u = " + std::to_string(u));
-        const std::vector<int8_t> t = weak_front_tags(weak_front(0.05, 0.2), u);
-        EXPECT_EQ(t[0], 1);
+        for (double growth : {0.0, 100.0}) EXPECT_EQ(weak_front_tags(weak_front(0.05, 0.2), u, growth)[0], 1);
     }
     // At u = 0.01 the weak diagonal of (a) fails the 1x1 test outright: the
     // 2x2, as before the rule.
     {
         SCOPED_TRACE("(c) u = 0.01, failing 1x1");
-        const std::vector<int8_t> t = weak_front_tags(weak_front(5e-8, 0.2), 0.01);
+        const std::vector<int8_t> t = weak_front_tags(weak_front(5e-8, 0.2), 0.01, 100.0);
         EXPECT_EQ(t[0], 2);
         EXPECT_EQ(t[1], -1);
     }
+}
+
+// Largest |l_ij| that the kernels leave on a front (column-major, lower
+// triangle, the first num_elig columns eligible), with every eligible column
+// accepted. Generic and small-front kernel must agree on it.
+static double largest_multiplier(const std::vector<double> &A, int f, int num_elig, const LdltKernelParams &prm) {
+    std::vector<double> G = A;
+    std::vector<Int> rows(f);
+    std::iota(rows.begin(), rows.end(), Int{0});
+    std::vector<int8_t> tags(f, 0);
+    std::vector<double> work(ldlt_work_size(f, prm));
+    const LdltKernelResult gr = ldlt_factor_front(G.data(), f, num_elig, rows.data(), prm, tags.data(), work.data());
+    EXPECT_EQ(gr.num_accepted, num_elig);
+
+    alignas(32) double buf[kSmallFrontMax * kSmallFrontMax] = {};
+    const int ld = small_front_ld(f);
+    for (int j = 0; j < f; ++j)
+        for (int i = j; i < f; ++i) buf[j * ld + i] = A[static_cast<std::size_t>(j) * f + i];
+    std::vector<Int> srows(f);
+    std::iota(srows.begin(), srows.end(), Int{0});
+    std::vector<int8_t> stags(f, 0);
+    ldlt_factor_small_front(buf, ld, f, num_elig, srows.data(), prm, stags.data());
+    EXPECT_EQ(stags, tags) << "small-front and generic kernels disagree";
+    EXPECT_EQ(srows, rows);
+
+    double lmax = 0.0;
+    for (int c = 0; c < gr.num_accepted; ++c)
+        for (int i = c + (tags[c] == 2 ? 2 : 1); i < f; ++i)
+            lmax = std::max(lmax, std::abs(G[static_cast<std::size_t>(c) * f + i]));
+    return lmax;
+}
+
+// A front with a 1x1 on column 0 of growth 1e5, within 1/u at IPOPT's
+// thresholds, although column 1 is a pivot of growth 0.25 that also repairs
+// column 0.
+static std::vector<double> weak_1x1_front() {
+    return {1e-5, 0.5, 1.0, 0.2, //
+            0.0,  2.0, 0.3, 0.1, //
+            0.0,  0.0, 4.0, 0.3, //
+            0.0,  0.0, 0.0, -5.0};
+}
+
+// The same with a 2x2: columns 0 and 1 have zero diagonals and a unit
+// coupling, a pivot of growth 1e5 because of a(2, 1); column 2 is a 1x1 of
+// growth 1 after which (0, 1) is a clean 2x2.
+static std::vector<double> weak_2x2_front() {
+    return {0.0, 1.0, 0.0, 0.0, //
+            0.0, 0.0, 1e5, 0.5, //
+            0.0, 0.0, 1e5, 0.5, //
+            0.0, 0.0, 0.0, 1.0};
+}
+
+// At a loose threshold, a pivot of large growth must not be taken while a
+// much better one is among the candidates.
+TEST(LdltDense, WeakPivotGivesWayToABetterOneInTheBlock) {
+    for (double u : {1e-6, 1e-8}) {
+        SCOPED_TRACE("u = " + std::to_string(u * 1e8) + "e-8");
+        LdltKernelParams prm;
+        prm.u = u;
+        EXPECT_LE(largest_multiplier(weak_1x1_front(), 4, 2, prm), 100.0) << "weak 1x1";
+        EXPECT_LE(largest_multiplier(weak_2x2_front(), 4, 3, prm), 100.0) << "weak 2x2";
+    }
+}
+
+// pivot_search_growth = 0 takes the first pivot that passes the test on u.
+TEST(LdltDense, WeakPivotIsTakenWithTheSearchOff) {
+    LdltKernelParams prm;
+    prm.u = 1e-6;
+    prm.pivot_search_growth = 0.0;
+    EXPECT_GE(largest_multiplier(weak_1x1_front(), 4, 2, prm), 9e4);
+    EXPECT_GE(largest_multiplier(weak_2x2_front(), 4, 3, prm), 9e4);
+}
+
+// At u >= 0.01 the test on u already limits the growth to 100: the search
+// changes no bit of the factor. At IPOPT's 1e-8 it does.
+TEST(LdltDense, PivotSearchChangesNothingAtTheDefaultThreshold) {
+    std::mt19937 rng(20261229);
+    int changed_at_small_u = 0;
+    for (int t = 0; t < 600; ++t) {
+        const int f = 2 + static_cast<int>(rng() % 150);
+        const int num_elig = 1 + static_cast<int>(rng() % f);
+        const std::vector<double> A = small_random_front(f, t % 4, rng);
+        const double u = std::vector<double>{0.01, 0.1, 1e-8}[t % 3];
+        std::vector<double> F[2];
+        std::vector<Int> rows[2];
+        int accepted[2];
+        for (int on = 0; on < 2; ++on) {
+            LdltKernelParams prm;
+            prm.u = u;
+            prm.pivot_search_growth = on ? 100.0 : 0.0;
+            F[on] = A;
+            rows[on].resize(f);
+            std::iota(rows[on].begin(), rows[on].end(), Int{0});
+            std::vector<int8_t> tags(f, 0);
+            std::vector<double> work(ldlt_work_size(f, prm));
+            accepted[on] =
+                ldlt_factor_front(F[on].data(), f, num_elig, rows[on].data(), prm, tags.data(), work.data())
+                    .num_accepted;
+        }
+        const bool same = accepted[0] == accepted[1] && rows[0] == rows[1] &&
+                          std::memcmp(F[0].data(), F[1].data(), F[0].size() * sizeof(double)) == 0;
+        if (u >= 0.01)
+            ASSERT_TRUE(same) << "front " << t << ", u = " << u;
+        else if (!same)
+            ++changed_at_small_u;
+    }
+    EXPECT_GT(changed_at_small_u, 20);
+}
+
+// Without a better candidate the weak pivot is taken, not delayed.
+TEST(LdltDense, WeakPivotIsTakenWhenNothingIsBetter) {
+    LdltKernelParams prm;
+    prm.u = 1e-6;
+    const std::vector<double> A = {1e-5, 1.0, 0.0, 2.0};
+    EXPECT_NEAR(largest_multiplier(A, 2, 1, prm), 1e5, 1.0);
 }
 
 // The blocked kernel's first pass on a KKT-like front whose leading eligible

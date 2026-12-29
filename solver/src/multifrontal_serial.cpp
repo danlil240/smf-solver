@@ -1289,6 +1289,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
 
   LdltKernelParams prm;
   prm.u = ctrl.pivot_u;
+  prm.pivot_search_growth = ctrl.pivot_search_growth;
   prm.eff_small = eff_small;
   prm.small_pivot = ctrl.small_pivot;
   prm.nb = std::max(2, ctrl.indef_panel_size);
