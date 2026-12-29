@@ -481,9 +481,9 @@ inline void copy_short(const double *src, double *dst, std::size_t n) noexcept {
   for (; i < n; ++i) dst[i] = src[i];
 }
 
-// The same for a front's row ids and pivot tags: one memmove call each per
-// front is a measurable share of a factorization made of small fronts. Long
-// lists keep the library copy.
+// The same for a front's row ids: a memmove call per front is a measurable
+// share of a factorization made of small fronts. Long lists keep the library
+// copy.
 constexpr std::size_t kInlineCopyMax = 64;
 inline void copy_ids(const Int *src, Int *dst, std::size_t n) noexcept {
   if (n > kInlineCopyMax) {
@@ -498,21 +498,6 @@ inline void copy_ids(const Int *src, Int *dst, std::size_t n) noexcept {
                         _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + i)));
 #endif
   for (; i < n; ++i) dst[i] = src[i];
-}
-inline void copy_tags(const int8_t *src, std::vector<int8_t> &dst, std::size_t n) {
-  if (n > kInlineCopyMax) {
-    dst.assign(src, src + n);
-    return;
-  }
-  if (dst.size() != n) dst.resize(n);
-  int8_t *d = dst.data();
-  std::size_t i = 0;
-#if defined(__AVX2__)
-  for (; i + 16 <= n; i += 16)
-    _mm_storeu_si128(reinterpret_cast<__m128i *>(d + i),
-                     _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i)));
-#endif
-  for (; i < n; ++i) d[i] = src[i];
 }
 
 // Kernel workspace (doubles) of a front: ldlt_factor_front's, or with APTP
@@ -1106,7 +1091,7 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
         std::any_of(diag.begin() + static_cast<std::ptrdiff_t>(diag0), diag.end(),
                     [&](const DiagSolveEntry &e) { return vanishing_pivot(e, ws.tiny_pivot_below); }))
       st.tiny_pivot_fronts.push_back(s);
-    copy_tags(tags, fkeep.pivot_types[si], static_cast<std::size_t>(p_store));
+    fkeep.front_pivots[si] = p_store;
   }
   fkeep.factor_col_ptr[si] = static_cast<LongInt>(P.fo);
   SolveStep step;
@@ -1476,7 +1461,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     sri_slice = &fkeep.solve_row_indices.slice(0);
   };
   fkeep.factor_col_ptr.resize(ns + 1);
-  if (!posdef) fkeep.pivot_types.resize(ns);
+  if (!posdef) fkeep.front_pivots.resize(ns);
   fkeep.solve_steps.clear();
   fkeep.inv_diag_offset.clear();  // new steps: no cached L11^-1 yet
   fkeep.dinv_offset.clear();      // nor a D^-1 (build_inverse_diag)

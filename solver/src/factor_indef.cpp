@@ -448,6 +448,7 @@ bool finalize_factor_from_front_results(
   fkeep.n = keep.n;
   fkeep.factor_col_ptr.assign(static_cast<std::size_t>(ns) + 1, 0);
   fkeep.pivot_types.assign(static_cast<std::size_t>(ns), {});
+  fkeep.front_pivots.assign(static_cast<std::size_t>(ns), 0);
 
   LongInt offset = 0;
   for (int s = 0; s < ns; ++s) {
@@ -460,6 +461,7 @@ bool finalize_factor_from_front_results(
       return false;
     }
     fkeep.pivot_types[si] = fr.pivot_tags;
+    fkeep.front_pivots[si] = static_cast<Int>(fr.pivot_tags.size());
 
     total_inertia.positive += fr.inertia.positive;
     total_inertia.negative += fr.inertia.negative;
@@ -625,7 +627,7 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
   const auto t0 = std::chrono::steady_clock::now();
   phase_mark("fi_entry");
   // The last lean factorization into this FactorKeep set up the same analysis:
-  // its perm / iperm and per-supernode pivot_types slots stand. Cleared until
+  // its perm / iperm and per-supernode front_pivots slots stand. Cleared until
   // this factorization completes its own setup (every error return leaves 0).
   const bool setup_reuse = fkeep.setup_analysis == keep.serial && fkeep.analysis == &keep;
   fkeep.setup_analysis = 0;
@@ -856,8 +858,9 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
   // Every front of a factorization that completes writes its own slot; a
   // reused setup keeps the slots' storage instead of freeing and
   // reallocating one small vector per supernode.
-  if (!setup_reuse || fkeep.pivot_types.size() != static_cast<std::size_t>(ns))
-    fkeep.pivot_types.assign(static_cast<std::size_t>(ns), {});
+  fkeep.pivot_types.clear();
+  if (!setup_reuse || fkeep.front_pivots.size() != static_cast<std::size_t>(ns))
+    fkeep.front_pivots.assign(static_cast<std::size_t>(ns), 0);
 
   if (ns == 0 || keep.n == 0) {
     fkeep.factor_values.clear();

@@ -96,7 +96,12 @@ struct FactorKeep {
   FactorStatus status = FactorStatus::Success; ///< completion status of factorization
   // [s][k] = pivot type for fully-summed column k of supernode s:
   //  1 = 1×1 accepted, 2 = first of 2×2, -1 = second of 2×2, 0 = delayed
+  // Empty after the lean multifrontal engine: its D is in the factor's
+  // diagonal slots (inline_d) and in diag().
   std::vector<std::vector<int8_t>> pivot_types; ///< [s][k] = pivot type per supernode column
+  /// Columns of L stored for each supernode of an indefinite factor (the p of
+  /// its solve step; 0 when it delayed all of them).
+  std::vector<Int> front_pivots;
   /// Flattened D blocks for solve_diag, in elimination order. Read it through
   /// diag(): with Control::lazy_diag_entries a tree-parallel factorization
   /// leaves the entries in its threads' lists (diag_merge) and diag() merges
@@ -160,7 +165,7 @@ struct FactorKeep {
   std::vector<Int> solve_top_slot;
   std::vector<Int> solve_top_parent;
   /// AnalysisKeep::serial of the analysis whose per-analysis setup (perm,
-  /// iperm, pivot_types sized per supernode) this FactorKeep holds from its
+  /// iperm, front_pivots sized per supernode) this FactorKeep holds from its
   /// last lean indefinite factorization; 0 after any other outcome. A
   /// refactorization of the same analysis skips re-initialising it.
   std::uint64_t setup_analysis = 0;

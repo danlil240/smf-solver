@@ -34,7 +34,7 @@ namespace {
 struct NodeFactor {
     std::vector<Int> rows;
     std::vector<double> values;
-    std::vector<int8_t> pivots;
+    Int pivots = 0;
 };
 
 struct Result {
@@ -58,13 +58,13 @@ Result factor_and_solve(const Solver &s, const AnalysisKeep &ak, const CscLower 
     std::map<LongInt, const SolveStep *> by_offset;
     for (const SolveStep &st : fk.solve_steps)
         if (st.p > 0) by_offset[st.factor_offset] = &st;
-    const std::size_t ns = fk.pivot_types.size();
+    const std::size_t ns = fk.front_pivots.size();
     r.nodes.resize(ns);
     for (std::size_t sn = 0; sn < ns; ++sn) {
         NodeFactor &nf = r.nodes[sn];
-        nf.pivots = fk.pivot_types[sn];
+        nf.pivots = fk.front_pivots[sn];
         const auto it = by_offset.find(fk.factor_col_ptr[sn]);
-        if (nf.pivots.empty() || it == by_offset.end()) continue;
+        if (nf.pivots == 0 || it == by_offset.end()) continue;
         const SolveStep &st = *it->second;
         const auto rb = fk.solve_row_indices.begin() + static_cast<std::ptrdiff_t>(st.row_offset);
         nf.rows.assign(rb, rb + st.f);
