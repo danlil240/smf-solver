@@ -536,6 +536,11 @@ template <class T> void grow(FactorSlice<T> &s, std::size_t need, int64_t &growt
   if (s.detached() && (!was || s.size() > need)) ++growths;
 }
 
+// The front work counted so far, against FactorContext::work_cap.
+inline long long work_done(const FactorContext &cx, const FrontPass &P) {
+  return cx.work_shared != nullptr ? cx.work_shared->load(std::memory_order_relaxed) : P.st.front_work;
+}
+
 inline void add_front_stats(SerialFactorStats &st, const LdltKernelResult &kr, long long front_work, int f) {
   st.inertia.positive += kr.inertia.positive;
   st.inertia.negative += kr.inertia.negative;
@@ -797,14 +802,9 @@ ErrorCode process_small_mapped_front(const FactorContext &cx, FrontPass &P, int 
   const long long front_work = static_cast<long long>(num_elig) * f * f;
   if (cx.work_cap >= 0) {
     // process_front decides a stop, and the early gate counts there.
-    const long long before = cx.work_shared != nullptr
-                                 ? cx.work_shared->load(std::memory_order_relaxed)
-                                 : P.st.front_work;
-    if (cx.early != nullptr || before + front_work > cx.work_cap) return ErrorCode::Success;
+    if (cx.early != nullptr || work_done(cx, P) + front_work > cx.work_cap) return ErrorCode::Success;
   }
   *done = true;
-  cx.front_pass[si] = me;
-  prefetch_next_fronts(cx, P, si);
   grow(*P.fv, P.fo + sf * sf, P.growths);
   grow(*P.sri, P.ro + sf, P.growths);
   double *const F = P.fv->data() + P.fo;
@@ -931,11 +931,6 @@ ErrorCode process_small_mapped_front(const FactorContext &cx, FrontPass &P, int 
 // P.sbuf.
 ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bool pop,
                         BudgetState *bs, const TileCtx *tc = nullptr, Int next = -1) {
-  if (P.small_maps != nullptr && pop) {
-    bool done = false;
-    const ErrorCode e = process_small_mapped_front(cx, P, me, s, next, &done);
-    if (done) return e;
-  }
   const AnalysisKeep &keep = cx.keep;
   NumericWorkspace &ws = cx.ws;
   FactorKeep &fkeep = cx.fkeep;
@@ -948,6 +943,12 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   Int *const pos = P.pos;
   cx.front_pass[si] = me;
   prefetch_next_fronts(cx, P, si);
+  // What every front needs stands above: the mapped fronts leave here.
+  if (P.small_maps != nullptr && pop) {
+    bool done = false;
+    const ErrorCode e = process_small_mapped_front(cx, P, me, s, next, &done);
+    if (done) return e;
+  }
 
   // A child's contribution block held in one of P's small-front buffers
   // (the previous front's): that buffer, or -1.
@@ -1034,10 +1035,7 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   // be most of the memory too).
   if (cx.work_cap >= 0) {
     const long long w = static_cast<long long>(num_elig) * f * f;
-    const long long done = cx.work_shared != nullptr
-                               ? cx.work_shared->load(std::memory_order_relaxed)
-                               : P.st.front_work;
-    if (done + w > cx.work_cap || (cx.early != nullptr && cx.early->reach(s, w))) {
+    if (work_done(cx, P) + w > cx.work_cap || (cx.early != nullptr && cx.early->reach(s, w))) {
       P.st.front_work += w;
       for (int t = 0; t < f; ++t) pos[rows[t]] = -1;
       release_child_blocks();
