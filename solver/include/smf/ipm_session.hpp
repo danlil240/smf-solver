@@ -68,6 +68,10 @@ struct IpmControl {
   // Feature 6, equilibration scaling where unscaled pivoting breaks down; see
   // IpmSession. Independent of refine.
   bool       rescue_scaling         = false;
+  // Feature 7, Control::pivot_search_growth only where the caller does not
+  // vouch for the solves itself; see IpmSession. False: every factorization
+  // uses the value it was given.
+  bool       search_on_demand       = false;
 };
 
 enum class IpmFactorStatus { Ok, WrongInertia, Singular, Error };
@@ -96,6 +100,8 @@ struct IpmStats {
   long refine_equilibrated = 0;    // factorizations equilibrated because the caller raised pivot_u
   int cascade_retried = 0;         // a cascade stop factored again with equilibration (once per history)
   int cascade_rescued = 0;         // 1 when that gave a factor
+  // Feature 7.
+  int searched = 0;                // factorizations that looked for better pivots (all without search_on_demand)
 };
 
 /// One KKT pattern factorized repeatedly by an interior-point method.
@@ -238,6 +244,20 @@ struct IpmStats {
 ///    scaling. If it stops too (a matrix with a large null space), no later
 ///    stop of the history is retried.
 /// Not for positive definite matrices or in the static modes.
+///
+/// Feature 7, IpmControl::search_on_demand: the search for better pivots
+/// (Control::pivot_search_growth) costs time in every factorization, and what
+/// it prevents, a solve that refinement cannot repair, a caller like IPOPT
+/// finds out: it refines every step and asks for a higher pivot threshold
+/// when that fails. The search then runs
+///  - from the start of a history until the caller is seen to refine
+///    (kRefineFollowed solved factors in a row, as for IpmRefine::Auto). A
+///    caller that is never seen to do so (IPOPT with fast_step_computation)
+///    keeps it for the whole history;
+///  - in the factorization after one the caller did not solve with: an
+///    inaccurate factor can have the wrong inertia, which refused it;
+///  - in all later ones once the caller raised Control::pivot_u above the
+///    history's first value, or Feature 5 did.
 class IpmSession {
  public:
   /// Store the pattern (lower CSC; its own values are ignored) and start a
@@ -393,6 +413,8 @@ class IpmSession {
   bool watch_followed_ = false;        // and one solve was a refinement
   int watch_run_ = 0;                  // solved factors in a row: > 0 with, < 0 without one
   double watch_b_ = 0.0, watch_x_ = 0.0;  // norms of the last solve with it
+  bool caller_refines_ = false;        // watched and seen to refine its solves
+  bool factor_solved_ = false;         // the caller solved with the last factor
   std::vector<double> refine_x_, refine_r_, refine_kept_;
   ScalarLdlt scalar_;                  // analysed on ak_->cleaned's pattern
   bool scalar_analysed_ = false;       // scalar_ holds this pattern's analysis

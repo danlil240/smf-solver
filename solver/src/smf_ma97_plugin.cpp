@@ -320,6 +320,7 @@ struct PluginStats
         ipm.refine_equilibrated += st.refine_equilibrated;
         ipm.cascade_retried += st.cascade_retried;
         ipm.cascade_rescued += st.cascade_rescued;
+        ipm.searched += st.searched;
     }
     ~PluginStats()
     {
@@ -355,9 +356,9 @@ struct PluginStats
                      ipm.scalar_kept, ipm.scalar_breakdowns, ipm.scalar_wrong_inertia, ipm.scalar_checked, ipm.scalar_stalled,
                      ipm.scalar_contradicted, ipm.scalar_refine_steps);
         std::fprintf(stderr, "[smf_ma97] refine: sessions=%ld steps=%ld raised=%d undone=%d contradicted=%d equilibrated=%ld "
-                     "cascades retried=%d rescued=%d\n",
+                     "cascades retried=%d rescued=%d pivot searches=%d\n",
                      refine_sessions, ipm.refine_steps, ipm.refine_raised, ipm.refine_undone, ipm.refine_contradicted,
-                     ipm.refine_equilibrated, ipm.cascade_retried, ipm.cascade_rescued);
+                     ipm.refine_equilibrated, ipm.cascade_retried, ipm.cascade_rescued, ipm.searched);
     }
 };
 static PluginStats g_stats;
@@ -584,6 +585,7 @@ static std::string analyse_options(const ma97_control_d* ctrl, int base, const s
     smf::append_option(s, ipm.scalar_shift);
     smf::append_option(s, ipm.refine);
     smf::append_option(s, ipm.rescue_scaling);
+    smf::append_option(s, ipm.search_on_demand);
     return s;
 }
 
