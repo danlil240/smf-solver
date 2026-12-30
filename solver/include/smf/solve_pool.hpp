@@ -144,7 +144,8 @@ private:
 /// it makes ready, and returns one more ready successor to run next on the
 /// same thread (or -1). Continuing along a chain keeps its data in one
 /// core's cache and keeps tiny fronts off the shared queue. Idle threads
-/// spin (a solve's DAG is a few hundred fronts over milliseconds).
+/// poll (a solve's DAG is a few hundred fronts over milliseconds), and give
+/// their core away now and then, for the thread they wait for may need it.
 template <class Process>
 void run_dag(SolvePool &pool, int count, std::vector<int> ready, Process process) {
     std::mutex mtx;
@@ -158,10 +159,11 @@ void run_dag(SolvePool &pool, int count, std::vector<int> ready, Process process
             ready.push_back(j);
             nready.fetch_add(1, std::memory_order_release);
         };
-        for (;;) {
+        for (unsigned idle = 0;;) {
             if (nready.load(std::memory_order_acquire) == 0) {
                 if (remaining.load(std::memory_order_acquire) == 0) return;
-                solve_pool_relax();
+                if ((++idle & 255u) == 0) std::this_thread::yield();
+                else solve_pool_relax();
                 continue;
             }
             int i = -1;
