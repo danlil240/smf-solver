@@ -9,7 +9,7 @@ smf is a free sparse linear solver that makes IPOPT faster. IPOPT spends much of
 </picture>
 </a>
 
-This is the linear solver alone, in the development version after release 0.3.6. [How it compares](#how-it-compares) has the times inside IPOPT and shows where smf is not the fastest.
+This is the linear solver alone, measured shortly before release 0.3.7, which includes this code. [How it compares](#how-it-compares) has the times inside IPOPT and shows where smf is not the fastest.
 
 ```bash
 pip install smf-solver
@@ -61,7 +61,7 @@ An IPOPT that was built with the complete HSL library cannot load smf this way. 
 <a href="docs/performance/2026-12-03-ipopt-ampl-nlp.md">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/ipopt-speedup-dark.svg">
-  <img alt="How many times faster IPOPT is with smf than with MA57, for each of 41 benchmark problems: 2.5 times faster on average (geometric mean), faster on 40 of them, and up to 81 times" src="docs/images/ipopt-speedup-light.svg">
+  <img alt="How many times faster IPOPT is with smf than with MA57, for each of 41 benchmark problems: 2.2 times faster on average (geometric mean), faster on 38 of them, up to 98 times, and 2.9 times slower on WM_CFy" src="docs/images/ipopt-speedup-light.svg">
 </picture>
 </a>
 
@@ -69,10 +69,10 @@ Mean solve time over the problems that IPOPT solves with both:
 
 | | MA57, 1 thread | smf, 1 thread | smf, 8 threads |
 |---|---:|---:|---:|
-| Ryzen 9 9950X3D | 29.5 s | 18.1 s | 16.8 s |
-| Core i9-12900K | 36.3 s | 20.7 s | 18.4 s |
+| Core i9-12900K, Linux, 30 December | 28.5 s | 18.4 s | 15.5 s |
+| Ryzen 9 9950X3D, Windows, 3 December | 29.5 s | 18.1 s | 16.8 s |
 
-MA57 has no threads of its own, and it was slower when its BLAS used several. The [write-up](docs/performance/2026-12-03-ipopt-ampl-nlp.md) has the setup, the time of every problem and what limits these numbers. These means use a 10 s shift, so short problems count less: on the i9 with 1 thread they give 1.8 times faster. The 2.5 times in the chart counts every problem equally. All these times are from 3 December. The development version is faster inside IPOPT than release 0.3.6: whole runs take 0.85 of its time at 1 thread and 0.86 at 8, on [power-flow cases and some problems of this benchmark](https://github.com/danlil240/smf-solver/pull/165).
+MA57 has no threads of its own, and it was slower when its BLAS used several. The [write-up](docs/performance/2026-12-03-ipopt-ampl-nlp.md) has the setup, the time of every problem and what limits these numbers. These means use a 10 s shift, so short problems count less: on the i9 with 1 thread they give 1.5 times faster. The 2.2 times in the chart counts every problem equally. On WM_CFy, the one clear loss with 1 thread, IPOPT needed 851 iterations with smf and 250 with MA57. The i9 times were measured shortly before release 0.3.7, which includes this code; the Ryzen times are of an older version.
 
 **The linear solver alone, on 699 matrices:** matrices from SuiteSparse, QPs, LPs, IPOPT runs and our own hard set, against MA27, MA57, MA97, MKL PARDISO, MUMPS and SSIDS. The chart at the top has the average times; this one counts how often each solver is close to the fastest. A curve further up and to the left is better:
 
@@ -83,7 +83,7 @@ MA57 has no threads of its own, and it was slower when its BLAS used several. Th
 </picture>
 </a>
 
-smf also beats the best other solver picked for each matrix: it takes 0.92 of that pick's time at 1 thread and 0.80 at 8 (geometric mean over all systems that both solve accurately). From 50,000 unknowns up it takes 0.75 and 0.58. Under 1,000 unknowns the pick is faster: smf takes 1.11 and 1.09 times its time. These are times of the development version after release 0.3.6. The code measured two days earlier, close to 0.3.6, took 2% longer at 1 thread and 4% longer at 8. The [write-up](docs/performance/2026-12-28-broad-comparison.md) has the 8-thread chart, the method, which matrices we tuned smf on and where it does not lead.
+smf also beats the best other solver picked for each matrix: it takes 0.92 of that pick's time at 1 thread and 0.80 at 8 (geometric mean over all systems that both solve accurately). From 50,000 unknowns up it takes 0.75 and 0.58. Under 1,000 unknowns the pick is faster: smf takes 1.11 and 1.09 times its time. These times were measured shortly before release 0.3.7, which includes this code. The code measured two days earlier, close to 0.3.6, took 2% longer at 1 thread and 4% longer at 8. The [write-up](docs/performance/2026-12-28-broad-comparison.md) has the 8-thread chart, the method, which matrices we tuned smf on and where it does not lead.
 
 The charts on this page are made with [Spectra](https://github.com/danlil240/Spectra).
 

@@ -107,9 +107,9 @@ def geomean(values):
 def draw_ipopt(data, theme, path):
     faster = sum(s > 1 for s, _, _ in data)
     average = geomean([s for s, _, _ in data])
-    c = Chart(theme, 470, 46, 14, 84, 118, (0, len(data)), (0.6, 100), ylog=True)
+    c = Chart(theme, 470, 46, 14, 84, 118, (0, len(data)), (0.3, 100), ylog=True)
     pitch = c.x(1) - c.x(0)
-    for v in (2, 5, 10, 20, 50, 100):
+    for v in (0.5, 2, 5, 10, 20, 50, 100):
         c.line([0, len(data)], [v, v], "grid", 1)
     c.ax.set_bar_mode("overlay")
     for color, wins in (("smf", True), ("other", False)):
@@ -129,7 +129,7 @@ def draw_ipopt(data, theme, path):
     c.text(14, 458, "* the two runs differ by more than 10% in iterations, so part of the ratio is not the linear "
            "solver's speed", size=11.5)
     c.ax.set_xticks([])
-    ticks = (1, 2, 5, 10, 20, 50, 100)
+    ticks = (0.5, 1, 2, 5, 10, 20, 50, 100)
     c.ax.set_yticks(ticks, [f"{v}×" for v in ticks])
     c.ax.set(tick_length=0)
     c.save(path)
