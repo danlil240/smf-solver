@@ -1,6 +1,7 @@
 // Control::matching_search_budget: analyse()'s auto matching trial past its
 // search budget (MatchingTrial), against the exact trial (budget -1).
 
+#include "optional_libraries.hpp"
 #include "smf/analysis.hpp"
 #include "smf/control.hpp"
 #include "smf/determinism.hpp"
@@ -185,6 +186,7 @@ TEST(MatchingTrial, PartialScaleKeepsTheNextLimitArmed) {
 // One sparse column whose diagonal the max-product matching does not take
 // makes the matching not diagonal: the trial runs.
 TEST(MatchingTrial, OffDiagonalSparseColumnRunsTheTrial) {
+    SMF_NEEDS_AMD();
     CscLower A = diagonal_kkt(10000, 3);
     // Column 0: diagonal 4 -> 1e-3, far below its sub-diagonal |-1|, so
     // the max-product matching takes (1, 0) and (0, 1) instead.
@@ -211,6 +213,7 @@ TEST(MatchingTrial, OffDiagonalSparseColumnRunsTheTrial) {
 // rejects on it without the exact matching; the analysis is the exact
 // trial's (AMD kept, no matching scale).
 TEST(MatchingTrial, RejectsOnInitialMatchingPastBudget) {
+    SMF_NEEDS_AMD();
     EXPECT_DOUBLE_EQ(Control{}.matching_search_budget, 2.0);
     const CscLower A = opf_like_kkt(6000, 5000, 7);
     Control exact;
@@ -239,6 +242,7 @@ TEST(MatchingTrial, RejectsOnInitialMatchingPastBudget) {
 // margin to the rule is observable: the exact trial its exact ratio only,
 // a trial rejected on the initial matching its initial ratio only.
 TEST(MatchingTrial, RecordsFlopRatios) {
+    SMF_NEEDS_AMD();
     const CscLower A = opf_like_kkt(6000, 5000, 7);
     Control exact;
     exact.skip_trial_fallback = false;  // the trial always runs
@@ -279,6 +283,7 @@ static void expect_same_analysis(const AnalysisKeep &exact, const AnalysisKeep &
 // the initial matching first, which passes, so the searches resume and the
 // exact matching is adopted. The analysis is bitwise the exact trial's.
 TEST(MatchingTrial, ResumesOnSyntheticKkt) {
+    SMF_NEEDS_AMD();
     const CscLower A = opf_like_kkt(10000, 1000, 7);
     Control exact;
     exact.skip_trial_fallback = false;  // the trial always runs
@@ -308,6 +313,7 @@ TEST(MatchingTrial, ResumesOnSyntheticKkt) {
 // 1.35 exact). The searches resume and the exact matching decides; here it
 // rejects too, and the analysis is the exact trial's.
 TEST(MatchingTrial, ResumesInsideGuardBand) {
+    SMF_NEEDS_AMD();
     const CscLower A = opf_like_kkt(8000, 2000, 1);
     Control exact;
     exact.skip_trial_fallback = false;  // the trial always runs
@@ -339,6 +345,7 @@ TEST(MatchingTrial, ResumesInsideGuardBand) {
 // analogue: turon_m (2.27 initial, 1.35 exact). The matrix was found by a
 // sweep (scaled_opf_kkt), so the test checks its own band first.
 TEST(MatchingTrial, ResumesInsideGuardBandAndAdopts) {
+    SMF_NEEDS_AMD();
     const CscLower A = scaled_opf_kkt(9000, 2000, 6, 1.0);
     Control exact;
     exact.skip_trial_fallback = false;  // the trial always runs
@@ -371,6 +378,7 @@ TEST(MatchingTrial, ResumesInsideGuardBandAndAdopts) {
 // factorization it feeds (inertia, delays, factor size, solution) are
 // bitwise those of budget -1.
 TEST(MatchingTrial, NonFiniteBudgetIsNoBudget) {
+    SMF_NEEDS_AMD();
     const CscLower A = opf_like_kkt(10000, 1000, 7);
     const int n = static_cast<int>(A.n);
     Control ref;
@@ -424,6 +432,7 @@ TEST(MatchingTrial, NonFiniteBudgetIsNoBudget) {
 // decided does not depend on the thread count (AutoSerial: the base
 // ordering does not either).
 TEST(MatchingTrial, DecisionDoesNotDependOnThreads) {
+    SMF_NEEDS_AMD();
     for (const CscLower &A : {opf_like_kkt(10000, 1000, 7), opf_like_kkt(8000, 2000, 1),
                               opf_like_kkt(6000, 5000, 7)}) {
         Control c1;
@@ -457,6 +466,7 @@ TEST(MatchingTrial, DecisionDoesNotDependOnThreads) {
 // RejectsOnInitialMatchingPastBudget), so the exact matching decides
 // instead; serially and with threads.
 TEST(MatchingTrial, DearBaseFactorResumesWithoutInitialVerdict) {
+    SMF_NEEDS_AMD();
     const CscLower A = opf_like_kkt(6000, 5000, 7);
     for (int threads : {1, 4}) {
         Control exact;
@@ -494,6 +504,7 @@ TEST(MatchingTrial, DearBaseFactorResumesWithoutInitialVerdict) {
 // guard band) gives the serial analysis: verdict, both ratios, ordering,
 // matching scales and rejected flag.
 TEST(MatchingTrial, ConcurrentTrialIsTheSerialOne) {
+    SMF_NEEDS_AMD();
     const CscLower mats[] = {opf_like_kkt(10000, 1000, 7), opf_like_kkt(8000, 2000, 1),
                              opf_like_kkt(6000, 5000, 7), scaled_opf_kkt(9000, 2000, 6, 1.0)};
     for (const CscLower &A : mats) {
@@ -590,6 +601,7 @@ void expect_same_verdict(const AnalysisKeep &a, const Info &ia, const AnalysisKe
 // scale, the analysis is bitwise ShortestPath's (otherwise the max-product
 // matching is not unique, and perm may differ).
 TEST(MatchingTrial, HybridTrialKeepsVerdicts) {
+    SMF_NEEDS_AMD();
     const double budgets[] = {-1.0, 0.0, Control{}.matching_search_budget};
     const CscLower quiet[] = {scaled_opf_kkt(3000, 1200, 1, 4.0), opf_like_kkt(10000, 1000, 7),
                               diagonal_kkt(10000, 3)};
@@ -691,6 +703,7 @@ TEST(MatchingTrial, HybridTrialKeepsVerdicts) {
 // matrix's compressed AMD is dear enough to try METIS, whose parallel ND
 // (the default with threads) would move the exact ratio, not the trial.
 TEST(MatchingTrial, HybridConcurrentTrialIsTheSerialOne) {
+    SMF_NEEDS_AMD();
     const CscLower mats[] = {opf_like_kkt(10000, 1000, 7), opf_like_kkt(8000, 2000, 1),
                              opf_like_kkt(6000, 5000, 7), scaled_opf_kkt(9000, 2000, 6, 1.0),
                              opf_like_kkt(20000, 18000, 1)};
@@ -741,6 +754,7 @@ TEST(MatchingTrial, HybridConcurrentTrialIsTheSerialOne) {
 // synthetic KKTs have AMD factors too cheap to try METIS, which this test
 // pins.
 TEST(MatchingTrial, DecisionDoesNotDependOnThreadsAutoParallel) {
+    SMF_NEEDS_AMD();
     for (const CscLower &A : {opf_like_kkt(10000, 1000, 7), opf_like_kkt(8000, 2000, 1),
                               opf_like_kkt(6000, 5000, 7)}) {
         Control c1;
@@ -847,6 +861,7 @@ TEST(MatchingTrial, ResumesWhenInitialMatchingPasses) {
 // thread analysis (as before). Deterministic mode takes parallel ND at every
 // thread count, 1 included.
 TEST(MatchingTrial, CandidateParallelNdThreadIndependence) {
+    SMF_NEEDS_AMD();
     for (const CscLower &A : {opf_like_kkt(10000, 1000, 7), opf_like_kkt(6000, 5000, 7)}) {
         Control base;
         base.skip_trial_fallback = false;  // the trial always runs

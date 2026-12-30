@@ -4,6 +4,7 @@
 // armed below kWeakPivotRatio as its safety net
 // (Control::skip_trial_rescue_ratio).
 
+#include "optional_libraries.hpp"
 #include "../benchmarks/common/validation.hpp"
 #include "smf/analysis.hpp"
 #include "smf/control.hpp"
@@ -220,6 +221,7 @@ TEST(SkipTrialGate, DefaultIsOn) {
 // concurrent one) all give the same analysis and factorization, bitwise:
 // serially and with threads, at every budget path.
 TEST(SkipTrialGate, OffOrOutsideTheBandIsBitwiseUnchanged) {
+    SMF_NEEDS_AMD();
     for (const CscLower &A : trial_matrices()) {
         for (int threads : {1, 4}) {
             for (double budget : {-1.0, 0.0, 2.0}) {
@@ -256,6 +258,7 @@ TEST(SkipTrialGate, OffOrOutsideTheBandIsBitwiseUnchanged) {
 // Just outside it (the band ending below or starting above the matrix's
 // flops per row) the trial runs.
 TEST(SkipTrialGate, InsideTheBandSkipsTheTrial) {
+    SMF_NEEDS_AMD();
     for (const CscLower &A : trial_matrices()) {
         for (int threads : {1, 4}) {
             const Control off = ipopt_control(threads);
@@ -326,6 +329,7 @@ TEST(SkipTrialGate, DiagonalTrialIsKept) {
 // values: one rescue, far fewer delays, the KKT inertia, an accurate solve.
 // A later factorization of the same values reuses the kept scale.
 TEST(SkipTrialGate, SafetyNetRescuesASkippedTrialThatNeededMatching) {
+    SMF_NEEDS_AMD();
     const CscLower A = scaled_kkt(100, 1500, 4.0, 6.0, -0.1);
     const Int nx = 100 * 100, m = 1500;
     Control base = ipopt_control(1);
@@ -400,6 +404,7 @@ TEST(SkipTrialGate, SafetyNetRescuesASkippedTrialThatNeededMatching) {
 // skip, the gate's flops per row, the ordering, the rescue and the solution
 // are identical at 1, 2 and 4 threads, AutoSerial and AutoParallel.
 TEST(SkipTrialGate, DeterministicAcrossThreadCounts) {
+    SMF_NEEDS_AMD();
     // The last one fires the safety net (SafetyNetRescuesASkippedTrialThatNeededMatching).
     const std::vector<CscLower> mats = {opf_like_kkt(10000, 1000, 7), opf_like_kkt(6000, 5000, 7),
                                         scaled_kkt(100, 1500, 4.0, 6.0, -0.1)};
@@ -519,6 +524,7 @@ double omega_of(const CscLower &A, const std::vector<double> &x) {
 } // namespace
 
 TEST(SkipTrialFallback, OnlyWhereItCanRun) {
+    SMF_NEEDS_AMD();
     Control c = fallback_control(1);
     EXPECT_TRUE(skip_trial_fallback_possible(c));
     const CscLower A = opf_like_kkt(10000, 1000, 7);
@@ -552,6 +558,7 @@ TEST(SkipTrialFallback, OnlyWhereItCanRun) {
 // that only the fallback allowed: the trial runs first, and the result is
 // that of an analysis that had not skipped it.
 TEST(SkipTrialFallback, AFactorizationThatCannotFallBackGetsTheTrial) {
+    SMF_NEEDS_AMD();
     const CscLower cascade = control_kkt(80, 4.1, 1e-9);
     const CscLower zeros = with_scaled_rows(opf_like_kkt(10000, 1000, 7), 0, 500, 1e-11);
     for (const CscLower *A : {&cascade, &zeros}) {
@@ -608,6 +615,7 @@ TEST(SkipTrialFallback, AFactorizationThatCannotFallBackGetsTheTrial) {
 
 // A skip that stands: no rescue, no new analysis, the trial's inertia.
 TEST(SkipTrialFallback, ASkipThatNeedsNothingStands) {
+    SMF_NEEDS_AMD();
     const CscLower A = opf_like_kkt(10000, 1000, 7);
     for (int threads : {1, 4}) {
         const Control on = fallback_control(threads);
@@ -630,6 +638,7 @@ TEST(SkipTrialFallback, ASkipThatNeedsNothingStands) {
 // analysed again and the trial's ordering is used from then on, also by a
 // factorization of other values into another FactorKeep.
 TEST(SkipTrialFallback, CascadeFallsBackToTheTrialsOrdering) {
+    SMF_NEEDS_AMD();
     const CscLower A = control_kkt(80, 4.1, 1e-9);
     for (int threads : {1, 4}) {
         const Control on = fallback_control(threads);
@@ -681,6 +690,7 @@ TEST(SkipTrialFallback, CascadeFallsBackToTheTrialsOrdering) {
 // The new analysis is of the factored values when they are not the analysed
 // ones; its scale is then not taken for the analysed values' own.
 TEST(SkipTrialFallback, FallsBackOnLaterValues) {
+    SMF_NEEDS_AMD();
     const CscLower A = control_kkt(80, 4.1, 1e-9);
     CscLower easy = A;
     for (Int j = 0; j < A.n; ++j) easy.values[easy.col_ptr[j]] = j < A.n / 2 ? 10.0 : -1e-9;
@@ -710,6 +720,7 @@ TEST(SkipTrialFallback, FallsBackOnLaterValues) {
 // Zero pivots that only the missing scaling makes: rows small enough that
 // their pivots fall below Control::small_pivot.
 TEST(SkipTrialFallback, FalseZeroPivotsAreRedone) {
+    SMF_NEEDS_AMD();
     const CscLower A = with_scaled_rows(opf_like_kkt(10000, 1000, 7), 0, 500, 1e-11);
     const Int m = 1000;
     for (double u : {0.01, 1e-8}) {
@@ -743,6 +754,7 @@ TEST(SkipTrialFallback, FalseZeroPivotsAreRedone) {
 // A singular matrix stays singular, with the trial's inertia, and pays for
 // the check once: also where the trial has already kept the base ordering.
 TEST(SkipTrialFallback, ASingularMatrixIsCheckedOnce) {
+    SMF_NEEDS_AMD();
     const CscLower A = repeated_constraint_kkt(10000, 1000);
     const Control on = fallback_control(1);
     Control off = on;
@@ -779,6 +791,7 @@ TEST(SkipTrialFallback, ASingularMatrixIsCheckedOnce) {
 // Confirmed zero pivots are those of the confirmed values: other values of
 // the same analysis with as many false ones are checked again.
 TEST(SkipTrialFallback, ConfirmedZerosBelongToTheirValues) {
+    SMF_NEEDS_AMD();
     const CscLower A = repeated_constraint_kkt(10000, 1000);
     const Control on = fallback_control(1);
     if (deterministic_mode(on)) return;
@@ -821,6 +834,7 @@ TEST(SkipTrialFallback, ConfirmedZerosBelongToTheirValues) {
 // the end, with the exact matching's scale if the trial has one (search
 // budget -1), else the rescue's (budget 0: rejected on the initial matching).
 TEST(SkipTrialFallback, ARejectingTrialKeepsTheBaseOrdering) {
+    SMF_NEEDS_AMD();
     const CscLower A = opf_like_kkt(6000, 5000, 7);
     for (double budget : {-1.0, 0.0}) {
         std::vector<double> x1;
@@ -857,6 +871,7 @@ TEST(SkipTrialFallback, ARejectingTrialKeepsTheBaseOrdering) {
 
 // Two threads that factor one analysis share what the first fallback finds.
 TEST(SkipTrialFallback, ConcurrentFactorizationsOfOneAnalysis) {
+    SMF_NEEDS_AMD();
     const CscLower A = control_kkt(80, 4.1, 1e-9);
     const Control on = fallback_control(1);
     if (deterministic_mode(on)) return;
@@ -939,6 +954,7 @@ TEST(SkipTrialFallback, ConcurrentFactorizationsOfDifferentValues) {
 // A FactorKeep that owns a new analysis (deterministic mode) and moves to
 // another matrix's analysis, first with values that cannot be factored.
 TEST(SkipTrialFallback, AFactorKeepMovesToAnotherAnalysis) {
+    SMF_NEEDS_AMD();
     const CscLower A = control_kkt(80, 4.1, 1e-9), B = opf_like_kkt(10000, 1000, 7);
     Control on = fallback_control(1);
     on.deterministic = true;
@@ -964,6 +980,7 @@ TEST(SkipTrialFallback, AFactorKeepMovesToAnotherAnalysis) {
 
 // Values that cannot be factored do not use up the trial a skip owes.
 TEST(SkipTrialFallback, BadValuesDecideNothing) {
+    SMF_NEEDS_AMD();
     const CscLower A = control_kkt(80, 4.1, 1e-9);
     const Control on = fallback_control(1);
     Control fixed = on;
@@ -996,6 +1013,7 @@ TEST(SkipTrialFallback, BadValuesDecideNothing) {
 // A stop at the caller's Control::cascade_stop_ratio is not the fallback's:
 // it is final where the fallback set no limit of its own.
 TEST(SkipTrialFallback, ACascadeStopOfTheCallerIsFinal) {
+    SMF_NEEDS_AMD();
     const CscLower A = control_kkt(80, 4.1, 1e-9);
     Control on = fallback_control(1);
     on.cascade_stop_ratio = 3.0;
@@ -1038,6 +1056,7 @@ TEST(SkipTrialFallback, ACascadeStopOfTheCallerIsFinal) {
 
 // The default Control as shipped: u = 0.01, at most 8e3 flops per row.
 TEST(SkipTrialFallback, TheDefaultBandAtTheDefaultPivotThreshold) {
+    SMF_NEEDS_AMD();
     Control c;
     c.matrix_type = MatrixType::RealSymmetricIndefinite;
     c.num_threads = 1;
@@ -1124,6 +1143,7 @@ TEST(SkipTrialGate, NotDiagonalProofCountsNonzerosOnly) {
 // that cannot be interrupted: the analysis is the serial one whenever that
 // happens, and the worker outlives the Solver, the input and the arena.
 TEST(SkipTrialGate, ASkipWithThreadsDoesNotDependOnTheWorker) {
+    SMF_NEEDS_AMD();
     const CscLower mats[] = {opf_like_kkt(10000, 1000, 7), control_kkt(80, 4.1, 1e-9), opf_like_kkt(30000, 9000, 3)};
     for (const CscLower &A : mats) {
         Control c;

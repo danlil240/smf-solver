@@ -1,3 +1,4 @@
+#include "optional_libraries.hpp"
 #include "../benchmarks/common/replay_refine.hpp"
 #include "../benchmarks/common/validation.hpp"
 #include "smf/analysis.hpp"
@@ -1266,6 +1267,7 @@ TEST(Matching, StructurallySingularFailsAfterSearches) {
 }
 
 TEST(Matching, AutoPolicyScalesSaddlePointsOnly) {
+    SMF_NEEDS_AMD();
     // Default Control (auto ordering, ScalingMethod::Auto): a KKT matrix
     // (zero diagonals) gets the analysis' matching scaling in its factor when
     // the matching ordering is adopted, and no scaling when AMD is kept (the

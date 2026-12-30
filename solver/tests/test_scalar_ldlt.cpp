@@ -1,3 +1,4 @@
+#include "optional_libraries.hpp"
 #include "smf/scalar_ldlt.hpp"
 #include "smf/analysis.hpp"
 #include "smf/diagnostics.hpp"
@@ -82,6 +83,7 @@ double solve_error(const CscLower &A, const ScalarLdlt &f) {
 }
 
 TEST(ScalarLdlt, TridiagonalPositiveDefinite) {
+    SMF_NEEDS_AMD();
     const Int n = 50;
     std::map<std::pair<Int, Int>, double> e;
     for (Int i = 0; i < n; ++i) {
@@ -99,6 +101,7 @@ TEST(ScalarLdlt, TridiagonalPositiveDefinite) {
 }
 
 TEST(ScalarLdlt, QuasiDefiniteInertiaAndSolve) {
+    SMF_NEEDS_AMD();
     for (unsigned seed = 1; seed <= 5; ++seed) {
         const Int nx = 120, m = 70;
         const CscLower A = quasi_definite(nx, m, seed);
@@ -114,6 +117,7 @@ TEST(ScalarLdlt, QuasiDefiniteInertiaAndSolve) {
 }
 
 TEST(ScalarLdlt, RefactorReusesTheAnalysis) {
+    SMF_NEEDS_AMD();
     CscLower A = quasi_definite(80, 40, 7);
     ScalarLdlt f;
     ASSERT_EQ(f.analyse(A), ErrorCode::Success);
@@ -133,6 +137,7 @@ TEST(ScalarLdlt, RefactorReusesTheAnalysis) {
 }
 
 TEST(ScalarLdlt, MissingDiagonalEntriesAreZeros) {
+    SMF_NEEDS_AMD();
     // [2 1; 1 0] with the (1,1) entry not stored: pivots 2 and -1/2.
     const CscLower A = from_map(2, {{{0, 0}, 2.0}, {{0, 1}, 1.0}});
     ScalarLdlt f;
@@ -143,6 +148,7 @@ TEST(ScalarLdlt, MissingDiagonalEntriesAreZeros) {
 }
 
 TEST(ScalarLdlt, ZeroPivotStopsTheFactorization) {
+    SMF_NEEDS_AMD();
     // [0 1; 1 0] needs a 2x2 pivot.
     const CscLower A = from_map(2, {{{0, 0}, 0.0}, {{0, 1}, 1.0}, {{1, 1}, 0.0}});
     ScalarLdlt f;
@@ -158,6 +164,7 @@ TEST(ScalarLdlt, ZeroPivotStopsTheFactorization) {
 }
 
 TEST(ScalarLdlt, PivotWithOverflowingReciprocalStops) {
+    SMF_NEEDS_AMD();
     const CscLower A = from_map(1, {{{0, 0}, 1e-310}});
     ScalarLdlt f;
     ASSERT_EQ(f.analyse(A), ErrorCode::Success);
@@ -166,6 +173,7 @@ TEST(ScalarLdlt, PivotWithOverflowingReciprocalStops) {
 }
 
 TEST(ScalarLdlt, RejectsBadInput) {
+    SMF_NEEDS_AMD();
     ScalarLdlt f;
     std::vector<double> none;
     EXPECT_EQ(f.factor(none), ErrorCode::NotInitialised);
