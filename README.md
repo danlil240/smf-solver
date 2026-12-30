@@ -5,11 +5,11 @@ smf is a free sparse linear solver that makes IPOPT faster. IPOPT spends much of
 <a href="docs/performance/2026-12-03-ipopt-ampl-nlp.md">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/ipopt-speedup-dark.svg">
-  <img alt="How many times faster IPOPT is with smf than with MA57, for each of 41 benchmark problems, 1 thread each: 2.5 times faster on average (geometric mean), faster on 40 of them, and up to 81 times. With 8 threads for smf the average is 2.9 times" src="docs/images/ipopt-speedup-light.svg">
+  <img alt="How many times faster IPOPT is with smf than with MA57, for each of 41 benchmark problems: 2.5 times faster on average (geometric mean), faster on 40 of them, and up to 81 times" src="docs/images/ipopt-speedup-light.svg">
 </picture>
 </a>
 
-MA57 is a widely used solver for IPOPT from the licensed HSL library. [How it compares](#how-it-compares) has more solvers and another machine.
+MA57 is a widely used solver for IPOPT from the licensed HSL library. [How it compares](#how-it-compares) has more solvers, another machine and 8 threads.
 
 ```bash
 pip install smf-solver
@@ -58,12 +58,12 @@ An IPOPT that was built with the complete HSL library cannot load smf this way. 
 
 **Inside IPOPT:** mean solve time over the problems of Mittelmann's AMPL-NLP benchmark that IPOPT solves with both (our own runs, on 45 of the 47 problems):
 
-| | MA57 | smf, 1 thread | smf, 8 threads |
+| | MA57, 1 thread | smf, 1 thread | smf, 8 threads |
 |---|---:|---:|---:|
 | Ryzen 9 9950X3D | 29.5 s | 18.1 s | 16.8 s |
 | Core i9-12900K | 36.3 s | 20.7 s | 18.4 s |
 
-The [write-up](docs/performance/2026-12-03-ipopt-ampl-nlp.md) has the setup, the time of every problem and what limits these numbers. These means use a 10 s shift, so short problems count less: on the i9 they give 1.8 times faster with 1 thread and 2.0 with 8. The 2.5 and 2.9 times in the chart at the top count every problem equally. All these times are from 3 December. The development version is faster inside IPOPT than release 0.3.6: whole runs take 0.85 of its time at 1 thread and 0.86 at 8, on [power-flow cases and some problems of this benchmark](https://github.com/danlil240/smf-solver/pull/165).
+MA57 has no threads of its own, and it was slower when its BLAS used several. The [write-up](docs/performance/2026-12-03-ipopt-ampl-nlp.md) has the setup, the time of every problem and what limits these numbers. These means use a 10 s shift, so short problems count less: on the i9 with 1 thread they give 1.8 times faster. The 2.5 times in the chart at the top counts every problem equally. All these times are from 3 December. The development version is faster inside IPOPT than release 0.3.6: whole runs take 0.85 of its time at 1 thread and 0.86 at 8, on [power-flow cases and some problems of this benchmark](https://github.com/danlil240/smf-solver/pull/165).
 
 **The linear solver alone, on 699 matrices:** matrices from SuiteSparse, QPs, LPs, IPOPT runs and our own hard set, against MA27, MA57, MA97, MKL PARDISO, MUMPS and SSIDS. A curve further up and to the left is better:
 
