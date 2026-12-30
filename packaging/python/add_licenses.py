@@ -30,7 +30,7 @@ GCC_URL = "https://gcc.gnu.org/"
 # (start of the file name, name, licence, where to get it, texts)
 LIBRARIES = [
     (
-        r"(lib)?openblas",
+        r"(lib)?openblas(_\w+)?",
         "OpenBLAS, with GotoBLAS2, LAPACK and LAPACKE",
         "BSD-3-Clause AND BSD-2-Clause-Views AND BSD-3-Clause-Open-MPI",
         "https://github.com/OpenMathLib/OpenBLAS",

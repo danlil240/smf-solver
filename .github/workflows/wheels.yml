@@ -97,7 +97,7 @@ jobs:
           assert len(wheels) == 1, wheels
           whl = wheels[0]
           print("Wheel:", whl)
-          assert "-py3-none-manylinux_" in whl and "x86_64" in whl, f"Unexpected wheel tag: {whl}"
+          assert "-py3-none-manylinux" in whl and "x86_64" in whl, f"Unexpected wheel tag: {whl}"
           assert ("manylinux2014_" in whl) == ("${{ matrix.policy }}" == "manylinux2014"), f"Unexpected wheel tag: {whl}"
           with zipfile.ZipFile(whl) as zf:
               bad = []
@@ -192,7 +192,8 @@ jobs:
           docker run --rm -v "$PWD:/io:ro" quay.io/pypa/manylinux2014_x86_64 bash -euxo pipefail -c '
             cp -r /io/wheel_tests /tmp/tests
             /opt/python/cp312-cp312/bin/python -m venv /tmp/venv
-            /tmp/venv/bin/python -m pip install "$(ls /io/dist/*.whl)[batch]" pytest
+            # The newest NumPy with a wheel for this glibc, not the source of a newer one.
+            /tmp/venv/bin/python -m pip install --only-binary :all: "$(ls /io/dist/*.whl)[batch]" pytest
             cd /tmp
             SMF_REQUIRE_BATCH=1 venv/bin/python -m pytest -q -rs tests
           '
@@ -262,7 +263,7 @@ jobs:
           assert len(wheels) == 1, wheels
           whl = wheels[0]
           print("Wheel:", whl)
-          assert "-py3-none-manylinux_" in whl and "aarch64" in whl, f"Unexpected wheel tag: {whl}"
+          assert "-py3-none-manylinux" in whl and "aarch64" in whl, f"Unexpected wheel tag: {whl}"
           assert ("manylinux2014_" in whl) == ("${{ matrix.policy }}" == "manylinux2014"), f"Unexpected wheel tag: {whl}"
           with zipfile.ZipFile(whl) as zf:
               bad = []
@@ -309,7 +310,8 @@ jobs:
           docker run --rm -v "$PWD:/io:ro" quay.io/pypa/manylinux2014_aarch64 bash -euxo pipefail -c '
             cp -r /io/wheel_tests /tmp/tests
             /opt/python/cp312-cp312/bin/python -m venv /tmp/venv
-            /tmp/venv/bin/python -m pip install "$(ls /io/dist/*.whl)[batch]" pytest
+            # The newest NumPy with a wheel for this glibc, not the source of a newer one.
+            /tmp/venv/bin/python -m pip install --only-binary :all: "$(ls /io/dist/*.whl)[batch]" pytest
             cd /tmp
             SMF_REQUIRE_BATCH=1 venv/bin/python -m pytest -q -rs tests
           '

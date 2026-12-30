@@ -33,7 +33,8 @@ fetch() { # URL SHA256 DIRECTORY
 options=(USE_THREAD=0 USE_LOCKING=1 NOFORTRAN=1)
 case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) options+=(TARGET=VORTEX) ;;
-    Darwin-x86_64) options+=(TARGET=CORE2 DYNAMIC_ARCH=1) ;;
+    # The processors of Macs that run macOS 11, and Nehalem for Rosetta.
+    Darwin-x86_64) options+=(TARGET=CORE2 DYNAMIC_ARCH=1 "DYNAMIC_LIST=NEHALEM SANDYBRIDGE HASWELL SKYLAKEX") ;;
     Linux-x86_64) options+=(TARGET=PRESCOTT DYNAMIC_ARCH=1) ;;
     Linux-aarch64) options+=(TARGET=ARMV8 DYNAMIC_ARCH=1) ;;
     *) echo "build_deps.sh: unknown system $(uname -sm)" >&2; exit 1 ;;
