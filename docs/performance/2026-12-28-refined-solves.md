@@ -16,6 +16,15 @@ iteration rose by 3 to 7% on climb and solar problems, 16 to 21% on a point-mass
 2,000 points and 1.6 to 2.1 times on the flip at 5,000 points. There the iterations fell, but the median CPU time over
 144 starts was 22% higher than with 0.3.5. The 16 starts below were too few to see that.
 
+Their second test, on 4235c96, still had the refinement on. The time per iteration was 6 to 13% higher than with 0.3.5 on
+the climb, solar and point-mass problems, 25% higher on the flip at 2,000 points and 1.9 times as high at 5,000 points,
+where the total time came out about the same. That does not change the decision.
+
+In 0.3.6 the pivot search (#155) does on the flip what the refinement was for. Released wheels, option set to `yes`,
+12 starts at 5,000 points: a median of 188 iterations with 0.3.5 and 96 with 0.3.6, and 188 again with
+`SMF_PIVOT_SEARCH=off`. In a second run on the same 12 starts, `SMF_IPM_REFINE=auto` on top of 0.3.6 gave 101 iterations
+and 6.1 s of median CPU time, against 96 and 5.0 s without it.
+
 The scaling rules stay on because they remove most of the slow factorizations on the flip, and on 53 PGLib and
 Mittelmann models they change the total time by 0.2% at most. One of these models, `NARX_CFy`, failed more often with them.
 The cause was the pivot search, not the scaling, and is fixed (see "PGLib and Mittelmann models" below).
@@ -152,7 +161,8 @@ median of the runs that were solved. "Solved" counts models solved in at least o
 | `yes` | i9-12900K | 45 / 46 / 45 | 0.998 | 0.994 |
 | `yes` | Ryzen 9 9950X3D | 46 / 46 / 45 | 0.999 | 0.997 |
 
-By the rule the scaling stays on. The rules act on 5 of the 53 models, and a retry after a cascade happened in one run.
+By the rule the scaling stays on. The rules act on 5 of the 53 models. A retry after a cascade happened only in the
+four runs of `NARX_CFy` with `yes` on the i9.
 The additional model solved with `yes` is `cont5_2_4_l`, which ends close to the time limit.
 
 **`NARX_CFy` was less reliable with the scaling.** On the i9 IPOPT raises the threshold after two factorizations, so nearly
@@ -167,6 +177,11 @@ better one was in the same block. The first step was then wrong and could not be
 scaling only changed which pivots were taken. smf now looks for the better pivot (`SMF_PIVOT_SEARCH`). On the i9, with the
 scaling on, `NARX_CFy` is solved in 19 of 19 runs, and in 10 of 11 with the search off. With `fast_step_computation=yes`
 it is 9 of 9 runs, and 0 of 14 without the search (4 of them with 0.3.5).
+
+All settings ran with `OPENBLAS_NUM_THREADS=8` and a multi-threaded OpenBLAS, whose idle threads take cores from smf. In a
+separate test on the i9 (23 of these models, 8 threads) whole IPOPT runs took about 1.5 times as long as with
+`OPENBLAS_NUM_THREADS=1`, the setting [recommended for smf](../ipopt.md). The ratios in the table hold for the setting
+used, and small differences may be hidden by it.
 
 The times in the table were measured without the search. At 1 thread it adds 1.9% to a whole IPOPT run (36 models,
 geometric mean), and 9.3% with `fast_step_computation=yes`.

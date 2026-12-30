@@ -92,7 +92,7 @@ By default IPOPT checks each step against its linear system and refines it. When
 
 With `SMF_IPM_REFINE=auto` the plugin does this itself: it refines every solve to the same tolerance (1e-10), and when a refinement stalls it raises the pivot threshold to 1e-6 with equilibration scaling for the rest of the solve. It finds out from the first few factorizations whether IPOPT refines, and if so it stops.
 
-This is off by default, because on most problems it costs more time than it saves. It can be worth a try when IPOPT needs many iterations: on a minimum-time quadcopter flip with 5,000 points the median went from 194 to 100, but a user who ran 144 starts measured 22% more CPU time. See [the results](performance/2026-12-28-refined-solves.md).
+This is off by default, because on most problems it costs more time than it saves. On a minimum-time quadcopter flip with 5,000 points it halved the iterations of smf 0.3.5, at about the same total time. Since 0.3.6 the search for better pivots (next section) does that without it, and the refinement only adds time there. See [the results](performance/2026-12-28-refined-solves.md).
 
 ## Weak pivots
 
@@ -123,3 +123,17 @@ This section and the one above apply to the MA97 plugin, not to the native inter
 ## Run-to-run differences
 
 Stock IPOPT (3.14.19 and its master branch) has a bug in its MA97 interface: at the start of a solve it can read an uninitialised value and then pick its strategy by chance, so the same problem can take a different number of iterations from one run to the next. It affects HSL MA97 and the plugin alike; the native interface does not go through that code. [`ipopt-ma97-interface-numneg.md`](ipopt-ma97-interface-numneg.md) has the details and a two-line patch for IPOPT.
+
+Two machines with different CPUs can also take different paths, even with one thread. OpenBLAS picks its kernels by CPU type, they round differently, and on a nonconvex problem that is enough for another path. To compare runs across CPUs, set the same kernels on all of them before the program starts:
+
+```bash
+export OPENBLAS_CORETYPE=Zen
+```
+
+If the model itself uses NumPy, turn off its AVX-512 code too:
+
+```bash
+export NPY_DISABLE_CPU_FEATURES=X86_V4
+```
+
+A user found this on AMD EPYC 7J13 and 9J14 ([#143](https://github.com/danlil240/smf-solver/issues/143)). With the first setting, 4 starts of the flip above took the same path on both. A model with a neural network evaluated in NumPy needed the second one as well (1 start checked). Both settings keep AVX-512 code from being used, so they can cost speed. Use them for comparisons, not by default.
