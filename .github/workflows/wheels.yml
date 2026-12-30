@@ -65,8 +65,8 @@ jobs:
           '
 
       # glibc 2.17 and GCC 10, for Linux systems older than the other wheel takes.
-      # Without -mtune=haswell this GCC splits every unaligned AVX2 load and store
-      # in two. It changes no instruction set: the wheel still runs without AVX.
+      # This GCC does not know x86-64-v3; haswell has the same AVX2 and FMA. A build
+      # for every x86-64 processor, as above, factorizes 2 to 3% slower with it.
       - name: Build & auditwheel-repair manylinux2014_x86_64 wheel
         if: matrix.policy == 'manylinux2014'
         run: |
@@ -76,7 +76,7 @@ jobs:
             python -m pip install --upgrade pip scikit-build-core cmake ninja
             bash packaging/python/build_deps.sh /opt/deps
             export LD_LIBRARY_PATH="/opt/deps/lib:${LD_LIBRARY_PATH:-}"
-            CMAKE_ARGS="-DSMF_MARCH=none -DCMAKE_CXX_FLAGS=-mtune=haswell -DBLA_VENDOR=OpenBLAS -DCMAKE_PREFIX_PATH=/opt/deps" \
+            CMAKE_ARGS="-DSMF_MARCH=haswell -DBLA_VENDOR=OpenBLAS -DCMAKE_PREFIX_PATH=/opt/deps" \
               python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w /tmp/wheelhouse_raw
             auditwheel repair /tmp/wheelhouse_raw/*.whl -w dist/
             auditwheel show dist/*.whl
@@ -218,14 +218,10 @@ jobs:
           path: dist/*.whl
 
   test-linux-no-avx:
-    name: Wheel without AVX (linux-x86_64, ${{ matrix.policy }})
+    name: Wheel without AVX (linux-x86_64, manylinux_2_28)
     needs: build-linux
     # Not the 26.04 image: its own libraries are for x86-64-v3 and do not run on the processor below.
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        policy: [manylinux_2_28, manylinux2014]
     steps:
       - uses: actions/checkout@v4
 
@@ -235,7 +231,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: wheel-linux-x86_64-${{ matrix.policy }}
+          name: wheel-linux-x86_64-manylinux_2_28
           path: dist
 
       - name: Install the wheel and the emulator

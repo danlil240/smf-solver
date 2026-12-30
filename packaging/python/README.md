@@ -21,7 +21,7 @@ There are wheels for these systems, and pip picks the one that fits:
 | macOS 11 or later, Intel | `macosx_11_0_x86_64` | OpenBLAS |
 | Windows x86-64 | `win_amd64` | OpenBLAS |
 
-The wheels for x86-64 do not need AVX. On a processor with AVX2 and FMA (Intel since Haswell, 2013; AMD since Excavator, 2015) they use it.
+The wheels for x86-64 use AVX2 and FMA where the processor has them (Intel since Haswell, 2013; AMD since Excavator, 2015) and also run without AVX. Only `manylinux2014_x86_64` needs both.
 
 ## Usage with `CasADi`
 
