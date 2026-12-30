@@ -358,6 +358,21 @@ TEST(Refinement, SafeguardKeepsRoundoffRowsNextToOverflow) {
     EXPECT_LT(e.eta_inf, 1e-15);
 }
 
+// The bound of a row of subnormal numbers underflows to 0: not excused.
+TEST(Refinement, SafeguardDoesNotExcuseRowsByUnderflow) {
+    CscLower A;
+    A.n = 2;
+    A.col_ptr = {0, 1, 2};
+    A.row_idx = {0, 1};
+    A.values = {1e-315, 1.0};
+    const std::vector<double> b{std::numeric_limits<double>::denorm_min(), 1.0};
+    std::vector<double> x{0.0, 1.0};
+    SolveWorkspace ws;
+    const BackwardError e = backward_error(A, A.values, b, x, ws);
+    EXPECT_EQ(e.omega, 1.0);
+    EXPECT_EQ(e.omega_safeguarded, 1.0);
+}
+
 TEST(Refinement, SafeguardDoesNotExcuseRowsByOverflow) {
     CscLower A;
     A.n = 2;

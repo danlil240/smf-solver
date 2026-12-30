@@ -866,9 +866,12 @@ double safeguarded_omega(int n, const double *b, double x_inf, const std::vector
         const double b_i = std::fabs(b[i]);
         const double reach = row_sum[i] * x_inf;
         const double wide = (den - b_i) + reach;
-        // Halves, so that the sum cannot overflow. Where `wide` does, the
-        // row is not excused.
-        if (0.5 * den <= tau * (0.5 * reach + 0.5 * b_i) && std::isfinite(wide)) den = std::max(den, wide);
+        // Halves where the sum overflows (elsewhere they could underflow).
+        const double sum = reach + b_i;
+        const bool roundoff =
+            std::isfinite(sum) ? den <= tau * sum : 0.5 * den <= tau * (0.5 * reach + 0.5 * b_i);
+        // Where `wide` overflows the row is not excused.
+        if (roundoff && std::isfinite(wide)) den = std::max(den, wide);
         omega = std::max(omega, r / den);
     }
     return omega;
