@@ -65,6 +65,8 @@ jobs:
           '
 
       # glibc 2.17 and GCC 10, for Linux systems older than the other wheel takes.
+      # Without -mtune=haswell this GCC splits every unaligned AVX2 load and store
+      # in two. It changes no instruction set: the wheel still runs without AVX.
       - name: Build & auditwheel-repair manylinux2014_x86_64 wheel
         if: matrix.policy == 'manylinux2014'
         run: |
@@ -74,7 +76,7 @@ jobs:
             python -m pip install --upgrade pip scikit-build-core cmake ninja
             bash packaging/python/build_deps.sh /opt/deps
             export LD_LIBRARY_PATH="/opt/deps/lib:${LD_LIBRARY_PATH:-}"
-            CMAKE_ARGS="-DSMF_MARCH=none -DBLA_VENDOR=OpenBLAS -DCMAKE_PREFIX_PATH=/opt/deps" \
+            CMAKE_ARGS="-DSMF_MARCH=none -DCMAKE_CXX_FLAGS=-mtune=haswell -DBLA_VENDOR=OpenBLAS -DCMAKE_PREFIX_PATH=/opt/deps" \
               python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w /tmp/wheelhouse_raw
             auditwheel repair /tmp/wheelhouse_raw/*.whl -w dist/
             auditwheel show dist/*.whl
