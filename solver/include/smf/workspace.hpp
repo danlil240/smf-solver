@@ -53,6 +53,7 @@ struct SolveWorkspace {
 };
 
 struct TreeParallelBuffers; // multifrontal_serial.cpp
+struct SmallFrontMaps;      // small_front_maps.hpp
 
 struct NumericWorkspace {
     /// Slack-pair elimination: the reduced matrix's workspace, and its values.
@@ -162,6 +163,14 @@ struct NumericWorkspace {
         double tree_cost = 0.0;
     };
     SymbolicPlanCache symbolic_plan;
+
+    /// Row positions of the small fronts (small_front_maps.hpp) of the analysis
+    /// `small_maps_analysis`: built by its second factorization, so an
+    /// analysis factored once does not pay for them. Null: not built (or the
+    /// pattern does not allow them).
+    std::shared_ptr<const SmallFrontMaps> small_maps;
+    std::uint64_t small_maps_analysis = 0;
+    bool small_maps_built = false;
 
     int warmup_calls = 0;
     int64_t front_heap_allocations_last_call = 0;

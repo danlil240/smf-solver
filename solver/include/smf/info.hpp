@@ -217,6 +217,10 @@ struct Info {
     /// Contribution blocks of small fronts handed to their parent in a
     /// small-front buffer instead of the stack (Control::small_front_kernels).
     int          small_front_handovers  = 0;
+    /// Small fronts assembled with the row positions the analysis fixes
+    /// (small_front_maps.hpp). 0 in the first factorization of an analysis,
+    /// which has no maps yet.
+    int          small_mapped_fronts    = 0;
     /// After FactorStatus::InertiaExceeded: predicted flops (sum of p f^2,
     /// as predicted_flops) of the fronts that were not factored.
     double       aborted_flops_skipped  = 0.0;

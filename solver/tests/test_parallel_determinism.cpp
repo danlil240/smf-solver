@@ -1101,7 +1101,7 @@ PluginDetRun plugin_det_run(const CscLower &A, int threads, bool auto_threads) {
             const std::size_t ns = fk.factor_col_ptr.empty() ? 0 : fk.factor_col_ptr.size() - 1;
             LongInt total = 0;
             for (std::size_t sn = 0; sn < ns; ++sn) {
-                const std::size_t p = sn < fk.pivot_types.size() ? fk.pivot_types[sn].size() : 0;
+                const std::size_t p = sn < fk.front_pivots.size() ? static_cast<std::size_t>(fk.front_pivots[sn]) : 0;
                 LongInt len = 0;
                 if (p > 0) {
                     const auto found = step_at.find(fk.factor_col_ptr[sn]);

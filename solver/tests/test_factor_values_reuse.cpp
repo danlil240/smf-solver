@@ -6,7 +6,9 @@
 // and D, inertia, solution) to a fresh factorization of the same values,
 // also with the buffer poisoned with NaN in between, under threshold and
 // static pivoting, at 1 thread and at 8 threads in deterministic mode (tiled
-// top fronts).
+// top fronts). The second factorization of an analysis on also assembles the
+// small fronts with the analysis' row positions (small_front_maps.hpp), which
+// a fresh factorization never does.
 #include "kkt_test_matrices.hpp"
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
@@ -34,12 +36,12 @@ namespace {
 struct NodeFactor {
     std::vector<Int> rows;
     std::vector<double> values;
-    std::vector<int8_t> pivots;
+    Int pivots = 0;
 };
 
 struct Result {
     FactorStatus status = FactorStatus::Success;
-    int pos = 0, neg = 0, zero = 0, delays = 0, tiled = 0;
+    int pos = 0, neg = 0, zero = 0, delays = 0, tiled = 0, mapped_fronts = 0;
     std::vector<NodeFactor> nodes;
     std::vector<double> x;
 };
@@ -54,17 +56,18 @@ Result factor_and_solve(const Solver &s, const AnalysisKeep &ak, const CscLower 
     r.zero = i.num_zero;
     r.delays = i.delayed_pivots;
     r.tiled = i.top_tile_fronts;
+    r.mapped_fronts = i.small_mapped_fronts;
     // Each step with pivots starts at its own factor offset.
     std::map<LongInt, const SolveStep *> by_offset;
     for (const SolveStep &st : fk.solve_steps)
         if (st.p > 0) by_offset[st.factor_offset] = &st;
-    const std::size_t ns = fk.pivot_types.size();
+    const std::size_t ns = fk.front_pivots.size();
     r.nodes.resize(ns);
     for (std::size_t sn = 0; sn < ns; ++sn) {
         NodeFactor &nf = r.nodes[sn];
-        nf.pivots = fk.pivot_types[sn];
+        nf.pivots = fk.front_pivots[sn];
         const auto it = by_offset.find(fk.factor_col_ptr[sn]);
-        if (nf.pivots.empty() || it == by_offset.end()) continue;
+        if (nf.pivots == 0 || it == by_offset.end()) continue;
         const SolveStep &st = *it->second;
         const auto rb = fk.solve_row_indices.begin() + static_cast<std::ptrdiff_t>(st.row_offset);
         nf.rows.assign(rb, rb + st.f);
@@ -137,8 +140,32 @@ void run_sequence(Control ctrl, const char *name) {
     FactorKeep fk;
     NumericWorkspace ws;
     expect_identical(factor_and_solve(s, *ak, V1, ctrl, fk, ws), f1, "V1 (first)");
-    expect_identical(factor_and_solve(s, *ak, V2, ctrl, fk, ws), f2, "V2 after V1");
-    expect_identical(factor_and_solve(s, *ak, V1, ctrl, fk, ws), f1, "V1 after V2");
+    const Result r2 = factor_and_solve(s, *ak, V2, ctrl, fk, ws);
+    expect_identical(r2, f2, "V2 after V1");
+    const Result r1 = factor_and_solve(s, *ak, V1, ctrl, fk, ws);
+    expect_identical(r1, f1, "V1 after V2");
+    EXPECT_EQ(f1.mapped_fronts + f2.mapped_fronts, 0) << "an analysis' first factorization has no maps";
+    if (ctrl.pivoting == Pivoting::Threshold) {
+        // V1's delays make some of the fronts V2 takes with the maps too large
+        // for them, not all.
+        EXPECT_GT(r1.mapped_fronts, 0);
+        EXPECT_GT(r2.mapped_fronts, r1.mapped_fronts);
+        // At 1 thread every small front takes them, those that received
+        // delayed columns (more rows than the analysis gave them) included.
+        int small = 0, delayed_into = 0;
+        for (std::size_t sn = 0; sn < r1.nodes.size(); ++sn) {
+            const std::size_t rows = r1.nodes[sn].rows.size();
+            if (r1.nodes[sn].pivots == 0 || rows > 32) continue;
+            ++small;
+            delayed_into += rows > ak->front_rows(static_cast<Int>(sn)).size();
+        }
+        std::printf("[FactorValuesReuse] %s: V1 %d mapped fronts, %d small ones with pivots, %d with delayed columns\n",
+                    name, r1.mapped_fronts, small, delayed_into);
+        EXPECT_GT(delayed_into, 0) << "premise: delayed columns reach small fronts";
+        if (ctrl.num_threads == 1) {
+            EXPECT_GE(r1.mapped_fronts, small);
+        }
+    }
     // Whatever a front leaves unwritten keeps the poison; none of it may be
     // read before it is written.
     fk.factor_values.assign(fk.factor_values.capacity(),

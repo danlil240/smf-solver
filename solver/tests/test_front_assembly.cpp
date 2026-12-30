@@ -3,7 +3,10 @@
 // serial assembly's values bit for bit.
 
 #include "front_assembly.hpp"
+#include "kkt_test_matrices.hpp"
 #include "parallel/tile_tasks.hpp"
+#include "small_front_maps.hpp"
+#include "smf/solver.hpp"
 
 #include <gtest/gtest.h>
 
@@ -186,4 +189,53 @@ TEST(FrontAssembly, NonMonotoneChildKeepsSerialOrder) {
   EXPECT_FALSE(child_maps_increasing(down));
   EXPECT_FALSE(child_maps_increasing(flat));
   EXPECT_TRUE(child_maps_increasing(none));
+}
+
+// Every entry and child row of a small front has the position its global row
+// has in the front's row list; children of larger fronts have none.
+TEST(SmallFrontMaps, PositionsPointAtTheRightRows) {
+  const CscLower A = opf_like_kkt(2000, 800, 3);
+  Control ctrl;
+  ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+  Solver solver;
+  Info info;
+  const auto ak = solver.analyse(A, ctrl, info);
+  ASSERT_NE(ak.get(), nullptr);
+  const std::vector<Int> &acp = ak->perm_col_ptr.empty() ? ak->cleaned.col_ptr : ak->perm_col_ptr;
+  const std::vector<Int> &ari = ak->perm_col_ptr.empty() ? ak->cleaned.row_idx : ak->perm_row_idx;
+  constexpr int kMaxRows = 12;
+  const auto maps = build_small_front_maps(*ak, acp.data(), ari.data(), kMaxRows);
+  ASSERT_NE(maps, nullptr);
+  int small = 0, larger = 0, blocks = 0;
+  for (std::size_t s = 0; s < ak->supernodes.size(); ++s) {
+    const auto rows = ak->front_rows(static_cast<Int>(s));
+    const auto kids = ak->children(static_cast<Int>(s));
+    if (static_cast<int>(rows.size()) > kMaxRows) {
+      ++larger;
+      for (const Int c : kids) EXPECT_EQ(maps->blocks[static_cast<std::size_t>(c)].q, -1);
+      continue;
+    }
+    ++small;
+    const Supernode &sn = ak->supernodes[s];
+    for (Int j = sn.col_start; j < sn.col_end; ++j)
+      for (Int k = acp[static_cast<std::size_t>(j)]; k < acp[static_cast<std::size_t>(j) + 1]; ++k) {
+        const std::size_t at = maps->entry_row[static_cast<std::size_t>(k)];
+        ASSERT_LT(at, rows.size());
+        ASSERT_EQ(rows[at], ari[static_cast<std::size_t>(k)]);
+      }
+    for (const Int c : kids) {
+      const auto block = ak->front_rows(c).subspan(static_cast<std::size_t>(ak->supernodes[static_cast<std::size_t>(c)].width()));
+      const SmallFrontMaps::Block &b = maps->blocks[static_cast<std::size_t>(c)];
+      ASSERT_EQ(static_cast<std::size_t>(b.q), block.size());
+      ++blocks;
+      for (std::size_t t = 0; t < block.size(); ++t) {
+        const std::size_t at = maps->block_row[b.at + t];
+        ASSERT_LT(at, rows.size());
+        ASSERT_EQ(rows[at], block[t]);
+      }
+    }
+  }
+  EXPECT_GT(small, 100);
+  EXPECT_GT(larger, 0);
+  EXPECT_GT(blocks, 0);
 }
