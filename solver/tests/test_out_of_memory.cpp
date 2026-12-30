@@ -7,6 +7,7 @@
 // statically): while armed, allocations fail from the k-th one on, or the
 // k-th one alone.
 
+#include "kernel_isa.hpp"
 #include "kkt_test_matrices.hpp"
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
@@ -422,7 +423,7 @@ static void sweep_threaded_solve(bool kernels) {
         ASSERT_FALSE(solve(x, c, ws, kNever));
         EXPECT_LT(residual(A, x), 1e-10);
     }
-    if (!kernels) { EXPECT_FALSE(tree) << "premise: the solve without those kernels"; }
+    if (!kernels || !avx2_kernels()) { EXPECT_FALSE(tree) << "premise: the solve without those kernels"; }
 }
 
 TEST(OutOfMemory, ThreadedSolve) {
@@ -430,6 +431,13 @@ TEST(OutOfMemory, ThreadedSolve) {
         SCOPED_TRACE(kernels ? "solve kernels" : "without the solve kernels");
         sweep_threaded_solve(kernels);
     }
+}
+
+// The same solve on a processor without AVX2.
+TEST(OutOfMemory, ThreadedSolveBaselineKernels) {
+    if (!use_kernel_isa("baseline")) GTEST_SKIP() << "a build that has AVX2 anyway";
+    sweep_threaded_solve(true);
+    use_kernel_isa("");
 }
 
 // The older tree-parallel engines (Control::tree_parallel).
