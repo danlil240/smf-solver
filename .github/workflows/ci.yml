@@ -293,7 +293,7 @@ jobs:
         env:
           QEMU_CPU: Nehalem
         run: |
-          for t in test_kernel_isa test_solve_kernels test_tree_solve test_repeated_factor; do
+          for t in test_kernel_isa test_ldlt_dense test_repeated_factor test_factor_values_reuse test_ipm_session; do
             timeout 600 qemu-x86_64 "$(find build -name $t -type f -perm -u+x)"
           done
 

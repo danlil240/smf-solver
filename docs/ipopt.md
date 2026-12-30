@@ -136,4 +136,4 @@ If the model itself uses NumPy, turn off its AVX-512 code too:
 export NPY_DISABLE_CPU_FEATURES=X86_V4
 ```
 
-A user found this on AMD EPYC 7J13 and 9J14 ([#143](https://github.com/danlil240/smf-solver/issues/143)). With the first setting, 4 starts of the flip above took the same path on both. A model with a neural network evaluated in NumPy needed the second one as well (1 start checked). Both settings keep AVX-512 code from being used, so they can cost speed. Use them for comparisons, not by default.
+A user found this on AMD EPYC 7J13 and 9J14 ([#143](https://github.com/danlil240/smf-solver/issues/143)). With the first setting, 4 starts of the flip above took the same path on both. A model with a neural network evaluated in NumPy needed the second one as well (1 start checked). Both settings keep AVX-512 code from being used, so they can cost speed. Use them for comparisons, not by default. In a package for every x86-64 processor (conda-forge, Julia) smf's own kernels also depend on the CPU, but only on whether it has AVX2 and FMA; `SMF_KERNEL_ISA=baseline` gives all CPUs the same ones.
