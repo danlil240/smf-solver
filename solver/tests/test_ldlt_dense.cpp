@@ -3,9 +3,11 @@
 #include "smf/ldlt_kernel.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <string>
@@ -670,5 +672,146 @@ TEST(LdltDense, StripUpdatesSurviveASmallerOpenMPTeam) {
     }
 }
 #endif
+
+namespace {
+
+// The pivot choice written out as one plain loop over all candidates and all
+// rows: what the kernel must pick whatever scans it saves. Returns {kind, a, b}.
+struct PlainChoice {
+    int kind = 0, a = -1, b = -1;
+};
+
+PlainChoice plain_first_pivot(const std::vector<double> &F, int f, int num_elig, const LdltKernelParams &prm) {
+    const auto at = [&](int i, int j) {
+        return std::abs(F[static_cast<std::size_t>(std::min(i, j)) * static_cast<std::size_t>(f) + static_cast<std::size_t>(std::max(i, j))]);
+    };
+    const auto val = [&](int i, int j) {
+        return F[static_cast<std::size_t>(std::min(i, j)) * static_cast<std::size_t>(f) + static_cast<std::size_t>(std::max(i, j))];
+    };
+    const auto col_max = [&](int c, int skip) {
+        double m = 0.0;
+        for (int i = 0; i < f; ++i)
+            if (i != c && i != skip) m = std::max(m, at(i, c));
+        return m;
+    };
+    const bool search = prm.pivot_search_growth > 0.0 && prm.u * prm.pivot_search_growth < 1.0;
+    PlainChoice best;
+    double best_growth = std::numeric_limits<double>::infinity();
+    const auto offer = [&](PlainChoice c, double growth) {
+        if (growth < best_growth) {
+            best = c;
+            best_growth = growth;
+        }
+        return growth <= prm.pivot_search_growth;
+    };
+    int tries = 32;
+    for (int c = 0; c < num_elig; ++c) {
+        if (best.kind != 0 && tries-- == 0) break;
+        const double d = at(c, c), cmax = col_max(c, -1);
+        int r = -1;
+        double m1 = 0.0;
+        for (int i = 0; i < num_elig; ++i)
+            if (i != c && at(i, c) > m1) {
+                m1 = at(i, c);
+                r = i;
+            }
+        bool weak = false;
+        double weak_growth = 0.0;
+        if (d >= prm.eff_small && !(prm.u * cmax > d)) {
+            if (search) {
+                if (offer({1, c, -1}, cmax / d)) return best;
+            } else {
+                if (!(d < kWeakPivotRatio * cmax)) return {1, c, -1};
+                weak = true;
+                weak_growth = cmax / d;
+            }
+        }
+        if (r < 0) {
+            if (weak) return {1, c, -1};
+            continue;
+        }
+        const double off0 = col_max(c, r), off1 = col_max(r, c), s = std::max({d, m1, at(r, r)});
+        if (num_elig > 1 && s >= prm.eff_small) {
+            const double a = val(c, c) / s, b = val(r, c) / s, e = val(r, r) / s, det = std::abs(a * e - b * b);
+            const double bound = std::max((std::abs(e) * off0 + std::abs(b) * off1) / s, (std::abs(b) * off0 + std::abs(a) * off1) / s);
+            if (det > prm.small_pivot && !(prm.u * bound > det) && (!weak || bound / det < weak_growth)) {
+                if (!search || offer({2, c, r}, bound / det)) return {2, c, r};
+                if (d < prm.eff_small && cmax * cmax < prm.eff_small) return {2, c, r};
+            }
+        }
+        if (weak) return {1, c, -1};
+        const double rmax = col_max(r, -1);
+        if (at(r, r) >= prm.eff_small && at(r, r) >= prm.u * rmax)
+            if (!search || offer({1, r, -1}, rmax / at(r, r))) return {1, r, -1};
+    }
+    return best;
+}
+
+} // namespace
+
+// The scans that the kernel vectorises or skips leave the choice as it is:
+// fronts of all sizes and layouts with weak diagonals, zeros, equal entries
+// and tiny columns.
+TEST(LdltDense, PivotChoiceMatchesThePlainSearch) {
+    std::mt19937 rng(12);
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    int kinds[3] = {0, 0, 0}, moved = 0, small = 0;
+    for (int trial = 0; trial < 20000; ++trial) {
+        const int f = 1 + static_cast<int>(U(rng) * 90), num_elig = 1 + static_cast<int>(U(rng) * f);
+        const bool ties = U(rng) < 0.3;
+        const double weak = -10.0 * U(rng), zeros = 0.5 * U(rng);
+        // Large entries in the rows that are not eligible: every pivot is weak,
+        // so the search goes on and compares many.
+        const double below = U(rng) < 0.5 ? std::pow(10.0, 6.0 * U(rng)) : 1.0;
+        // Badly scaled rows and columns: the second largest entry decides too.
+        std::vector<double> scale(static_cast<std::size_t>(f), 1.0);
+        if (U(rng) < 0.5)
+            for (double &s : scale) s = std::pow(10.0, 4.0 * U(rng) - 2.0);
+        std::vector<double> F(static_cast<std::size_t>(f) * static_cast<std::size_t>(f), 0.0);
+        for (int j = 0; j < f; ++j)
+            for (int i = j; i < f; ++i) {
+                double v = ties ? std::ldexp(1.0, -static_cast<int>(4 * U(rng))) : std::pow(10.0, -3.0 * U(rng));
+                if (i == j) v *= std::pow(10.0, weak * U(rng));
+                v *= scale[static_cast<std::size_t>(i)] * scale[static_cast<std::size_t>(j)];
+                if (i >= num_elig) v *= below;
+                if (U(rng) < zeros) v = 0.0;
+                F[static_cast<std::size_t>(j) * static_cast<std::size_t>(f) + static_cast<std::size_t>(i)] = U(rng) < 0.5 ? v : -v;
+            }
+        if (U(rng) < 0.1) // a tiny first column
+            for (int i = 0; i < f; ++i) F[static_cast<std::size_t>(i)] *= 1e-12;
+        LdltKernelParams prm;
+        prm.u = std::array{1e-8, 1e-6, 0.01, 0.0}[static_cast<std::size_t>(trial % 4)];
+        prm.pivot_search_growth = trial % 8 < 4 ? 100.0 : 0.0;
+        const PlainChoice want = plain_first_pivot(F, f, num_elig, prm);
+        ++kinds[want.kind];
+        moved += want.a > 0;
+
+        std::vector<Int> rows(static_cast<std::size_t>(f));
+        std::vector<int8_t> tags(static_cast<std::size_t>(f), 0);
+        const auto matches = [&](const LdltKernelResult &got) {
+            if (want.kind == 0 || got.num_accepted == 0) return want.kind == 0 && got.num_accepted == 0;
+            if (static_cast<int>(tags[0]) != want.kind) return false;
+            if (want.kind == 1) return rows[0] == want.a;
+            return std::min(rows[0], rows[1]) == std::min(want.a, want.b) && std::max(rows[0], rows[1]) == std::max(want.a, want.b);
+        };
+        if (f <= kSmallFrontMax) { // the padded layout has its own scans
+            const int ld = small_front_ld(f);
+            alignas(32) double S[kSmallFrontMax * kSmallFrontMax] = {};
+            for (int j = 0; j < f; ++j)
+                for (int i = j; i < f; ++i) S[j * ld + i] = F[static_cast<std::size_t>(j) * static_cast<std::size_t>(f) + static_cast<std::size_t>(i)];
+            std::iota(rows.begin(), rows.end(), 0);
+            ASSERT_TRUE(matches(ldlt_factor_small_front(S, ld, f, num_elig, rows.data(), prm, tags.data()))) << trial;
+            std::fill(tags.begin(), tags.end(), int8_t{0});
+            ++small;
+        }
+        std::iota(rows.begin(), rows.end(), 0);
+        std::vector<double> work(static_cast<std::size_t>(f) * static_cast<std::size_t>(prm.nb + 2));
+        ASSERT_TRUE(matches(ldlt_factor_front(F.data(), f, num_elig, rows.data(), prm, tags.data(), work.data()))) << trial;
+    }
+    EXPECT_GT(kinds[1], 1000);
+    EXPECT_GT(kinds[2], 1000);
+    EXPECT_GT(moved, 1000);
+    EXPECT_GT(small, 1000);
+}
 
 int main(int argc,char**argv){testing::InitGoogleTest(&argc,argv);return RUN_ALL_TESTS();}
