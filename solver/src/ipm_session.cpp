@@ -306,6 +306,7 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
     info_.status = ErrorCode::IllegalValue;
     return IpmFactorStatus::Error;
   }
+  const PoolHold hold = hold_threads();
   watch_factor();
   const bool refused = !factor_solved_;
   factor_solved_ = false;

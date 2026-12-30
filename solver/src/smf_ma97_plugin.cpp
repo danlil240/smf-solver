@@ -850,6 +850,7 @@ extern "C"
         bool computed_scaling = scaling_call.computed;
         const bool reuse_scaling = scaling_call.reuse;
 
+        const smf::PoolHold hold = ak->session->hold_threads();
         fill_values(ak, val);
         dump_kkt(ak);
 

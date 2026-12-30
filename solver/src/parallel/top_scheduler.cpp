@@ -12,25 +12,20 @@
 namespace smf {
 
 namespace {
-// An idle worker polls this long before it sleeps: long enough to bridge
-// the gap between two small fronts, short enough that workers left idle by
-// a big front (all BLAS threads on it) soon stop burning a core. As in
-// solve_pool.cpp.
-constexpr auto kSpin = std::chrono::microseconds(50);
-
-// Spins until ready() or kSpin elapses; true when ready() held.
-template <class Pred> bool spin_until(Pred ready) {
-  const auto t0 = std::chrono::steady_clock::now();
-  for (unsigned i = 1;; ++i) {
-    if (ready()) return true;
-    solve_pool_relax();
-    if ((i & 255u) == 0 && std::chrono::steady_clock::now() - t0 > kSpin) return ready();
-  }
+// Store only a change: the spinning workers keep their copy of the line.
+template <class T> void set_hint(std::atomic<T> &a, T v) {
+  if (a.load(std::memory_order_relaxed) != v) a.store(v, std::memory_order_release);
 }
 } // namespace
 
+TopScheduler::Driver &TopScheduler::driver() {
+  thread_local Driver d;
+  return d;
+}
+
 TopScheduler::TopScheduler(std::vector<Int> parent, int threads, std::vector<double> priority)
-    : parent_(std::move(parent)), pending_(parent_.size(), 0), share_(parent_.size()) {
+    : parent_(std::move(parent)), pending_(parent_.size(), 0), share_(parent_.size()),
+      offers_(static_cast<std::size_t>(std::max(1, threads))) {
   const std::size_t n = parent_.size();
   if (priority.size() == n) prio_ = std::move(priority);
   for (std::size_t i = 0; i < n; ++i)
@@ -43,7 +38,6 @@ TopScheduler::TopScheduler(std::vector<Int> parent, int threads, std::vector<dou
   // once, each with one offer.
   completed_.reserve(n);
   running_.reserve(static_cast<std::size_t>(threads_));
-  offers_.reserve(static_cast<std::size_t>(threads_));
   free_ = threads_;
   remaining_ = static_cast<int>(n);
   publish();
@@ -104,67 +98,85 @@ int TopScheduler::shares_in_use() {
 }
 
 void TopScheduler::publish() {
-  nready_.store(static_cast<int>(ready_.size()), std::memory_order_release);
-  nfree_.store(free_, std::memory_order_release);
-  noffers_.store(static_cast<int>(offers_.size()), std::memory_order_release);
-  nremaining_.store(remaining_, std::memory_order_release);
-}
-
-bool TopScheduler::runnable_hint() const {
-  return (nready_.load(std::memory_order_acquire) > 0 && nfree_.load(std::memory_order_acquire) > 0) ||
-         noffers_.load(std::memory_order_acquire) > 0 ||
-         nremaining_.load(std::memory_order_acquire) == 0 || stopped_.load(std::memory_order_acquire);
+  set_hint(hints_.can_start, !ready_.empty() && free_ > 0);
+  set_hint(hints_.done, remaining_ == 0);
 }
 
 bool TopScheduler::runnable() const {
-  return (!ready_.empty() && free_ > 0) || !offers_.empty() || remaining_ == 0 ||
-         stopped_.load(std::memory_order_acquire);
+  return (!ready_.empty() && free_ > 0) || remaining_ == 0 || stopped_.load(std::memory_order_acquire);
 }
 
 // One sleeper per thing to take: a worker that takes something passes the
 // wake-up on if more is left (acquire), so a burst of work wakes the
 // sleepers one after another rather than all at once to fight for one node.
 void TopScheduler::wake_one_if_runnable() {
-  if (sleepers_ > 0 && ((!ready_.empty() && free_ > 0) || !offers_.empty())) cv_.notify_one();
+  if (sleepers_.load(std::memory_order_relaxed) > 0 && !ready_.empty() && free_ > 0) cv_.notify_one();
 }
 
-TopScheduler::Task TopScheduler::acquire() {
-  // Spin first: the next node or offer usually appears within microseconds,
-  // well before a sleep / wake-up round trip would complete.
-  spin_until([&] { return runnable_hint(); });
-  std::unique_lock<std::mutex> lk(mtx_);
-  if (!runnable()) {
-    // Counted under the lock, which every producer holds when it checks
-    // sleepers_, so a wake-up cannot be missed.
-    ++sleepers_;
-    cv_.wait(lk, [&] { return runnable(); });
-    --sleepers_;
-  }
-  Task t;
-  if (stopped_.load(std::memory_order_acquire) || remaining_ == 0) return t;
-  if (!ready_.empty() && free_ > 0) {
-    t.node = pop_ready();
-    if (prio_.empty()) {
-      t.threads = std::max(1, free_ / static_cast<int>(ready_.size() + 1));
-    } else {
-      t.threads = start_share(prio_[static_cast<std::size_t>(t.node)]);
-      running_.push_back(t.node);
+bool TopScheduler::offers_open() const {
+  for (const Offer &o : offers_)
+    if (o.places.load(std::memory_order_seq_cst) > 0) return true;
+  return false;
+}
+
+HelperJob *TopScheduler::join_offer(int tid) {
+  // From the next thread's offer on, so that the helpers spread out.
+  const std::size_t n = offers_.size();
+  for (std::size_t i = 1; i <= n; ++i) {
+    Offer &o = offers_[(static_cast<std::size_t>(tid) + i) % n];
+    int p = o.places.load(std::memory_order_relaxed);
+    while (p > 0) {
+      if (!o.places.compare_exchange_weak(p, p - 1, std::memory_order_acq_rel, std::memory_order_relaxed)) continue;
+      // The job stays until its front has seen every taker join (withdraw).
+      HelperJob *const job = o.job;
+      job->add_helper();
+      o.joined.fetch_add(1, std::memory_order_release);
+      return job;
     }
-    share_[static_cast<std::size_t>(t.node)].store(t.threads, std::memory_order_release);
-    free_ -= t.threads;
-    grant_free();
-    ++queue_pops_;
-  } else {
-    // Tile helper: the newest offer (runnable() holds, so there is one).
-    auto &o = offers_.back();
-    t.job = o.first;
-    if (--o.second == 0) offers_.pop_back();
-    // Under our lock, so that a withdraw() after it is final.
-    t.job->add_helper();
   }
-  publish();
-  wake_one_if_runnable();
-  return t;
+  return nullptr;
+}
+
+TopScheduler::Task TopScheduler::acquire(int tid) {
+  Task t;
+  // Poll first: the next node or offer usually appears within microseconds,
+  // well before a sleep / wake-up round trip would complete.
+  auto since = std::chrono::steady_clock::now();
+  const auto spin = pool_spin(threads_);
+  for (unsigned i = 1;; ++i) {
+    if (hints_.done.load(std::memory_order_acquire) || stopped_.load(std::memory_order_acquire)) return t;
+    if (hints_.can_start.load(std::memory_order_acquire)) {
+      std::lock_guard<std::mutex> lk(mtx_);
+      if (stopped_.load(std::memory_order_acquire) || remaining_ == 0) return t;
+      if (!ready_.empty() && free_ > 0) {
+        t.node = pop_ready();
+        if (prio_.empty()) {
+          t.threads = std::max(1, free_ / static_cast<int>(ready_.size() + 1));
+        } else {
+          t.threads = start_share(prio_[static_cast<std::size_t>(t.node)]);
+          running_.push_back(t.node);
+        }
+        share_[static_cast<std::size_t>(t.node)].store(t.threads, std::memory_order_release);
+        free_ -= t.threads;
+        grant_free();
+        ++queue_pops_;
+        publish();
+        wake_one_if_runnable();
+        return t;
+      }
+    }
+    if ((t.job = join_offer(tid)) != nullptr) return t;
+    solve_pool_relax();
+    if ((i & 63u) != 0 || std::chrono::steady_clock::now() - since <= spin) continue;
+    std::unique_lock<std::mutex> lk(mtx_);
+    // Counted before the last look at the offers, which a front opens before
+    // it reads the count: one of the two sees the other. Every other producer
+    // holds the lock when it checks sleepers_.
+    sleepers_.fetch_add(1, std::memory_order_seq_cst);
+    cv_.wait(lk, [&] { return runnable() || offers_open(); });
+    sleepers_.fetch_sub(1, std::memory_order_relaxed);
+    since = std::chrono::steady_clock::now();
+  }
 }
 
 Int TopScheduler::finish(Int node, int tid, bool ok, int &threads) {
@@ -224,25 +236,30 @@ void TopScheduler::withdraw(TileRunner &job) {
   withdraw_helper(job);
 }
 
-void TopScheduler::offer_helper(HelperJob &job, int slots) {
-  if (slots <= 0) return;
-  std::lock_guard<std::mutex> lk(mtx_);
-  offers_.emplace_back(&job, slots);
-  publish();
-  if (sleepers_ > 0) {
-    if (slots > 1) cv_.notify_all();
-    else cv_.notify_one();
-  }
+TopScheduler::Offer *TopScheduler::own_offer() {
+  const Driver &d = driver();
+  if (d.sched != this || d.tid < 0 || static_cast<std::size_t>(d.tid) >= offers_.size()) return nullptr;
+  return &offers_[static_cast<std::size_t>(d.tid)];
 }
 
-void TopScheduler::withdraw_helper(HelperJob &job) {
+void TopScheduler::offer_helper(HelperJob &job, int slots) {
+  Offer *const o = own_offer();
+  if (slots <= 0 || o == nullptr) return;
+  o->job = &job;
+  o->offered = slots;
+  o->joined.store(0, std::memory_order_relaxed);
+  o->places.store(slots, std::memory_order_seq_cst);
+  if (sleepers_.load(std::memory_order_seq_cst) == 0) return;
   std::lock_guard<std::mutex> lk(mtx_);
-  for (std::size_t i = 0; i < offers_.size(); ++i)
-    if (offers_[i].first == &job) {
-      offers_.erase(offers_.begin() + static_cast<std::ptrdiff_t>(i));
-      break;
-    }
-  publish();
+  if (slots > 1) cv_.notify_all();
+  else cv_.notify_one();
+}
+
+void TopScheduler::withdraw_helper(HelperJob &) {
+  Offer *const o = own_offer();
+  if (o == nullptr || o->offered == 0) return;
+  const int taken = std::exchange(o->offered, 0) - o->places.exchange(0, std::memory_order_acq_rel);
+  for (unsigned i = 1; o->joined.load(std::memory_order_acquire) < taken; ++i) solve_pool_relax(i);
 }
 
 PassLanes::PassLanes(int lanes) : busy_(static_cast<std::size_t>(std::max(1, lanes)), 0) {}

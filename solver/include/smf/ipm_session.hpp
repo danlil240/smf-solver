@@ -10,6 +10,7 @@
 #include "smf/scalar_ldlt.hpp"
 #include "smf/solver.hpp"
 #include "smf/types.hpp"
+#include "smf/solve_pool.hpp"
 #include "smf/workspace.hpp"
 
 #include <cstdint>
@@ -303,6 +304,12 @@ class IpmSession {
   /// re-analysis history) starts again; the factor is gone. Returns false,
   /// changing nothing, when there is no analysis to keep.
   bool restart(const Control& ctrl);
+
+  /// Keeps the factorization's threads awake while the result lives, when the
+  /// last factorization ran on several. factor() does so itself; a caller
+  /// that prepares the values first can start it before that, so that waking
+  /// the threads overlaps with its own work.
+  PoolHold hold_threads() const { return PoolHold(info_.threads_used > 1 ? nws_.pool : nullptr); }
 
   /// Free the factor and the workspaces (they grow again at the next
   /// factor() and solve()); the analysis stays.

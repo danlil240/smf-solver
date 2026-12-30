@@ -127,7 +127,7 @@ public:
     }
 
     void wait_helpers() const noexcept {
-        while (helpers_.load(std::memory_order_acquire) > 0) solve_pool_relax();
+        for (unsigned i = 1; helpers_.load(std::memory_order_acquire) > 0; ++i) solve_pool_relax(i);
     }
 
 private:
