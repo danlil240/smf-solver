@@ -405,6 +405,16 @@ jobs:
                 fi
                 if [ "${{ matrix.arch }}" = x86_64 ]; then lipo "$lib" -verify_arch x86_64 x86_64h; fi ;;
             esac
+            # 256-bit registers in the x86_64h build only (smf_batch chooses its own at run time).
+            case "$lib" in
+              */libsmf_c.1.dylib | */libsmf_ma97.1.dylib)
+                if [ "${{ matrix.arch }}" = x86_64 ]; then
+                  old=$(otool -arch x86_64 -tv "$lib" | grep -c '%ymm' || true)
+                  new=$(otool -arch x86_64h -tv "$lib" | grep -c '%ymm' || true)
+                  echo "$lib: instructions with ymm registers: x86_64 $old, x86_64h $new"
+                  [ "$old" -eq 0 ] && [ "$new" -gt 0 ]
+                fi ;;
+            esac
           done < libraries.txt
 
       # Verify in a completely separate standard Python (no conda env active)
@@ -489,15 +499,39 @@ jobs:
           name: wheel-macos-x86_64-11.0
           path: dist
 
-      - name: Run the wheel tests
+      # This Python holds both architectures: "arch" makes it an Intel program.
+      - name: Install the wheel and load its libraries
         run: |
-          python -c "import platform; assert platform.machine() == 'x86_64', platform.machine()"
-          python -m pip install "$(ls dist/*.whl)[batch]" pytest
+          arch -x86_64 python -c "import platform; assert platform.machine() == 'x86_64', platform.machine()"
+          arch -x86_64 python -m pip install --only-binary :all: "$(ls dist/*.whl)[batch]" pytest
           cp -r packaging/python/tests "$RUNNER_TEMP/wheel_tests"
           cd "$RUNNER_TEMP"
-          python -c "import smf_solver; print(smf_solver.version(), smf_solver.blas_backend())"
-          DYLD_PRINT_LIBRARIES=1 python -c "import smf_solver; smf_solver.version()" 2>&1 | grep smf_ || true
-          SMF_REQUIRE_BATCH=1 python -m pytest -q -rs wheel_tests
+          arch -x86_64 python -c "
+          import smf_solver
+          from smf_solver import batch
+          print(smf_solver.version(), smf_solver.blas_backend(), batch.instruction_set())"
+
+      # Rosetta has AVX2 since macOS 15, so leave only the build that older ones load.
+      - name: Test the build without AVX2
+        run: |
+          cd "$RUNNER_TEMP"
+          libs=$(arch -x86_64 python -c "import os, smf_solver; print(os.path.dirname(smf_solver.c_library_path()))")
+          for lib in "$libs"/*.dylib; do lipo "$lib" -thin x86_64 -output "$lib"; lipo -info "$lib"; done
+          SMF_REQUIRE_BATCH=1 arch -x86_64 python -m pytest -q -rs wheel_tests
+          SMF_PLUGIN_STATS=1 arch -x86_64 python - <<'EOF' 2> smf_stats.log
+          import casadi as ca, smf_solver
+          x = ca.SX.sym("x", 200)
+          f = ca.sumsqr(x[1:] - x[:-1] ** 2) + ca.sumsqr(1 - x)
+          g = x[2:] + x[1:-1] * x[:-2]
+          opts = smf_solver.casadi_options(native=False, extra_ipopt={"print_level": 0})
+          opts["print_time"] = False
+          solver = ca.nlpsol("s", "ipopt", {"x": x, "f": f, "g": g}, opts)
+          sol = solver(x0=0.5, lbx=-2, ubx=2, lbg=0, ubg=1.5)
+          print(solver.stats()["return_status"], float(sol["f"]))
+          assert solver.stats()["success"]
+          EOF
+          cat smf_stats.log
+          grep -q '\[smf_ma97\]' smf_stats.log
 
   build-windows:
     name: Wheel (windows-x64)
