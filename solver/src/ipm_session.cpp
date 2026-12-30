@@ -265,9 +265,8 @@ void IpmSession::gather_values(const double* values, std::span<const int> from, 
   };
   // Only threads that are there: the system may refuse a new one, and the
   // caller may be a C function, which no exception may leave.
-  SolvePool* const pool = nws_.pool.get();
-  if (pool != nullptr && pool->size() == info_.threads_used && ctrl_.parallel_value_prep &&
-      from.size() >= ctrl_.parallel_value_prep_min_entries)
+  const std::shared_ptr<SolvePool> pool = factor_pool();
+  if (pool && ctrl_.parallel_value_prep && from.size() >= ctrl_.parallel_value_prep_min_entries)
     parallel_ranges(*pool, from.size(), copy);
   else
     copy(0, 0, from.size());
@@ -396,7 +395,7 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
     equilibrate(factor_ctrl_);
   }
   if (ipm_.search_on_demand && caller_refines_ && !refused && !refine_raised_ &&
-      !(factor_ctrl_.pivot_u > refine_first_u_))
+      ak_->serial != reordered_serial_ && !(factor_ctrl_.pivot_u > refine_first_u_))
     factor_ctrl_.pivot_search_growth = 0.0;
   if (factor_ctrl_.pivot_search_growth > 0.0) ++stats_.searched;
 
@@ -808,6 +807,7 @@ bool IpmSession::prepare_ordering() {
   if (ordering_flops_ > ipm_.rescue_ordering_flops * work_flops_ / work_factors_) return false;
   ++stats_.orderings_adopted;
   ordering_probation_ = true;
+  reordered_serial_ = nak->serial;
   adopt_analysis(std::move(nak), ainfo, ordering_delays_);
   return true;
 }

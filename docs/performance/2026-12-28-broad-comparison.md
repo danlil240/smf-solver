@@ -4,7 +4,7 @@ Over 1,250 systems from 699 matrices, smf gives an accurate answer within twice 
 
 smf is also faster than the best of the seven others picked afterwards for each system: it takes 0.93 of that pick's time at 1 thread and 0.84 at 8. The pick still wins on systems under 1,000 unknowns, as the table under [By size](#by-size) shows, and on the [QP systems](#where-smf-does-not-lead).
 
-These are times of the development version after release 0.3.5. The version before this change (`c1b1a50`) took 1.22 times as long at 1 thread and 1.25 times at 8 on the same systems, mostly because its analysis took longer.
+These are times of the code released as 0.3.6. The version before this change (`c1b1a50`) took 1.22 times as long at 1 thread and 1.25 times at 8 on the same systems, mostly because its analysis took longer.
 
 ## 1 thread
 

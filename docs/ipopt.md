@@ -100,7 +100,8 @@ At IPOPT's pivot threshold (1e-8) a factorization may take a pivot that costs ma
 
 - in the first factorizations of a solve, until it has seen that IPOPT refines its steps (usually three). With `fast_step_computation=yes` IPOPT does not, and the search stays on;
 - in the factorization after one that IPOPT refused, for its inertia for example;
-- in all later ones once IPOPT raised the pivot threshold.
+- in all later ones once IPOPT raised the pivot threshold;
+- in all of them once the plugin has changed the ordering because of delayed pivots (see below). The new ordering puts a variable and its constraint next to each other, and IPOPT's threshold then accepts the variable's tiny diagonal entry as a pivot, although the pair is far better.
 
 IPOPT raises the threshold up to `ma97_umax` (1e-4). If you set `ma97_u` to that value, or `ma97_umax` down to `ma97_u`, IPOPT cannot raise it, and a step that it cannot refine does not bring the search back. Use `SMF_PIVOT_SEARCH=always` then.
 
@@ -113,7 +114,7 @@ On a badly scaled system, very many pivots can fail the threshold test. The fact
 - When IPOPT raises the pivot threshold (after a refinement that failed, for example), the plugin adds equilibration scaling.
 - A factorization that is stopped is tried once more with that scaling before it is reported as singular. If that works, the rest of the solve keeps the scaling.
 
-`SMF_IPM_RESCALE=off` turns both off.
+`SMF_IPM_RESCALE=off` turns both off. Try it when a problem needs many more iterations than with smf 0.3.5 ([test results](performance/2026-12-28-refined-solves.md)).
 
 There is a milder form of the same trouble: the factorizations succeed, but delayed pivots make them several times as much work as the analysis predicted. It can cost accuracy too. When that is so on average (at least twice the predicted flops) and in the last factorization (at least four times the predicted work), the plugin analyses the matrix once more with an ordering that keeps matched pivot pairs together, and switches to it if it is cheaper than the factorizations so far. On the control problem `cont5_2_4_l` this takes IPOPT from 20 s to 4.4 s (1 thread, medians of 4 runs), and from 19 iterations to 14: with the first ordering some factorizations there count one to four negative eigenvalues too many, and IPOPT regularizes for nothing. Where the delays end by themselves after a few factorizations it saves little, and with 8 threads the new ordering can then be the slower one: 5 to 9% more factorization time on `ex4_2_160`. `SMF_IPM_REORDER=off` turns it off.
 

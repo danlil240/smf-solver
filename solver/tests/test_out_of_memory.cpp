@@ -1,9 +1,11 @@
 // A factorization that runs out of memory returns ErrorCode::AllocationError,
 // at one thread and inside the tree-parallel phases, and leaves the
-// FactorKeep and the workspace fit for the next factorization.
+// FactorKeep and the workspace fit for the next factorization. A solve that
+// runs out of memory throws std::bad_alloc, at every thread count.
 //
 // The global operator new is replaced in this executable (smf links
-// statically): while armed, allocations fail from the k-th one on.
+// statically): while armed, allocations fail from the k-th one on, or the
+// k-th one alone.
 
 #include "kkt_test_matrices.hpp"
 #include "smf/control.hpp"
@@ -31,11 +33,14 @@ namespace {
 std::atomic<bool> g_armed{false};
 std::atomic<long> g_count{0};
 std::atomic<long> g_fail_from{0};
+std::atomic<bool> g_fail_one{false};  // the k-th one alone
 
 void *test_alloc(std::size_t bytes) {
-    if (g_armed.load(std::memory_order_relaxed) &&
-        g_count.fetch_add(1, std::memory_order_relaxed) >= g_fail_from.load(std::memory_order_relaxed))
-        throw std::bad_alloc();
+    if (g_armed.load(std::memory_order_relaxed)) {
+        const long k = g_count.fetch_add(1, std::memory_order_relaxed);
+        const long from = g_fail_from.load(std::memory_order_relaxed);
+        if (g_fail_one.load(std::memory_order_relaxed) ? k == from : k >= from) throw std::bad_alloc();
+    }
     if (void *p = std::malloc(bytes != 0 ? bytes : 1)) return p;
     throw std::bad_alloc();
 }
@@ -185,6 +190,66 @@ void sweep(const CscLower &A, const Control &c, bool used, bool tiled = false) {
     EXPECT_GT(failures, 0);
 }
 
+// The same for the allocations of a solve with a new workspace: the failure
+// leaves solve() as std::bad_alloc, also from a thread of the pool, and the
+// workspace then solves.
+void sweep_solve(const CscLower &A, const Control &c, int nrhs) {
+    Solver s;
+    Info info;
+    const auto ak = s.analyse(A, c, info);
+    ASSERT_NE(ak.get(), nullptr);
+    FactorKeep fk;
+    NumericWorkspace ws;
+    ASSERT_EQ(s.factor(*ak, A, c, info, fk, ws), FactorStatus::Success);
+
+    const auto n = static_cast<std::size_t>(A.n);
+    std::vector<double> b(n * static_cast<std::size_t>(nrhs));
+    for (std::size_t i = 0; i < b.size(); ++i) b[i] = std::sin(0.017 * static_cast<double>(i % n)) + 0.5;
+    std::vector<double> x = b;
+
+    long total = 0;
+    {
+        SolveWorkspace sws;
+        g_count.store(0);
+        g_fail_from.store(std::numeric_limits<long>::max());
+        g_armed.store(true);
+        const int rc = s.solve(fk, c, info, x.data(), static_cast<int>(n), nrhs, sws);
+        g_armed.store(false);
+        total = g_count.load();
+        ASSERT_EQ(rc, 0);
+        ASSERT_EQ(sws.pool != nullptr, c.num_threads > 1) << "premise: solved on the pool";
+    }
+
+    int failures = 0;
+    const long step = std::max<long>(1, total / 60);
+    for (const bool one : {false, true})
+        for (long k = 0; k < total; k += step) {
+            const std::string at = (one ? "allocation " : "allocations from ") + std::to_string(k) + " of " +
+                                   std::to_string(total) + (one ? " fails" : " fail");
+            SCOPED_TRACE(at.c_str());
+            SolveWorkspace sws;
+            x = b;
+            g_count.store(0);
+            g_fail_from.store(k);
+            g_fail_one.store(one);
+            g_armed.store(true);
+            try {
+                s.solve(fk, c, info, x.data(), static_cast<int>(n), nrhs, sws);
+            } catch (const std::bad_alloc &) {
+                ++failures;
+            }
+            g_armed.store(false);
+            g_fail_one.store(false);
+            x = b;
+            ASSERT_EQ(s.solve(fk, c, info, x.data(), static_cast<int>(n), nrhs, sws), 0);
+            for (int r = 0; r < nrhs; ++r) {
+                const auto col = x.begin() + static_cast<std::ptrdiff_t>(n) * r;
+                ASSERT_LT(residual(A, std::vector<double>(col, col + static_cast<std::ptrdiff_t>(n))), 1e-10);
+            }
+        }
+    EXPECT_GT(failures, 0);
+}
+
 } // namespace
 
 TEST(OutOfMemory, IndefiniteSerial) {
@@ -269,14 +334,17 @@ TEST(OutOfMemory, FactorStorage) {
     env("SMF_TEST_STORE_FAIL_RESERVE", "");
 }
 
-// A threaded solve takes its memory and its threads before it begins. Refused
-// at any point, it leaves the right-hand side as it was, and the workspace is
-// fit for the next solve.
-TEST(OutOfMemory, ThreadedSolve) {
+// A threaded solve that is refused memory or a thread, at any point: it throws
+// on the calling thread, and the workspace is fit for the next solve. With the
+// kernels of solve_kernels.hpp it takes all of it before it begins, so the
+// right-hand side is as it was. Without them (`kernels` false, or a processor
+// that has none) its threads take their scratch as they go.
+static void sweep_threaded_solve(bool kernels) {
     const CscLower A = opf_like_kkt(20000, 8000, 1);
     Control c = control(MatrixType::RealSymmetricIndefinite, 4, true);
     c.deterministic = false;
     c.solve_parallel_min_entries = 0;
+    c.small_solve_kernels = kernels;
     Control two = c;
     two.num_threads = 2;
     Solver s;
@@ -354,6 +422,14 @@ TEST(OutOfMemory, ThreadedSolve) {
         ASSERT_FALSE(solve(x, c, ws, kNever));
         EXPECT_LT(residual(A, x), 1e-10);
     }
+    if (!kernels) { EXPECT_FALSE(tree) << "premise: the solve without those kernels"; }
+}
+
+TEST(OutOfMemory, ThreadedSolve) {
+    for (const bool kernels : {true, false}) {
+        SCOPED_TRACE(kernels ? "solve kernels" : "without the solve kernels");
+        sweep_threaded_solve(kernels);
+    }
 }
 
 // The older tree-parallel engines (Control::tree_parallel).
@@ -391,4 +467,19 @@ TEST(OutOfMemory, StatusIsPerFactorization) {
     for (double &v : A.values) v = -v;
     EXPECT_EQ(s.factor(*ak, A, c, info, fk, ws), FactorStatus::NotPositiveDefinite);
     EXPECT_NE(info.status, ErrorCode::AllocationError);
+}
+
+// One right-hand side: the subtrees, then the top of the tree front by front.
+// Many: a block of columns per thread.
+TEST(OutOfMemory, Solve) {
+    const CscLower A = opf_like_kkt(20000, 8000, 1);
+    for (const int threads : {1, 8})
+        for (const int nrhs : {1, 32}) {
+            const std::string at = std::to_string(threads) + " threads, " + std::to_string(nrhs) + " right-hand sides";
+            SCOPED_TRACE(at.c_str());
+            Control c = control(MatrixType::RealSymmetricIndefinite, threads, true);
+            c.deterministic = false;  // that mode solves on one thread
+            c.solve_parallel_min_entries = 0;
+            sweep_solve(A, c, nrhs);
+        }
 }
