@@ -100,9 +100,13 @@ def ipopt_speedups(table, machine):
     return sorted(out, reverse=True)
 
 
+def geomean(values):
+    return math.exp(sum(map(math.log, values)) / len(values))
+
+
 def draw_ipopt(data, theme, path):
     faster = sum(s > 1 for s, _, _ in data)
-    twice = sum(s >= 2 for s, _, _ in data)
+    average = geomean([s for s, _, _ in data])
     c = Chart(theme, 470, 46, 14, 84, 118, (0, len(data)), (0.6, 100), ylog=True)
     pitch = c.x(1) - c.x(0)
     for v in (2, 5, 10, 20, 50, 100):
@@ -120,8 +124,8 @@ def draw_ipopt(data, theme, path):
         c.text(c.x(i + 0.5), c.bottom + 8, problem + ("*" if differs else ""), size=10.5, ha="right", rotation=90)
     c.text(c.x(0.84) + 6, c.y(data[0][0]) + 7, f"{data[0][0]:.0f}×", "ink", 13, bold=True)
     c.text(c.right - 2 - pitch, c.y(data[-1][0]) + 1, f"MA57 faster: {1 / data[-1][0]:.1f}×", "ink", 12, "right", True)
-    c.text(c.right, c.y(50) + 25, f"{twice} of {len(data)}", "ink", 30, "right", True)
-    c.text(c.right, c.y(20) + 16, "problems at least twice as fast", size=13, ha="right")
+    c.text(c.right, c.y(50) + 25, f"{average:.1f}× faster", "ink", 34, "right", True)
+    c.text(c.right, c.y(20) + 16, "on average (geometric mean)", size=13, ha="right")
     c.text(14, 458, "* the two runs differ by more than 10% in iterations, so part of the ratio is not the linear "
            "solver's speed", size=11.5)
     c.ax.set_xticks([])
@@ -210,7 +214,7 @@ def main():
     args = parser.parse_args()
     data = ipopt_speedups(args.ampl, "Core i9-12900K")
     print(f"IPOPT: {sum(s > 1 for s, _, _ in data)} of {len(data)} faster, {sum(s >= 2 for s, _, _ in data)} at "
-          f"least twice; median {data[len(data) // 2][0]:.2f}")
+          f"least twice; geometric mean {geomean([s for s, _, _ in data]):.2f}, median {data[len(data) // 2][0]:.2f}")
     for threads in (1, 8):
         ratios, total = profiles(args.broad, threads)
         print(f"{threads} thread(s), {total} systems: fastest / within 2x / within 5x / accurate")
