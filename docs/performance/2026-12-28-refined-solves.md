@@ -16,6 +16,15 @@ iteration rose by 3 to 7% on climb and solar problems, 16 to 21% on a point-mass
 2,000 points and 1.6 to 2.1 times on the flip at 5,000 points. There the iterations fell, but the median CPU time over
 144 starts was 22% higher than with 0.3.5. The 16 starts below were too few to see that.
 
+Their second test, on 4235c96, still had the refinement on. The time per iteration was 6 to 13% higher than with 0.3.5 on
+the climb, solar and point-mass problems, 25% higher on the flip at 2,000 points and 1.9 times as high at 5,000 points,
+where the total time came out about the same. That does not change the decision.
+
+In 0.3.6 the pivot search (#155) does on the flip what the refinement was for. Released wheels, option set to `yes`,
+12 starts at 5,000 points: a median of 188 iterations with 0.3.5 and 96 with 0.3.6, and 188 again with
+`SMF_PIVOT_SEARCH=off`. In a second run on the same 12 starts, `SMF_IPM_REFINE=auto` on top of 0.3.6 gave 101 iterations
+and 6.1 s of median CPU time, against 96 and 5.0 s without it.
+
 The scaling rules stay on because they remove most of the slow factorizations on the flip, and on 53 PGLib and
 Mittelmann models they change the total time by 0.2% at most. One of these models, `NARX_CFy`, failed more often with them.
 The cause was the pivot search, not the scaling, and is fixed (see "PGLib and Mittelmann models" below).
