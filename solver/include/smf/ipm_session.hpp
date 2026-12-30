@@ -309,7 +309,7 @@ class IpmSession {
   /// last factorization ran on several. factor() does so itself; a caller
   /// that prepares the values first can start it before that, so that waking
   /// the threads overlaps with its own work.
-  PoolHold hold_threads() const { return PoolHold(info_.threads_used > 1 ? nws_.pool : nullptr); }
+  PoolHold hold_threads() const { return PoolHold(factor_pool()); }
 
   /// The session's own values, in the order of analyse()'s pattern, for a
   /// caller that gathers them from elsewhere: it writes them here and hands
@@ -531,6 +531,12 @@ class IpmSession {
   std::unique_ptr<AnalysisKeep> ak_;
   FactorKeep fk_;
   NumericWorkspace nws_;
+  /// The pool the last factorization ran on; null when it ran on one thread
+  /// or the pool is gone.
+  std::shared_ptr<SolvePool> factor_pool() const {
+    const NumericWorkspace& ws = fk_.slack && nws_.slack_ws ? *nws_.slack_ws : nws_;
+    return info_.threads_used > 1 && ws.pool && ws.pool->size() == info_.threads_used ? ws.pool : nullptr;
+  }
   SolveWorkspace sws_;
   Info info_;
   Info solve_info_;
