@@ -694,6 +694,19 @@ TEST(TreeParallel, IdlePoolHoldsNoBlasThreads) {
     EXPECT_EQ(blas_threads_active(), before);
 }
 
+// Nor do workers that are starting or ending, which the caller does not wait
+// for: a front may be using all threads meanwhile.
+TEST(TreeParallel, StartingAndEndingWorkersCountNoBlasThreads) {
+    ASSERT_EQ(blas_threads_active(), 0);
+    const BlasThreadGuard all(8);
+    blas_threads_reset_peak();
+    for (int k = 0; k < 30; ++k) {
+        SolvePool pool(8);
+        if (k % 2 == 1) pool.run([](int) {}, /*workers_count_blas=*/false);
+    }
+    EXPECT_EQ(blas_threads_peak(), 8);
+}
+
 // The pool is recreated when the thread count changes.
 TEST(TreeParallel, PoolFollowsThreadCount) {
     const CscLower A = laplacian_2d(120);

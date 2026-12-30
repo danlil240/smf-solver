@@ -192,7 +192,10 @@ void SolvePool::wait_for_workers() {
 }
 
 void SolvePool::worker(int tid) {
-    // Kernels inside a parallel solve run on serial BLAS.
+    // Kernels inside a parallel solve run on serial BLAS. The caller does not
+    // wait for a worker that is still starting: until it is idle it counts
+    // nothing.
+    blas_pause_counting();
 #if (defined(SMF_USE_MKL) && SMF_USE_MKL) || (defined(SMF_HAS_ACCELERATE) && SMF_HAS_ACCELERATE)
     BlasSerialGuard serial_blas;
 #else
@@ -215,8 +218,12 @@ void SolvePool::worker(int tid) {
             // worker's thread, which must not happen while the caller may be
             // using BLAS threads.
             BlasIdleScope idle;
+            blas_resume_counting();
             for (;;) {
-                if (!wait_for_share(tid, signal_seen)) return;
+                if (!wait_for_share(tid, signal_seen)) {
+                    blas_pause_counting();
+                    return;
+                }
                 job = job_;
                 if (job_counts_blas_) break;
                 run_share(*job, tid);
