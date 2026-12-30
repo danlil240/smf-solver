@@ -9,6 +9,7 @@
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
 #include "smf/info.hpp"
+#include "smf/solve_pool.hpp"
 #include "smf/solver.hpp"
 #include "smf/workspace.hpp"
 
@@ -19,6 +20,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <new>
 #include <string>
@@ -265,6 +267,93 @@ TEST(OutOfMemory, FactorStorage) {
         EXPECT_GT(failures, 5);
     }
     env("SMF_TEST_STORE_FAIL_RESERVE", "");
+}
+
+// A threaded solve takes its memory and its threads before it begins. Refused
+// at any point, it leaves the right-hand side as it was, and the workspace is
+// fit for the next solve.
+TEST(OutOfMemory, ThreadedSolve) {
+    const CscLower A = opf_like_kkt(20000, 8000, 1);
+    Control c = control(MatrixType::RealSymmetricIndefinite, 4, true);
+    c.deterministic = false;
+    c.solve_parallel_min_entries = 0;
+    Control two = c;
+    two.num_threads = 2;
+    Solver s;
+    Info info;
+    const auto ak = s.analyse(A, c, info);
+    ASSERT_NE(ak.get(), nullptr);
+    FactorKeep fk;
+    NumericWorkspace nws;
+    ASSERT_EQ(s.factor(*ak, A, c, info, fk, nws), FactorStatus::Success);
+    ASSERT_GE(fk.solve_threads, 4) << "premise: a solve on several threads";
+    const std::size_t n = static_cast<std::size_t>(A.n);
+    std::vector<double> b(n);
+    for (std::size_t i = 0; i < n; ++i) b[i] = std::sin(0.017 * static_cast<double>(i)) + 0.5;  // residual()'s
+
+    // Whether tree_solve ran, and that it left its vectors as it needs them.
+    bool tree = false;
+    const auto check_updates = [&](const SolveWorkspace &ws) {
+        for (const auto &t : ws.threads)
+            if (const double *const u = t.updates.data()) {
+                tree = true;
+                EXPECT_EQ(std::count_if(u, u + n, [](double v) { return v != 0.0; }), 0);
+            }
+    };
+    // Whether the solve was refused.
+    const auto solve = [&](std::vector<double> &x, const Control &ctrl, SolveWorkspace &ws, long fail_from) {
+        bool refused = false;
+        g_count.store(0);
+        g_fail_from.store(fail_from);
+        g_armed.store(true);
+        int rc = 0;
+        try {
+            rc = s.solve(fk, ctrl, info, x.data(), static_cast<int>(n), 1, ws);
+        } catch (const std::exception &) {  // bad_alloc, or system_error for a thread
+            refused = true;
+        }
+        g_armed.store(false);
+        EXPECT_EQ(rc, 0);
+        return refused;
+    };
+    constexpr long kNever = std::numeric_limits<long>::max();
+    for (const bool used : {false, true}) {  // a workspace that has solved on fewer threads
+        SCOPED_TRACE(used ? "used workspace" : "new workspace");
+        int failures = 0;
+        for (long k = 0, total = 1; k < total; ++k) {
+            SCOPED_TRACE(("allocations fail from " + std::to_string(k)).c_str());
+            SolveWorkspace ws;
+            std::vector<double> x = b;
+            if (used) { ASSERT_FALSE(solve(x, two, ws, kNever)); }
+            x = b;
+            const bool refused = solve(x, c, ws, k);
+            check_updates(ws);
+            failures += refused;
+            if (refused && tree) { ASSERT_EQ(std::memcmp(x.data(), b.data(), n * sizeof(double)), 0); }
+            x = b;
+            ASSERT_FALSE(solve(x, c, ws, kNever));
+            check_updates(ws);
+            ASSERT_LT(residual(A, x), 1e-10);
+            if (k == 0) {  // how many there are
+                SolveWorkspace other;
+                x = b;
+                if (used) { ASSERT_FALSE(solve(x, two, other, kNever)); }
+                x = b;
+                ASSERT_FALSE(solve(x, c, other, kNever));
+                total = g_count.load();
+            }
+        }
+        EXPECT_GT(failures, 5);
+        SolveWorkspace ws;
+        std::vector<double> x = b;
+        SolvePool::set_test_refuse_threads(true);
+        EXPECT_TRUE(solve(x, c, ws, kNever));
+        SolvePool::set_test_refuse_threads(false);
+        if (tree) { EXPECT_EQ(std::memcmp(x.data(), b.data(), n * sizeof(double)), 0); }
+        x = b;
+        ASSERT_FALSE(solve(x, c, ws, kNever));
+        EXPECT_LT(residual(A, x), 1e-10);
+    }
 }
 
 // The older tree-parallel engines (Control::tree_parallel).

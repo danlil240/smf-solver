@@ -212,7 +212,7 @@ TEST(TreeSolve, DelaysOutOfSubtreesAndMappedFronts) {
       SCOPED_TRACE(std::to_string(threads) + " threads, factorization " + std::to_string(round));
       ASSERT_EQ(solver.factor(*ak, *A, ctrl, info, fk, nws), FactorStatus::Success);
       const int n = static_cast<int>(A->n);
-      if (round++ > 0) EXPECT_GT(info.small_mapped_fronts, 100);
+      if (round++ > 0) { EXPECT_GT(info.small_mapped_fronts, 100); }
       ASSERT_TRUE(tree_solve_supported(fk, n));
       // A task's unused D^-1 columns are those it delayed out of its subtree.
       const bool out = fk.dinv.size() > 3 * static_cast<std::size_t>(n);
@@ -329,20 +329,24 @@ TEST(TreeSolve, NonFiniteRightHandSideLeavesNothingBehind) {
   Control one = ctrl;
   one.num_threads = 1;
   const auto solve = [&](std::vector<double> &x, int threads) {
-    if (threads == 1)
+    if (threads == 1) {
       ASSERT_EQ(solver.solve(fk, one, info, x.data(), n, 1, sws), 0);
-    else
+    } else {
       tree_solve(fk, x.data(), n, threads, sws);
+    }
   };
-  std::vector<double> bad(static_cast<std::size_t>(n), 1.0), b(static_cast<std::size_t>(n), 1.0);
-  for (std::size_t i = 0; i < bad.size(); i += 97) bad[i] = std::nan("");
-  for (const int threads : {1, 2, 4})
-    for (int rep = 0; rep < 10; ++rep) {
+  const std::vector<double> b(static_cast<std::size_t>(n), 1.0);
+  for (const int threads : {1, 2, 4, 8})
+    for (int rep = 0; rep < 12; ++rep) {
       SCOPED_TRACE(std::to_string(threads) + " threads");
-      std::vector<double> x = bad;
+      const double values[] = {std::nan(""), HUGE_VAL, 1e308};  // the last one's solution overflows
+      std::vector<double> x = b;
+      for (std::size_t i = 0; i < x.size(); i += 97) x[i] = values[rep % 3];
       solve(x, threads);
       for (const auto &t : sws.threads)
-        if (const double *const u = t.updates.data()) ASSERT_EQ(std::count_if(u, u + n, [](double v) { return v != 0.0; }), 0);
+        if (const double *const u = t.updates.data()) {
+          ASSERT_EQ(std::count_if(u, u + n, [](double v) { return v != 0.0; }), 0);
+        }
       x = b;
       solve(x, threads);
       ASSERT_LT(bench::validate(A, b, x, 1).eta_inf, 1e-12);
