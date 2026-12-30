@@ -25,6 +25,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <numeric>
 #include <optional>
 #include <thread>
 #include <utility>
@@ -148,6 +149,19 @@ struct TreeParallelBuffers {
     bool priority_ok = false;
     bool priority_realized = false;  // built from realized front sizes
     double priority_total = 0.0;     // their realized total (0: symbolic)
+    // Where every front's solve step goes: the tasks' fronts task by task,
+    // each task's in postorder, then the top fronts in postorder (a
+    // topological order). Filled for the first tree-parallel factorization.
+    bool places_ok = false;
+    std::vector<std::size_t> task_step;  // per task: the fronts of the tasks before it
+    std::vector<LongInt> task_col;       // per task: their columns
+    LongInt task_cols = 0;               // the columns of all tasks' fronts,
+    LongInt all_cols = 0;                // and of all fronts
+    std::size_t top_begin = 0;           // the first top front's step
+    std::vector<Int> top_nodes;          // local index -> supernode
+    std::vector<Int> top_parent;         // local index -> its parent's (-1: a root)
+    std::vector<std::size_t> top_step;   // local index -> its step, from top_begin on
+    std::vector<Int> step_parent;        // the same tree over the top steps
   };
   Partition partition;
   // The tree walks of the thread plan and the partition (tree_view's
@@ -175,20 +189,16 @@ struct TreeParallelBuffers {
   std::shared_ptr<const std::vector<std::size_t>> post_pos;
   std::uint64_t post_pos_analysis = 0;
   // Control::cached_solve_layout: the last tree-parallel solve layout's top
-  // part (its nodes in postorder and tree), every front's solve step size
-  // (p, f) by supernode (the steps' order follows the threads' tasks, which
-  // varies), the top steps' rows, and what was derived from them. analysis 0:
-  // none. The sizes are kept as an order-independent 64-bit fingerprint of
-  // every (supernode, p, f) (cur_pf_hash: this factorization's): one
-  // comparison instead of an O(ns) array per factorization.
+  // tree, every front's solve step size (p, f), the top steps' rows, and what
+  // was derived from them. analysis 0: none. The sizes are kept as an
+  // order-independent 64-bit fingerprint of every (supernode, p, f)
+  // (FrontPass::pf_hash, summed): one comparison instead of an O(ns) array.
   struct SolveLayoutCache {
     std::uint64_t analysis = 0;
     int threads = 0;
     std::uint64_t gen = 0;
-    std::vector<Int> top_nodes;
     std::vector<Int> top_parent;
     std::uint64_t pf_hash = 0;
-    std::uint64_t cur_pf_hash = 0;
     std::vector<Int> top_rows;
     int solve_threads = 1;
     double solve_speedup = 1.0;
@@ -204,21 +214,22 @@ namespace {
 // the tree-parallel path runs one pass per thread over whole subtrees, then
 // the serial pass over the top of the tree.
 struct FrontPass {
-  FactorSlice<double> *fv;   // factor values; fronts are assembled in place here
-  FactorSlice<Int> *sri;     // solve row indices
-  std::vector<SolveStep> *steps;
-  std::vector<DiagSolveEntry> *diag;
+  FrontPass() {}  // user-provided: a vector of passes would zero the buffers below first
+  FactorSlice<double> *fv = nullptr;   // factor values; fronts are assembled in place here
+  FactorSlice<Int> *sri = nullptr;     // solve row indices
+  std::vector<SolveStep> *steps = nullptr;
+  std::vector<DiagSolveEntry> *diag = nullptr;
   // Tree-parallel only: (front, end offset in *diag) after each front this
   // pass factored, so the passes' D entries can be merged in elimination order.
   std::vector<std::pair<Int, std::size_t>> *diag_marks = nullptr;
-  std::vector<double> *cbv;  // contribution stack: packed lower blocks
-  std::vector<Int> *cbr;     // contribution stack: row ids
-  std::vector<Int> *rows;
-  std::vector<Int> *cmap;
+  std::vector<double> *cbv = nullptr;  // contribution stack: packed lower blocks
+  std::vector<Int> *cbr = nullptr;     // contribution stack: row ids
+  std::vector<Int> *rows = nullptr;
+  std::vector<Int> *cmap = nullptr;
   std::vector<AssemblyChild> asm_kids;  // parallel assembly: the children's blocks
-  std::vector<int8_t> *tags;
-  std::vector<double> *work;
-  Int *pos;                  // row -> front position, -1 between fronts
+  std::vector<int8_t> *tags = nullptr;
+  std::vector<double> *work = nullptr;
+  Int *pos = nullptr;        // row -> front position, -1 between fronts
   TileWorkspace *tiles = nullptr; // tile-task scratch (top of the tree only)
   std::size_t fo = 0, ro = 0, cv_top = 0, cr_top = 0;
   SerialFactorStats st;
@@ -226,6 +237,11 @@ struct FrontPass {
   // shared count (FactorContext::work_shared) already holds.
   long long work_counted = 0;
   int64_t growths = 0;
+  // Tree-parallel: over the fronts this pass factored, the sum of their size
+  // fingerprints (front_print), their pivots and the most of one front.
+  std::uint64_t pf_hash = 0;
+  LongInt pivots = 0;
+  int max_p = 0;
   // Small-front buffers (Control::small_front_kernels): a front of at most
   // kSmallFrontMax rows is assembled and factored in one of these, in the
   // small-front layout (ldlt_factor_small_front), and only its L columns are
@@ -244,6 +260,16 @@ struct FrontPass {
   SmallBuf sbuf[2];
 };
 
+// A front's size (p pivots of f rows) as 64 mixed bits: summed over the
+// fronts, a fingerprint that does not depend on which thread ran which.
+std::uint64_t front_print(Int s, int p, int f) {
+  std::uint64_t x = static_cast<std::uint64_t>(static_cast<std::uint32_t>(s)) * 0x9E3779B97F4A7C15ull ^
+                    (static_cast<std::uint64_t>(static_cast<std::uint32_t>(p)) << 32 | static_cast<std::uint32_t>(f));
+  x ^= x >> 31;
+  x *= 0xBF58476D1CE4E5B9ull;
+  x ^= x >> 29;
+  return x;
+}
 
 // The conditional early stop of a work-limited factorization
 // (EarlyWorkStop, Control::scale_on_delay_early_ratio), decided over the
@@ -1525,11 +1551,9 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
   };
   fkeep.factor_col_ptr.resize(ns + 1);
   if (!posdef) fkeep.pivot_types.resize(ns);
-  fkeep.solve_steps.clear();
   fkeep.inv_diag_offset.clear();  // new steps: no cached L11^-1 yet
   fkeep.dinv_offset.clear();      // nor a D^-1 (build_inverse_diag)
   fkeep.solve_small_fronts = false;
-  fkeep.solve_steps.reserve(ns);
   fkeep.solve_subtrees.clear();
   fkeep.solve_threads = 1;
   fkeep.solve_speedup = 1.0;
@@ -1556,6 +1580,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
 
   std::vector<FrontPass *> passes{&main};
   std::vector<int> front_pass(ns, 0);
+  std::uint64_t pf_hash = 0;  // tree-parallel: the sum of the fronts' front_print()
+  int max_p = 0;              // and the most pivots of one front
   std::vector<NodeBlock> node_blocks;
   ErrorCode status = ErrorCode::Success;
 
@@ -1726,6 +1752,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       pp.budget = budget;
       pp.front_costs = front_costs;
       pp.priority_ok = false;
+      pp.places_ok = false;
     }
     return &pp;
   };
@@ -1797,6 +1824,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     bind_store(threads);
   }
   if (threads <= 1) {
+    fkeep.solve_steps.clear();
+    fkeep.solve_steps.reserve(ns);
     // The serial pass's stack and scratch. The tree-parallel passes have
     // their own (TreeParallelBuffers::Thread), and resize() writes zeros to
     // every page, so these are sized only where they are used: on a large 3D
@@ -1892,6 +1921,98 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       P.tiles = &b.tiles;
       passes.push_back(&P);
     }
+    TreeParallelBuffers &tbuf = *ws.tree_par;
+    if (tbuf.post_pos_analysis != keep.serial || !tbuf.post_pos || tbuf.post_pos->size() != ns) {
+      auto at = std::make_shared<std::vector<std::size_t>>(ns, 0);
+      for (std::size_t k = 0; k < keep.postorder.size(); ++k)
+        (*at)[static_cast<std::size_t>(keep.postorder[k])] = k;
+      tbuf.post_pos = std::move(at);
+      tbuf.post_pos_analysis = keep.serial;
+    }
+    const std::vector<std::size_t> &post_pos = *tbuf.post_pos;
+    auto &places = tbuf.partition;
+    if (!places.places_ok) {
+      places.task_step.clear();
+      places.task_col.clear();
+      places.task_cols = 0;
+      places.top_begin = 0;
+      const auto width = [&keep](Int s) { return static_cast<LongInt>(keep.supernodes[static_cast<std::size_t>(s)].width()); };
+      for (const auto &[lo, hi] : subtrees) {
+        places.task_step.push_back(places.top_begin);
+        places.task_col.push_back(places.task_cols);
+        places.top_begin += hi - lo + 1;
+        for (std::size_t k = lo; k <= hi; ++k) places.task_cols += width(keep.postorder[k]);
+      }
+      places.all_cols = places.task_cols;
+      places.top_nodes.clear();
+      std::vector<Int> local(ns, -1);
+      for (std::size_t si = 0; si < ns; ++si) {
+        if (!top[si]) continue;
+        local[si] = static_cast<Int>(places.top_nodes.size());
+        places.top_nodes.push_back(static_cast<Int>(si));
+        places.all_cols += width(static_cast<Int>(si));
+      }
+      const std::size_t nt = places.top_nodes.size();
+      places.top_parent.assign(nt, -1);
+      places.top_step.assign(nt, 0);
+      places.step_parent.assign(nt, -1);
+      for (std::size_t k = 0, step = places.top_begin; k < keep.postorder.size(); ++k)
+        if (const Int l = local[static_cast<std::size_t>(keep.postorder[k])]; l >= 0)
+          places.top_step[static_cast<std::size_t>(l)] = step++;
+      for (std::size_t i = 0; i < nt; ++i) {
+        const Int par = keep.supernodes[static_cast<std::size_t>(places.top_nodes[i])].parent;
+        if (par < 0) continue;
+        const Int l = local[static_cast<std::size_t>(par)];
+        places.top_parent[i] = l;
+        if (l >= 0)
+          places.step_parent[places.top_step[i] - places.top_begin] =
+              static_cast<Int>(places.top_step[static_cast<std::size_t>(l)] - places.top_begin);
+      }
+      places.places_ok = true;
+    }
+    // Each front's solve step, its offsets and its D^-1 go to their final
+    // place as soon as the front is done, by the thread that has it in its
+    // cache: no pass over all fronts follows. Deterministic mode takes every
+    // front in postorder, the order of the serial factorization, and no
+    // parallel solve layout (the solve runs serially): the solve then does
+    // the same operations in the same order whatever the thread count.
+    fkeep.solve_steps.resize(ns);
+    const bool place_dinv = ctrl.parallel_dinv && ctrl.small_solve_kernels && fkeep.inline_d;
+    if (place_dinv) {
+      // A task eliminates at most its own columns, so its pivots go where its
+      // columns start; what it delays is counted in after phase 1.
+      fkeep.dinv.resize(3 * static_cast<std::size_t>(places.all_cols));
+      fkeep.dinv_kind.resize(static_cast<std::size_t>(places.all_cols));
+      fkeep.dinv_offset.resize(ns);
+    }
+    // The base of each pass's offsets, final unless a slice moves.
+    std::vector<LongInt> fbase0(static_cast<std::size_t>(threads), 0), rbase0(static_cast<std::size_t>(threads), 0);
+    if (in_place)
+      for (int t = 0; t < threads; ++t) {
+        fbase0[static_cast<std::size_t>(t)] = static_cast<LongInt>(fkeep.factor_values.slice_offset(t));
+        rbase0[static_cast<std::size_t>(t)] = static_cast<LongInt>(fkeep.solve_row_indices.slice_offset(t));
+      }
+    // Front s, just factored by pass t, as solve step `at`; its D^-1 from
+    // column `col` on. Returns its size.
+    const auto place_front = [&](FrontPass &P, int t, Int s, std::size_t at, const auto &col) -> SolveStep {
+      const std::size_t ti = static_cast<std::size_t>(t);
+      SolveStep step = P.steps->back();
+      P.steps->clear();
+      if (place_dinv) {
+        const LongInt c = col(step.p);
+        fkeep.dinv_offset[at] = c;
+        fill_front_dinv(P.fv->data() + step.factor_offset, step.p, step.f, fkeep.dinv.data() + 3 * c,
+                        fkeep.dinv_kind.data() + c);
+      }
+      P.pf_hash += front_print(s, step.p, step.f);
+      P.pivots += step.p;
+      P.max_p = std::max(P.max_p, step.p);
+      step.factor_offset += fbase0[ti];
+      step.row_offset += rbase0[ti];
+      fkeep.factor_col_ptr[static_cast<std::size_t>(s)] = step.factor_offset;
+      fkeep.solve_steps[at] = step;
+      return step;
+    };
     std::vector<NodeBlock> &blocks = ws.tree_par->node_blocks;
     if (blocks.size() != ns) blocks.resize(ns);
     std::atomic<long long> work_done{0};
@@ -1960,8 +2081,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
 
     // Phase 1: subtrees (budget regions, or partition_tasks' tasks of
     // merged subtrees), heaviest first, one thread each on serial BLAS.
-    // Each thread's step ranges per range become the solve's parallel
-    // layout.
+    // Each task's steps are one subtree range of the solve's parallel layout.
     st.threads_used = threads;
     using PhaseClock = std::chrono::steady_clock;
     const auto seconds_since = [](PhaseClock::time_point t) {
@@ -1991,8 +2111,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
              !claimed[i].exchange(true, std::memory_order_relaxed);
     };
     std::atomic<std::size_t> next{dealt};
-    std::vector<std::vector<std::pair<std::size_t, std::size_t>>> subtree_steps(
-        static_cast<std::size_t>(threads));
+    std::vector<double> task_entries(subtrees.size(), 0.0);  // stored entries of each task's fronts
     run_pool([&](int tid) {
       BlasSerialGuard serial_blas;
       FrontPass &P = tpass[static_cast<std::size_t>(tid)];
@@ -2009,7 +2128,9 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       }
       const auto run_task = [&](std::size_t i) {
         const auto [lo, hi] = subtrees[i];
-        const std::size_t first_step = P.steps->size();
+        LongInt col = places.task_col[i];
+        double entries = 0.0;
+        const auto take_cols = [&col](int p) { return std::exchange(col, col + p); };
         // Delay budget: each subtree from zero over its own postorder, so the
         // outcome does not depend on which thread takes it or when.
         BudgetState budget;
@@ -2027,13 +2148,16 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
             break;
           }
           P.diag_marks->emplace_back(keep.postorder[k], P.diag->size());
+          const SolveStep step = place_front(P, tid, keep.postorder[k],
+                                             det ? k : places.task_step[i] + (k - lo), take_cols);
+          entries += static_cast<double>(step.p) * step.f;
           if (armed) count_negatives(P.st.inertia.negative - neg0);
           if (work_armed) count_work(P, work_batch);
         }
         // The subtree root's end state, read by the top part after the join.
         if (budget_regions && complete)
           node_budget[static_cast<std::size_t>(keep.postorder[hi])] = budget;
-        subtree_steps[static_cast<std::size_t>(tid)].emplace_back(first_step, P.steps->size());
+        task_entries[i] = entries;
       };
       try {
         if (own < dealt && running() && claim(own)) run_task(own);
@@ -2058,9 +2182,15 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     phase_mark("mf_p2");
     phase_sum_discard();  // an earlier factorization that stopped before its flush
     const auto phase2_start = PhaseClock::now();
-    std::vector<std::size_t> phase1_steps(static_cast<std::size_t>(threads));
-    for (int t = 0; t < threads; ++t)
-      phase1_steps[static_cast<std::size_t>(t)] = tpass[static_cast<std::size_t>(t)].steps->size();
+    // The top fronts eliminate the columns the tasks left.
+    std::atomic<LongInt> top_col{places.task_cols};
+    if (place_dinv) {
+      LongInt end = places.task_cols + places.all_cols;
+      for (const FrontPass &P : tpass) end -= P.pivots;
+      fkeep.dinv.resize(3 * static_cast<std::size_t>(end));
+      fkeep.dinv_kind.resize(static_cast<std::size_t>(end));
+    }
+    const auto take_top_cols = [&top_col](int p) { return top_col.fetch_add(p, std::memory_order_relaxed); };
 
     // Phase 2: the top of the tree as a task DAG (TopScheduler). A node is
     // ready once its children are factored; ready nodes run concurrently
@@ -2073,18 +2203,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     // or wake-ups between threads.
     // Stacks are no longer popped (a worker's blocks are consumed out of
     // order).
-    std::vector<Int> top_nodes;            // local index -> supernode
-    std::vector<Int> top_local(ns, -1);    // supernode -> local index (-1: not top)
-    for (std::size_t si = 0; si < ns; ++si) {
-      if (!top[si]) continue;
-      top_local[si] = static_cast<Int>(top_nodes.size());
-      top_nodes.push_back(static_cast<Int>(si));
-    }
-    std::vector<Int> top_parent(top_nodes.size(), -1);
-    for (std::size_t i = 0; i < top_nodes.size(); ++i) {
-      const Int par = keep.supernodes[static_cast<std::size_t>(top_nodes[i])].parent;
-      if (par >= 0) top_parent[i] = top_local[static_cast<std::size_t>(par)];
-    }
+    const std::vector<Int> &top_nodes = places.top_nodes;
+    std::vector<Int> top_parent = places.top_parent;
     // Control::top_critical_shares: each top front's remaining path cost to
     // the root, f^2 p + c f^2 summed up the tree (realized sizes when the
     // previous factorization of this analysis left them), cached with the
@@ -2153,9 +2273,6 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       // with the room its fronts used still committed (FactorStore::trim).
       return Q.fv->capacity() > Q.fo ? Q.fv->capacity() - Q.fo : 0;
     };
-    // Each top front's pass and step index in it (by local index).
-    std::vector<int> top_pass(top_nodes.size(), 0);
-    std::vector<std::size_t> top_step(top_nodes.size(), 0);
     if (failed.load() == static_cast<int>(ErrorCode::Success) && !top_nodes.empty()) {
       run_pool([&](int tid) {
         // false stops every thread: an error here, or a stop raised by
@@ -2196,8 +2313,9 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
           }
           if (armed) count_negatives(P.st.inertia.negative - neg0);
           if (work_armed) count_work(P, work_batch);
-          top_pass[static_cast<std::size_t>(local)] = lane;
-          top_step[static_cast<std::size_t>(local)] = P.steps->size() - 1;
+          place_front(P, lane, s,
+                      det ? post_pos[static_cast<std::size_t>(s)] : places.top_step[static_cast<std::size_t>(local)],
+                      take_top_cols);
           ++P.st.top_part_fronts;
           P.diag_marks->emplace_back(s, P.diag->size());
           if (budget_regions) node_budget[static_cast<std::size_t>(s)] = top_state;
@@ -2220,19 +2338,6 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         });
       });
     }
-    // Top fronts in completion order, which is topological: the solve
-    // layout of the top part.
-    struct Done {
-      int pass = 0;
-      std::size_t step = 0;
-      Int node = -1;
-    };
-    std::vector<Done> done_order;
-    done_order.reserve(sched.completed().size());
-    for (const auto &c : sched.completed()) {
-      const std::size_t local = static_cast<std::size_t>(c.first);
-      done_order.push_back({top_pass[local], top_step[local], top_nodes[local]});
-    }
     st.top_part_queue_pops = sched.queue_pops();
     st.top_seconds = seconds_since(phase2_start);
     count_rest();
@@ -2240,6 +2345,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     st.parallel_subtrees = static_cast<int>(subtrees.size());
 
     if (status != ErrorCode::Success) {
+      fkeep.solve_steps.clear();
+      fkeep.dinv_offset.clear();
       // Partial counts (the threads are joined). A front never started
       // still has front_pass 0: the threads' passes are numbered from 1.
       for (int t = 0; t < threads; ++t) add_stats(st, tpass[static_cast<std::size_t>(t)].st);
@@ -2247,10 +2354,8 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         for (std::size_t si = 0; si < ns; ++si)
           if (front_pass[si] == 0) st.aborted_flops_skipped += predicted_front_flops(keep, si);
     } else {
-      // Phase 3: concatenate the per-thread factors (copied in parallel) and
-      // relocate offsets. Solve order: every subtree (each complete and
-      // independent), then the top in completion order, which is
-      // topological since a front starts only after its children finish.
+      // Phase 3: the per-thread factors as one store. Solve order: every
+      // subtree (each complete and independent), then the top in postorder.
       std::vector<std::size_t> fbase(static_cast<std::size_t>(threads) + 1, 0);
       std::vector<std::size_t> rbase(static_cast<std::size_t>(threads) + 1, 0);
       for (int t = 0; t < threads; ++t) {
@@ -2306,53 +2411,29 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         st.gather_seconds = seconds_since(phase3_start);
       }
       phase_mark("mf_gathered");
-      const auto relocated = [&](int t, SolveStep step) {
-        step.factor_offset += static_cast<LongInt>(fbase[static_cast<std::size_t>(t)]);
-        step.row_offset += static_cast<LongInt>(rbase[static_cast<std::size_t>(t)]);
-        return step;
-      };
-      TreeParallelBuffers &tbuf = *ws.tree_par;
-      if (tbuf.post_pos_analysis != keep.serial || !tbuf.post_pos || tbuf.post_pos->size() != ns) {
-        auto at = std::make_shared<std::vector<std::size_t>>(ns, 0);
-        for (std::size_t k = 0; k < keep.postorder.size(); ++k)
-          (*at)[static_cast<std::size_t>(keep.postorder[k])] = k;
-        tbuf.post_pos = std::move(at);
-        tbuf.post_pos_analysis = keep.serial;
-      }
-      const std::vector<std::size_t> &post_pos = *tbuf.post_pos;
+      // Offsets of a pass whose values ended up elsewhere than in its slice.
+      bool moved = false;
       for (int t = 0; t < threads; ++t) {
         const std::size_t ti = static_cast<std::size_t>(t);
-        const auto &steps = *tpass[ti].steps;
-        const auto base = static_cast<LongInt>(fkeep.solve_steps.size());
-        if (!det) {
-          for (const auto &[b, e] : subtree_steps[ti])
-            fkeep.solve_subtrees.emplace_back(base + static_cast<LongInt>(b),
-                                              base + static_cast<LongInt>(e));
-          for (std::size_t k = 0; k < phase1_steps[ti]; ++k)
-            fkeep.solve_steps.push_back(relocated(t, steps[k]));
-        }
+        moved = moved || static_cast<LongInt>(fbase[ti]) != fbase0[ti] || static_cast<LongInt>(rbase[ti]) != rbase0[ti];
         add_stats(st, tpass[ti].st);
         main.growths += tpass[ti].growths;
+        pf_hash += tpass[ti].pf_hash;
+        max_p = std::max(max_p, tpass[ti].max_p);
       }
-      if (ctrl.cached_solve_layout && !det) {
-        // Sum of a mixed hash per front: independent of which thread ran it.
-        std::uint64_t h = 0;
-        for (int t = 0; t < threads; ++t) {
-          const FrontPass &P = tpass[static_cast<std::size_t>(t)];
-          const auto &steps = *P.steps;
-          const auto &marks = *P.diag_marks;
-          for (std::size_t k = 0; k < marks.size() && k < steps.size(); ++k) {
-            std::uint64_t x = static_cast<std::uint64_t>(static_cast<std::uint32_t>(marks[k].first)) *
-                                  0x9E3779B97F4A7C15ull ^
-                              (static_cast<std::uint64_t>(static_cast<std::uint32_t>(steps[k].p)) << 32 |
-                               static_cast<std::uint32_t>(steps[k].f));
-            x ^= x >> 31;
-            x *= 0xBF58476D1CE4E5B9ull;
-            x ^= x >> 29;
-            h += x;
-          }
-        }
-        tbuf.layout.cur_pf_hash = h;
+      if (moved) {
+        const auto relocate = [&](Int s, std::size_t at) {
+          const std::size_t ti = static_cast<std::size_t>(front_pass[static_cast<std::size_t>(s)] - 1);
+          SolveStep &step = fkeep.solve_steps[at];
+          step.factor_offset += static_cast<LongInt>(fbase[ti]) - fbase0[ti];
+          step.row_offset += static_cast<LongInt>(rbase[ti]) - rbase0[ti];
+          fkeep.factor_col_ptr[static_cast<std::size_t>(s)] = step.factor_offset;
+        };
+        for (std::size_t i = 0; i < subtrees.size(); ++i)
+          for (std::size_t k = subtrees[i].first; k <= subtrees[i].second; ++k)
+            relocate(keep.postorder[k], det ? k : places.task_step[i] + (k - subtrees[i].first));
+        for (std::size_t i = 0; i < top_nodes.size(); ++i)
+          relocate(top_nodes[i], det ? post_pos[static_cast<std::size_t>(top_nodes[i])] : places.top_step[i]);
       }
       phase_mark("mf_steps");
       // D entries in elimination order: fronts by their position in the
@@ -2376,96 +2457,30 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
       merge.pending.store(true, std::memory_order_release);
       if (!ctrl.lazy_diag_entries) fkeep.diag();
       phase_mark("mf_diag");
-      if (det) {
-        // Deterministic mode: every front's solve step in postorder, the
-        // order of the serial factorization, and no parallel solve layout
-        // (the solve runs serially): the solve then does the same
-        // operations in the same order whatever the thread count. A pass's
-        // k-th step is the front of its k-th diag mark.
-        struct StepRef {
-          std::size_t post;
-          int pass;
-          std::size_t k;
-        };
-        std::vector<StepRef> refs;
-        refs.reserve(ns);
-        for (int t = 0; t < threads; ++t) {
-          const auto &marks = merge.marks[static_cast<std::size_t>(t)];
-          assert(marks.size() == tpass[static_cast<std::size_t>(t)].steps->size());
-          for (std::size_t k = 0; k < marks.size(); ++k)
-            refs.push_back({post_pos[static_cast<std::size_t>(marks[k].first)], t, k});
-        }
-        std::sort(refs.begin(), refs.end(),
-                  [](const StepRef &a, const StepRef &b) { return a.post < b.post; });
-        for (const StepRef &r : refs)
-          fkeep.solve_steps.push_back(
-              relocated(r.pass, (*tpass[static_cast<std::size_t>(r.pass)].steps)[r.k]));
-      } else {
-        fkeep.solve_top_begin = static_cast<LongInt>(fkeep.solve_steps.size());
+      if (!det) {
+        fkeep.solve_top_begin = static_cast<LongInt>(places.top_begin);
         // The solve takes subtrees in this order: heaviest (stored entries)
         // first, so the last ones to start are small.
-        {
-          std::vector<std::pair<double, std::pair<LongInt, LongInt>>> by_work;
-          by_work.reserve(fkeep.solve_subtrees.size());
-          for (const auto &r : fkeep.solve_subtrees) {
-            double w = 0.0;
-            for (LongInt k = r.first; k < r.second; ++k) {
-              const SolveStep &step = fkeep.solve_steps[static_cast<std::size_t>(k)];
-              w += static_cast<double>(step.p) * step.f;
-            }
-            by_work.push_back({w, r});
-          }
-          std::sort(by_work.begin(), by_work.end(),
-                    [](const auto &a, const auto &b) { return a.first > b.first; });
-          for (std::size_t i = 0; i < by_work.size(); ++i) fkeep.solve_subtrees[i] = by_work[i].second;
+        std::vector<std::size_t> by_entries(subtrees.size());
+        std::iota(by_entries.begin(), by_entries.end(), std::size_t{0});
+        std::sort(by_entries.begin(), by_entries.end(), [&](std::size_t a, std::size_t b) {
+          return task_entries[a] > task_entries[b] || (task_entries[a] == task_entries[b] && a < b);
+        });
+        for (const std::size_t i : by_entries) {
+          const auto first = static_cast<LongInt>(places.task_step[i]);
+          fkeep.solve_subtrees.emplace_back(
+              first, first + static_cast<LongInt>(subtrees[i].second - subtrees[i].first + 1));
         }
-        // Control::cached_solve_layout: the top steps in postorder (a
-        // topological order, like the completion order), so the top tree
-        // depends on the analysis and the partition alone.
-        if (ctrl.cached_solve_layout)
-          std::sort(done_order.begin(), done_order.end(), [&post_pos](const Done &a, const Done &b) {
-            return post_pos[static_cast<std::size_t>(a.node)] < post_pos[static_cast<std::size_t>(b.node)];
-          });
-        for (const Done &d : done_order)
-          fkeep.solve_steps.push_back(
-              relocated(d.pass, (*tpass[static_cast<std::size_t>(d.pass)].steps)[d.step]));
+        fkeep.solve_top_parent = places.step_parent;
         auto &lc = tbuf.layout;
-        bool top_tree_hit = false;
-        if (ctrl.cached_solve_layout) {
-          top_tree_hit = lc.analysis == keep.serial && lc.threads == threads &&
-                         lc.top_nodes.size() == done_order.size() &&
-                         std::equal(done_order.begin(), done_order.end(), lc.top_nodes.begin(),
-                                    [](const Done &d, Int node) { return d.node == node; });
-          if (top_tree_hit) {
-            fkeep.solve_top_parent = lc.top_parent;
-          } else {
-            lc.analysis = 0;
-            lc.rows_valid = false;
-          }
-        }
-        // Top-part tree over solve steps (parents are top nodes too).
-        if (!top_tree_hit) {
-          std::vector<Int> top_pos(ns, -1);
-          for (std::size_t i = 0; i < done_order.size(); ++i)
-            top_pos[static_cast<std::size_t>(done_order[i].node)] = static_cast<Int>(i);
-          fkeep.solve_top_parent.resize(done_order.size());
-          for (std::size_t i = 0; i < done_order.size(); ++i) {
-            const Int par = keep.supernodes[static_cast<std::size_t>(done_order[i].node)].parent;
-            fkeep.solve_top_parent[i] = par >= 0 ? top_pos[static_cast<std::size_t>(par)] : -1;
-          }
-          if (ctrl.cached_solve_layout) {
-            lc.analysis = keep.serial;
-            lc.threads = threads;
-            lc.top_nodes.resize(done_order.size());
-            for (std::size_t i = 0; i < done_order.size(); ++i) lc.top_nodes[i] = done_order[i].node;
-            lc.top_parent = fkeep.solve_top_parent;
-          }
+        if (lc.analysis != keep.serial || lc.threads != threads || lc.top_parent != places.step_parent) {
+          lc.analysis = ctrl.cached_solve_layout ? keep.serial : 0;
+          lc.threads = threads;
+          lc.top_parent = places.step_parent;
+          lc.rows_valid = false;
         }
       }
       phase_mark("mf_top");
-      for (std::size_t si = 0; si < ns; ++si)
-        fkeep.factor_col_ptr[si] +=
-            static_cast<LongInt>(fbase[static_cast<std::size_t>(front_pass[si] - 1)]);
     }
   }
 
@@ -2491,7 +2506,14 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     return status;
   }
   fkeep.factor_col_ptr[ns] = static_cast<LongInt>(main.fo);
-  if (front_costs || crit_shares) {
+  // The tree's cost in the fronts' realized sizes; the last one's stands when
+  // no size changed since.
+  const bool same_sizes = threads > 1 && ws.realized_print == pf_hash && ws.realized_analysis == keep.serial &&
+                          ws.realized_per_front_entry == ctrl.thread_cost_per_front_entry &&
+                          ws.realized_per_front == ctrl.thread_cost_per_front;
+  if ((front_costs || crit_shares) && same_sizes) {
+    ws.realized_valid = true;
+  } else if (front_costs || crit_shares) {
     // Priced as Control::thread_plan_front_costs prices (the same model with
     // front costs on), whichever of the two recorded the sizes.
     double total = 0.0;
@@ -2501,6 +2523,9 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
                ctrl.thread_cost_per_front_entry * f * f + ctrl.thread_cost_per_front;
     }
     ws.realized_total = total;
+    ws.realized_print = threads > 1 ? pf_hash : 0;
+    ws.realized_per_front_entry = ctrl.thread_cost_per_front_entry;
+    ws.realized_per_front = ctrl.thread_cost_per_front;
     ws.realized_analysis = keep.serial;
     ws.realized_valid = true;
   }
@@ -2518,7 +2543,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
   if (ctrl.cached_solve_layout && !fkeep.solve_subtrees.empty() && ws.tree_par &&
       ws.tree_par->layout.analysis == keep.serial && ws.tree_par->layout.rows_valid) {
     auto &lc = ws.tree_par->layout;
-    bool same = lc.pf_hash == lc.cur_pf_hash;
+    bool same = lc.pf_hash == pf_hash;
     std::size_t at = 0;
     for (std::size_t k = static_cast<std::size_t>(fkeep.solve_top_begin); same && k < fkeep.solve_steps.size(); ++k) {
       const SolveStep &step = fkeep.solve_steps[k];
@@ -2592,7 +2617,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     if (ctrl.cached_solve_layout && ws.tree_par && ws.tree_par->layout.analysis == keep.serial) {
       static std::atomic<std::uint64_t> next_gen{0};
       auto &lc = ws.tree_par->layout;
-      lc.pf_hash = lc.cur_pf_hash;
+      lc.pf_hash = pf_hash;
       lc.top_rows = fkeep.solve_top_rows;
       lc.solve_threads = fkeep.solve_threads;
       lc.solve_speedup = fkeep.solve_speedup;
@@ -2602,15 +2627,10 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
     }
     phase_mark("mf_toprows");
   }
-  if (ctrl.parallel_dinv && threads > 1) {
-    const RangeRunner run = [&](std::size_t n, const std::function<void(std::size_t, std::size_t)> &fn) {
-      parallel_ranges(ws, threads, n, 64, [&](int, std::size_t b, std::size_t e) { fn(b, e); });
-    };
-    finish_solve_layout(fkeep, ctrl.small_solve_kernels, run);
-  } else {
-    // The serial engine pushed its pivots and its solve steps front by front.
-    finish_solve_layout(fkeep, ctrl.small_solve_kernels, {}, threads <= 1);
-  }
+  if (threads > 1 && ctrl.parallel_dinv && ctrl.small_solve_kernels && fkeep.inline_d)
+    fkeep.solve_small_fronts = max_p < kInvDiagMinPivots;  // D^-1 is in place (place_front)
+  else  // the serial engine pushed its pivots and its solve steps front by front
+    finish_solve_layout(fkeep, ctrl.small_solve_kernels, threads <= 1);
   phase_mark("mf_ret");
   return ErrorCode::Success;
 }

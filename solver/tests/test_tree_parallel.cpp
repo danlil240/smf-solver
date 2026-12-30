@@ -1004,6 +1004,52 @@ TEST(TreeParallel, LayoutCacheReusedOnUnchangedSequence) {
     EXPECT_LT(e.resid, 1e-12);
 }
 
+// The threads write every front's solve step, offsets and D^-1 to a place that
+// the analysis fixes, whichever thread runs the front: the steps of two
+// factorizations are the same fronts in the same order, each front's columns
+// lie where factor_col_ptr says, and every pivot has its own D^-1.
+TEST(TreeParallel, FrontsWriteTheirStepsInPlace) {
+    for (const CscLower &A : {grid_kkt(200, 7), cascade_kkt(90, 300, 2.5, 1.5)}) {
+        Control c;
+        c.matrix_type = MatrixType::RealSymmetricIndefinite;
+        c.scaling = ScalingMethod::None;
+        c.scale_on_delay_ratio = -1.0;
+        c.num_threads = 8;
+        c.auto_threads = false;
+        Solver s;
+        Info i;
+        const auto ak = s.analyse(A, c, i);
+        ASSERT_NE(ak.get(), nullptr);
+        FactorKeep fk;
+        NumericWorkspace ws;
+        std::vector<std::vector<Int>> first;  // each step's rows
+        for (int k = 0; k < 4; ++k) {
+            ASSERT_EQ(s.factor(*ak, A, c, i, fk, ws), FactorStatus::Success);
+            ASSERT_GT(i.threads_used, 1) << "premise: tree-parallel";
+            ASSERT_EQ(fk.solve_steps.size(), ak->supernodes.size());
+            std::vector<std::vector<Int>> rows;
+            std::vector<LongInt> starts(fk.factor_col_ptr.begin(), fk.factor_col_ptr.end() - 1), offsets;
+            std::vector<char> seen(static_cast<std::size_t>(A.n), 0), taken(fk.dinv_kind.size(), 0);
+            for (std::size_t st = 0; st < fk.solve_steps.size(); ++st) {
+                const SolveStep &step = fk.solve_steps[st];
+                const Int *r = fk.solve_row_indices.data() + step.row_offset;
+                rows.emplace_back(r, r + step.f);
+                offsets.push_back(step.factor_offset);
+                for (int p = 0; p < step.p; ++p) {
+                    ASSERT_EQ(seen[static_cast<std::size_t>(r[p])]++, 0) << "row " << r[p] << " eliminated twice";
+                    ASSERT_EQ(taken[static_cast<std::size_t>(fk.dinv_offset[st]) + static_cast<std::size_t>(p)]++, 0);
+                }
+            }
+            EXPECT_EQ(std::count(seen.begin(), seen.end(), 1), A.n);
+            std::sort(starts.begin(), starts.end());
+            std::sort(offsets.begin(), offsets.end());
+            EXPECT_EQ(starts, offsets);
+            if (k == 0) first = rows;
+            else EXPECT_EQ(rows, first) << "factorization " << k;
+        }
+    }
+}
+
 TEST(TreeParallel, LayoutCacheRebuiltWhenDelaysMoveRows) {
     const CscLower V0 = cascade_kkt(90, 300, 2.5, 0.0);
     const CscLower V1 = cascade_kkt(90, 300, 2.5, 1.5);

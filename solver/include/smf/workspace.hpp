@@ -123,6 +123,11 @@ struct NumericWorkspace {
     double realized_total = 0.0;
     std::uint64_t realized_analysis = 0;
     bool realized_valid = false;
+    /// What realized_total was priced from: a fingerprint of the fronts' sizes
+    /// (tree-parallel; 0: none) and the two costs.
+    std::uint64_t realized_print = 0;
+    double realized_per_front_entry = 0.0;
+    double realized_per_front = 0.0;
 
     /// What a factorization reads off the assembly tree alone before its first
     /// front: the storage check, the delay-free front work, and the sizes the
