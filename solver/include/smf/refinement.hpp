@@ -118,7 +118,7 @@ bool cleaned_values(const AnalysisKeep &ak, std::span<const double> values, std:
 
 /// Both backward errors of one computed solution (definitions: refine()).
 struct BackwardError {
-    double eta_inf = 0.0;  ///< normwise
+    double eta_inf = 0.0;  ///< normwise; an upper bound when ||A||inf overflows
     double omega = 0.0;    ///< componentwise
     /// omega with the safeguard of Arioli, Demmel and Duff (1989) for rows
     /// whose denominator is roundoff itself: where (|A||x| + |b|)_i <=

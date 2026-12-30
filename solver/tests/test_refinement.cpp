@@ -282,6 +282,83 @@ TEST(Refinement, OverflowInALaterRowIsNotAccurate) {
     }
 }
 
+// ||A|| ||x|| + ||b|| overflows while every row stays finite. The normwise
+// error is still the one of the definition, not r / inf = 0. omega passes in
+// both systems, so only the normwise error can fail them.
+TEST(Refinement, LargeValuesDoNotHideTheNormwiseError) {
+    struct Case {
+        const char *name;
+        std::vector<Int> col_ptr, row_idx;
+        std::vector<double> values, b, x;
+        double eta_min, eta_max;
+    };
+    const Case cases[] = {
+        {"product", {0, 1, 2}, {0, 1}, {1e308, 1.0}, {5e307, 2.0}, {0.500000005, 2.0}, 1.999e-9, 2.001e-9},
+        // ||A|| = 2e308 is itself out of range: eta (2.5e-9) may come out larger.
+        {"norm", {0, 2, 3}, {0, 1, 1}, {1e308, 1e308, -1e308}, {2e307, 0.0}, {0.1 * (1.0 + 1e-8), 0.1}, 2.499e-9, 3e-9},
+    };
+    Control only;
+    only.refinement_max_iters = 0;
+    const FactorKeep none;
+    SolveWorkspace ws;
+    for (const Case &c : cases) {
+        SCOPED_TRACE(c.name);
+        CscLower A;
+        A.n = 2;
+        A.col_ptr = c.col_ptr;
+        A.row_idx = c.row_idx;
+        A.values = c.values;
+        const BackwardError e = backward_error(A, A.values, c.b, c.x, ws);
+        EXPECT_GT(e.eta_inf, c.eta_min);
+        EXPECT_LT(e.eta_inf, c.eta_max);
+        EXPECT_LE(e.omega, 1e-8);
+        for (int nrhs : {1, 2}) {
+            std::vector<double> b = c.b, x = c.x;
+            if (nrhs == 2) {
+                b.insert(b.end(), c.b.begin(), c.b.end());
+                x.insert(x.end(), c.x.begin(), c.x.end());
+            }
+            const RefinementResult rr = check_and_refine(A, A.values, none, only, b, x, nrhs, ws);
+            EXPECT_EQ(rr.status, ErrorCode::MaxIterations);
+            EXPECT_GT(rr.eta_inf, c.eta_min);
+            const RefinementResult ext = refine(A, none, only, b, x, nrhs, ws);
+            EXPECT_EQ(ext.status, ErrorCode::MaxIterations);
+            EXPECT_GT(ext.eta_inf, c.eta_min);
+        }
+        // With steps allowed the solution is repaired. (The second matrix has
+        // a pivot of -2e308.)
+        if (c.values.size() > 2) continue;
+        Factored f;
+        ASSERT_NO_FATAL_FAILURE(factor_indefinite(A, f));
+        std::vector<double> x = c.x;
+        const RefinementResult rr = check_and_refine(A, A.values, f.fk, f.ctrl, c.b, x, 1, ws);
+        EXPECT_EQ(rr.status, ErrorCode::Success);
+        EXPECT_GE(rr.iterations, 1);
+        EXPECT_LE(backward_error(A, A.values, c.b, x, ws).eta_inf, 1e-10);
+    }
+}
+
+// The safeguard excuses rows that are small next to ||A_i|| ||x|| + |b_i|.
+// When that sum overflows, no row is small next to it.
+TEST(Refinement, SafeguardDoesNotExcuseRowsByOverflow) {
+    CscLower A;
+    A.n = 2;
+    A.col_ptr = {0, 1, 2};
+    A.row_idx = {0, 1};
+    A.values = {1e308, 1.0};
+    const std::vector<double> b{5e307, 1.5};
+    std::vector<double> x{0.75, 1.5}; // x_0 = 0.5 is the solution
+    SolveWorkspace ws;
+    const BackwardError e = backward_error(A, A.values, b, x, ws);
+    EXPECT_NEAR(e.omega, 0.2, 1e-12);
+    EXPECT_EQ(e.omega_safeguarded, e.omega);
+    EXPECT_NEAR(e.eta_inf, 0.125, 1e-12);
+    Control only;
+    only.refinement_max_iters = 0;
+    const FactorKeep none;
+    EXPECT_EQ(check_and_refine(A, A.values, none, only, b, x, 1, ws).status, ErrorCode::MaxIterations);
+}
+
 // A row that holds only roundoff: b_i = 0, and x_i, exactly 0, came out as
 // 1e-17 next to entries of size 1. Its plain omega is 1, the safeguarded one
 // 1e-17, and there is nothing to refine. An error of 1e-6 in the same place

@@ -42,6 +42,19 @@ using CanonicalSymEntry = RefineEntry;
 constexpr double kTargetEtaInf = 1e-10;
 constexpr double kTargetOmega = 1e-8;
 
+// r_inf / (a_inf x_inf + b_inf) of finite norms, also where the denominator
+// overflows: r / inf = 0 would pass any solution.
+double normwise(double r_inf, double a_inf, double x_inf, double b_inf) noexcept {
+    const double den = a_inf * x_inf + b_inf;
+    if (std::isinf(den)) {
+        // Both sides times 2^-1026: no product overflows.
+        constexpr double s = 0x1p-512, t = 0x1p-514;
+        return r_inf * s * t / ((a_inf * s) * (x_inf * t) + b_inf * s * t);
+    }
+    if (den > 0.0) return r_inf / den;
+    return r_inf == 0.0 ? 0.0 : std::numeric_limits<double>::infinity();
+}
+
 bool compute_residual_and_backward_error(
     int n,
     int nrhs,
@@ -118,7 +131,12 @@ bool compute_residual_and_backward_error(
 
         const long double eta_denom = norm_A_inf * norm_x_inf + norm_b_inf;
         long double col_eta = 0.0L;
-        if (eta_denom > 0.0L) {
+        if (!std::isfinite(eta_denom)) {
+            // Only where long double is a double.
+            const long double a_inf = std::min<long double>(norm_A_inf, std::numeric_limits<double>::max());
+            col_eta = normwise(static_cast<double>(col_res_inf), static_cast<double>(a_inf),
+                               static_cast<double>(norm_x_inf), static_cast<double>(norm_b_inf));
+        } else if (eta_denom > 0.0L) {
             col_eta = col_res_inf / eta_denom;
         } else if (col_res_inf == 0.0L) {
             col_eta = 0.0L;
@@ -822,19 +840,14 @@ double norm_inf_fp64(int n, const Int *cp, const Int *ri, const double *v, std::
             if (ri[p] != j) sum[static_cast<std::size_t>(j)] += a;
         }
     }
-    return *std::max_element(sum.begin(), sum.end());
+    // A sum that overflows counts as the largest double, for normwise().
+    return std::min(*std::max_element(sum.begin(), sum.end()), std::numeric_limits<double>::max());
 }
 
 double max_abs(const double *v, int n) noexcept {
     double m = 0.0;
     for (int i = 0; i < n; ++i) m = std::max(m, std::fabs(v[i]));
     return m;
-}
-
-double normwise(double r_inf, double a_inf, double x_inf, double b_inf) noexcept {
-    const double den = a_inf * x_inf + b_inf;
-    if (den > 0.0) return r_inf / den;
-    return r_inf == 0.0 ? 0.0 : std::numeric_limits<double>::infinity();
 }
 
 // The componentwise error with the safeguard of Arioli, Demmel and Duff
@@ -852,7 +865,9 @@ double safeguarded_omega(int n, const double *b, double x_inf, const std::vector
         double den = rd[2 * i + 1];
         const double b_i = std::fabs(b[i]);
         const double reach = row_sum[i] * x_inf;
-        if (den <= tau * (reach + b_i) && std::isfinite(reach)) den = std::max(den, (den - b_i) + reach);
+        const double wide = (den - b_i) + reach;
+        // Where a sum overflows the row is not excused.
+        if (den <= tau * (reach + b_i) && std::isfinite(reach + b_i) && std::isfinite(wide)) den = std::max(den, wide);
         omega = std::max(omega, r / den);
     }
     return omega;
