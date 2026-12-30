@@ -56,7 +56,7 @@ Front random_front(int p, int q, std::mt19937 &rng) {
   return F;
 }
 
-double entry(const Front &F, int i, int j) { return F.L[static_cast<std::size_t>(j) * static_cast<std::size_t>(F.f) + static_cast<std::size_t>(i)]; }
+[[maybe_unused]] double entry(const Front &F, int i, int j) { return F.L[static_cast<std::size_t>(j) * static_cast<std::size_t>(F.f) + static_cast<std::size_t>(i)]; }
 
 // Sizes on both sides of every branch: 1 to 4 pivots in registers, wider
 // fronts four columns at a time with 0 to 3 left, rows modulo 8.
