@@ -1054,11 +1054,13 @@ static bool factor_slack(const Solver &solver, const AnalysisKeep &ak, std::vect
   rc.slack_elimination = SlackElimination::Off;
   if (!ws.slack_ws) ws.slack_ws = std::make_shared<NumericWorkspace>();
   const Info before = info;
-  // One pool for both workspaces: ws.pool is the one the last factorization
-  // ran on, whichever matrix that factored.
-  ws.slack_ws->pool = std::move(ws.pool);
-  st = solver.factor(*plan.reduced, std::span<const double>(ws.slack_values), rc, info, fkeep, *ws.slack_ws);
-  ws.pool = std::move(ws.slack_ws->pool);
+  // One pool for both workspaces while both matrices take the same number of
+  // threads, else each keeps its own (ensure_pool() replaces only the pointer
+  // of the workspace that factors).
+  NumericWorkspace &rws = *ws.slack_ws;
+  if (!rws.pool) rws.pool = ws.pool;
+  st = solver.factor(*plan.reduced, std::span<const double>(ws.slack_values), rc, info, fkeep, rws);
+  if (!ws.pool) ws.pool = rws.pool;
   // The full matrix needs more memory still.
   if (st != FactorStatus::Success && info.status == ErrorCode::AllocationError) return true;
   // Only a clean factorization of the reduced matrix stands: the pairs'
@@ -1520,7 +1522,11 @@ int solve_core(const FactorKeep &fkeep, const Control &ctrl, Info &info,
     info.status = ErrorCode::WorkLimitExceeded;
     return static_cast<int>(ErrorCode::WorkLimitExceeded);
   }
-  if (fkeep.status != FactorStatus::Success && !ctrl.continue_on_singular) {
+  // continue_on_singular: with a finished factor that has zero pivots. One
+  // that stopped with an error (scaling, not positive definite) has no values,
+  // and may still have the steps and scale of an earlier factorization.
+  if (fkeep.status != FactorStatus::Success &&
+      (!ctrl.continue_on_singular || fkeep.factor_values.empty())) {
     info.status = (fkeep.status == FactorStatus::NotPositiveDefinite)
                       ? ErrorCode::NotPositiveDefinite
                       : ErrorCode::SingularMatrix;
@@ -1547,7 +1553,7 @@ int solve_core(const FactorKeep &fkeep, const Control &ctrl, Info &info,
     std::atomic<ErrorCode> status{ErrorCode::Success};
     {
       BlasSerialGuard serial_blas;  // the caller is thread 0
-      pool.run([&](int tid) {
+      run_may_throw(pool, [&](int tid) {
         if (tid >= workers) return;
         SolveWorkspace &own = ws.column_ws[static_cast<std::size_t>(tid)];
         for (int k; (k = next.fetch_add(1, std::memory_order_relaxed)) < blocks;) {
@@ -1970,7 +1976,8 @@ int slack_solve(const FactorKeep &fkeep, const Control &ctrl, Info &info, double
   // The right-hand sides back for the full factor's solve, unless its status
   // check will refuse it (then the refined solution stays in b).
   const bool proceeds = full->status == FactorStatus::Success ||
-                        (full->status != FactorStatus::MaxPivotDelays && ctrl.continue_on_singular);
+                        (full->status != FactorStatus::MaxPivotDelays && ctrl.continue_on_singular &&
+                         !full->factor_values.empty());
   if (proceeds)
     for (int j = 0; j < nrhs; ++j)
       std::copy_n(ws.slack_b.data() + static_cast<std::ptrdiff_t>(j) * n, n, b + static_cast<std::ptrdiff_t>(j) * ldb);

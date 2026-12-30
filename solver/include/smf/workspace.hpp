@@ -79,7 +79,7 @@ struct SmallFrontMaps;      // small_front_maps.hpp
 
 struct NumericWorkspace {
     /// Slack-pair elimination: the reduced matrix's workspace, and its values.
-    /// It has the pool only while that matrix is factored.
+    /// Its pool is this one's while both factor on the same number of threads.
     std::shared_ptr<NumericWorkspace> slack_ws;
     std::vector<double> slack_values;
     std::vector<double> clean_values;

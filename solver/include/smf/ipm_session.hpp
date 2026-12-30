@@ -266,7 +266,12 @@ struct IpmStats {
 ///  - in the factorization after one the caller did not solve with: an
 ///    inaccurate factor can have the wrong inertia, which refused it;
 ///  - in all later ones once the caller raised Control::pivot_u above the
-///    history's first value, or Feature 5 did.
+///    history's first value, or Feature 5 did;
+///  - in every one on an ordering that Feature 8 adopted, in a later history
+///    on the kept analysis (restart()) too. That ordering puts a variable and
+///    its constraint next to each other, and where the first ordering delayed
+///    the variable's tiny pivot, a loose threshold can now take it alone. The
+///    search finds the pair, at about no extra time there.
 ///
 /// Feature 8, IpmControl::rescue_ordering: the choice between the base
 /// ordering and the matching ordering, made again from the work done. The
@@ -309,7 +314,7 @@ class IpmSession {
   /// last factorization ran on several. factor() does so itself; a caller
   /// that prepares the values first can start it before that, so that waking
   /// the threads overlaps with its own work.
-  PoolHold hold_threads() const { return PoolHold(info_.threads_used > 1 ? nws_.pool : nullptr); }
+  PoolHold hold_threads() const { return PoolHold(factor_pool()); }
 
   /// The session's own values, in the order of analyse()'s pattern, for a
   /// caller that gathers them from elsewhere: it writes them here and hands
@@ -436,6 +441,7 @@ class IpmSession {
   double ordering_flops_ = 0.0;        // predicted flops of the last one rejected
   double work_flops_ = 0.0;            // actual flops of the history's factorizations
   int work_factors_ = 0;               // and their number
+  std::uint64_t reordered_serial_ = 0; // AnalysisKeep::serial of the ordering last adopted; 0: none
   std::uint64_t free_serial_ = 0;      // AnalysisKeep::serial that the next two belong to; 0: none
   double free_work_ = 0.0;             // its delay-free front work
   double free_flops_ = 0.0;            // and kernel flops
@@ -531,6 +537,12 @@ class IpmSession {
   std::unique_ptr<AnalysisKeep> ak_;
   FactorKeep fk_;
   NumericWorkspace nws_;
+  /// The pool the last factorization ran on; null when it ran on one thread
+  /// or the pool is gone.
+  std::shared_ptr<SolvePool> factor_pool() const {
+    const NumericWorkspace& ws = fk_.slack && nws_.slack_ws ? *nws_.slack_ws : nws_;
+    return info_.threads_used > 1 && ws.pool && ws.pool->size() == info_.threads_used ? ws.pool : nullptr;
+  }
   SolveWorkspace sws_;
   Info info_;
   Info solve_info_;

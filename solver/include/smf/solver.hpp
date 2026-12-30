@@ -102,6 +102,9 @@ public:
   /// @param nrhs   number of right-hand sides
   /// @param job    SolveJob::Full (default) or partial
   /// @returns 0 on success
+  /// Out of memory: throws std::bad_alloc, or std::system_error when a
+  /// thread cannot be started. b is then undefined; fkeep and the workspace
+  /// can be used again.
   int solve(const FactorKeep &fkeep, const Control &ctrl, Info &info, double *b,
             int n, int nrhs = 1, SolveJob job = SolveJob::Full) const;
 
