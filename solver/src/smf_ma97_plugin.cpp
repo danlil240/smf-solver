@@ -586,6 +586,7 @@ static std::string analyse_options(const ma97_control_d* ctrl, int base, const s
     smf::append_option(s, ipm.refine);
     smf::append_option(s, ipm.rescue_scaling);
     smf::append_option(s, ipm.search_on_demand);
+    smf::append_option(s, ipm.rescue_ordering);
     return s;
 }
 
@@ -988,14 +989,16 @@ extern "C"
         // ra=tried/adopted/reverted: the session's re-analysis counts, tried
         // and adopted including this factorization, reverted as of its start,
         // so adopted > reverted exactly when it ran on a re-analysed order
-        // (a probation factor that is then reverted included).
+        // (a probation factor that is then reverted included). ro: the same for
+        // the matching ordering (IpmControl::rescue_ordering), reverts as of
+        // its end.
         if (g_stats.trace)
         {
             const smf::IpmStats& ist = session.stats();
             std::fprintf(stderr,
                          "[smf_ma97] factor %ld: corr=%d delays=%d static=%d pos=%d neg=%d zero=%d L=%lld t=%.6f "
                          "scaling=%d scale=%s u=%.1e ordering=%d(req %d) nemin=%d two=%d abort=%d flops=%.6e "
-                         "skipped=%.6e work=%.2f(prev %.2f) ra=%d/%d/%d\n",
+                         "skipped=%.6e work=%.2f(prev %.2f) ra=%d/%d/%d ro=%d/%d/%d\n",
                          state.last_factor_id, state.last_call_was_factor ? 1 : 0, si.delayed_pivots,
                          si.static_pivots, num_pos, num_neg,
                          num_zero, static_cast<long long>(si.actual_factor_entries),
@@ -1008,7 +1011,8 @@ extern "C"
                          si.two_by_two_pivots,
                          aborted ? 1 : 0, si.actual_flops, aborted ? si.aborted_flops_skipped : 0.0,
                          state.cascade.last_work_ratio, work_ratio_before,
-                         ist.reanalyses_tried, ist.reanalyses_adopted, reverted_before);
+                         ist.reanalyses_tried, ist.reanalyses_adopted, reverted_before,
+                         ist.orderings_tried, ist.orderings_adopted, ist.orderings_reverted);
         }
         state.last_call_was_factor = true;
 

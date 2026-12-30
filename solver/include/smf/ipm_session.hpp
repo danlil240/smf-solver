@@ -72,6 +72,12 @@ struct IpmControl {
   // vouch for the solves itself; see IpmSession. False: every factorization
   // uses the value it was given.
   bool       search_on_demand       = false;
+  // Feature 8, the matching ordering after all where the delays of the kept
+  // one cost more than it would; see IpmSession.
+  bool       rescue_ordering        = false;
+  double     rescue_ordering_work   = 4.0;   // front work over the delay-free work that asks for it
+  double     rescue_ordering_mean   = 2.0;   // and the mean flops so far, over the delay-free ones
+  double     rescue_ordering_flops  = 0.8;   // adopt only if predicted flops <= ratio * that mean
 };
 
 enum class IpmFactorStatus { Ok, WrongInertia, Singular, Error };
@@ -102,6 +108,8 @@ struct IpmStats {
   int cascade_rescued = 0;         // 1 when that gave a factor
   // Feature 7.
   int searched = 0;                // factorizations that looked for better pivots (all without search_on_demand)
+  // Feature 8 (its time counts in reanalyse_seconds).
+  int orderings_tried = 0, orderings_adopted = 0, orderings_reverted = 0;
 };
 
 /// One KKT pattern factorized repeatedly by an interior-point method.
@@ -258,6 +266,23 @@ struct IpmStats {
 ///    inaccurate factor can have the wrong inertia, which refused it;
 ///  - in all later ones once the caller raised Control::pivot_u above the
 ///    history's first value, or Feature 5 did.
+///
+/// Feature 8, IpmControl::rescue_ordering: the choice between the base
+/// ordering and the matching ordering, made again from the work done. The
+/// analysis skips the matching ordering (Control::skip_trial_gate) or rejects
+/// it on predicted flops (AnalysisKeep::matching_rejected), and a prediction
+/// knows nothing of delayed pivots: these can make the base ordering's factor
+/// many times as dear. After a factorization whose front work reaches
+/// rescue_ordering_work times the delay-free one, and once the history's
+/// factorizations took rescue_ordering_mean times the delay-free flops on
+/// average, the next factor() analyses its values with the matching ordering.
+/// That is adopted if its predicted flops (counted as for Feature 2) are at
+/// most rescue_ordering_flops times that average. A few dear factorizations
+/// among many cheap ones thus neither change the ordering nor pay for the
+/// analysis. After a rejection the next try waits until the average has grown
+/// enough, and there are at most kOrderingTries. An adopted ordering is on
+/// probation like Feature 2's: it is reverted, for good, if its first
+/// complete factorization delays more pivots than the one that asked for it.
 class IpmSession {
  public:
   /// Store the pattern (lower CSC; its own values are ignored) and start a
@@ -376,6 +401,25 @@ class IpmSession {
   void consider_reanalysis();
   // At the start of factor(): carry out a pending revert or re-analysis.
   void prepare_analysis();
+  // Make `nak` the current analysis, on probation: its first complete
+  // factorization may delay at most `delays` pivots.
+  void adopt_analysis(std::unique_ptr<AnalysisKeep> nak, const Info& ainfo, int delays);
+  // Feature 8. After a factorization that ran: count its work and arm the
+  // matching ordering for the next factor(). prepare_ordering: analyse with
+  // it; true when it is adopted.
+  static constexpr int kOrderingTries = 2;
+  void consider_ordering();
+  bool prepare_ordering();
+  void reset_ordering();
+  bool ordering_armed_ = false;
+  bool ordering_probation_ = false;    // the analysis on probation is Feature 8's
+  int ordering_delays_ = 0;            // delays of the factorization that armed it
+  double ordering_flops_ = 0.0;        // predicted flops of the last one rejected
+  double work_flops_ = 0.0;            // actual flops of the history's factorizations
+  int work_factors_ = 0;               // and their number
+  std::uint64_t free_serial_ = 0;      // AnalysisKeep::serial that the next two belong to; 0: none
+  double free_work_ = 0.0;             // its delay-free front work
+  double free_flops_ = 0.0;            // and kernel flops
   // Free prev_ak_ after a passed probation (kept if fk_ still points at it).
   void drop_previous_analysis();
   // Copy input values (input entry order) into mat_ (through entry_map_).

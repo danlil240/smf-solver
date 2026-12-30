@@ -49,6 +49,7 @@ Plugin settings come from environment variables, each read once per process:
 | `SMF_IPM_SCALAR=1` | Shifted scalar factorization for small, very sparse problems, see below |
 | `SMF_IPM_REFINE` | Refined solves, see below. Default `off`; `auto`: when IPOPT does not refine them (`fast_step_computation=yes`); `on`: always |
 | `SMF_IPM_RESCALE` | `off`: no extra scaling when pivoting breaks down, see below. On by default |
+| `SMF_IPM_REORDER` | `off`: keep the first ordering when delayed pivots multiply the work, see below. On by default |
 | `SMF_PLUGIN_STATS=1` | Call statistics on stderr (`2`: one line per factorization) |
 | `SMF_PLUGIN_CASCADE_STOP` | A factorization whose delayed pivots would take its work past this many times the work without them (and past 1e11) stops and is reported to IPOPT as singular, so IPOPT shifts the matrix. Default 32; `off`: never stop |
 | `SMF_ANALYSIS_CACHE=0` | No analysis cache, see below (`k`: keep at most `k` analyses; default 4) |
@@ -111,7 +112,11 @@ On a badly scaled system, very many pivots can fail the threshold test. The fact
 - When IPOPT raises the pivot threshold (after a refinement that failed, for example), the plugin adds equilibration scaling.
 - A factorization that is stopped is tried once more with that scaling before it is reported as singular. If that works, the rest of the solve keeps the scaling.
 
-`SMF_IPM_RESCALE=off` turns both off. This section and the one above apply to the MA97 plugin, not to the native interface (`linear_solver=smf`).
+`SMF_IPM_RESCALE=off` turns both off.
+
+A milder form of the same trouble only costs time: the factorizations succeed, but delayed pivots make them several times as much work as the analysis predicted. When that is so on average (at least twice the predicted flops) and in the last factorization (at least four times the predicted work), the plugin analyses the matrix once more with an ordering that keeps matched pivot pairs together, and switches to it if it is cheaper than the factorizations so far. On the control problem `cont5_2_4_l` this takes IPOPT from 20 s to 4.4 s (1 thread, medians of 4 runs). Where the delays end by themselves after a few factorizations it saves little, and with 8 threads the new ordering can then be the slower one: 8% more factorization time on `ex4_2_160`. `SMF_IPM_REORDER=off` turns it off.
+
+This section and the one above apply to the MA97 plugin, not to the native interface (`linear_solver=smf`).
 
 ## Run-to-run differences
 
