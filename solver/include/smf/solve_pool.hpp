@@ -83,6 +83,9 @@ public:
     /// Tests: called by worker t between its look at a share that is still
     /// open and its try to take it (null: nothing).
     static void set_test_before_take(void (*hook)(int t));
+    /// Tests: while on, a new pool gets no thread, as when the system refuses
+    /// one (std::system_error).
+    static void set_test_refuse_threads(bool on);
 
 private:
     /// What a worker shares with the caller, on its own cache lines.

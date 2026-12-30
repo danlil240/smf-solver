@@ -320,7 +320,7 @@ class IpmSession {
   }
   /// to[k] = values[from[k]] for the caller above, on the factorization's
   /// threads when the last one ran on several and the matrix is large
-  /// (Control::parallel_value_prep).
+  /// (Control::parallel_value_prep). Starts no thread and does not throw.
   void gather_values(const double* values, std::span<const int> from, std::span<double> to);
 
   /// Free the factor and the workspaces (they grow again at the next

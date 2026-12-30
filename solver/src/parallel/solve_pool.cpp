@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <exception>
+#include <system_error>
 
 namespace smf {
 
@@ -18,6 +19,7 @@ inline void cpu_relax() { solve_pool_relax(); }
 
 std::atomic<long long> g_threads_started{0};
 std::atomic<void (*)(int)> g_test_before_take{nullptr};
+std::atomic<bool> g_test_refuse_threads{false};
 
 // Runs one thread's share of a job. A job that can fail catches its own
 // exceptions (the factorization's do) and tells the other threads. One that
@@ -86,6 +88,7 @@ bool SolvePool::take(int tid, bool by_worker) {
 }
 
 void SolvePool::set_test_before_take(void (*hook)(int)) { g_test_before_take.store(hook); }
+void SolvePool::set_test_refuse_threads(bool on) { g_test_refuse_threads.store(on); }
 
 // Until the worker has taken its share of a job: polls, then sleeps. A signal
 // without a share for it (hold(), or a job whose caller has run the share
@@ -123,6 +126,8 @@ SolvePool::SolvePool(int threads) {
     workers_.reserve(static_cast<std::size_t>(extra_));
     try {
         for (int t = 1; t <= extra_; ++t) {
+            if (g_test_refuse_threads.load(std::memory_order_relaxed))
+                throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
             workers_.emplace_back(&SolvePool::worker, this, t);
             g_threads_started.fetch_add(1, std::memory_order_relaxed);
         }

@@ -260,12 +260,17 @@ std::size_t IpmSession::memory_bytes() const {
 }
 
 void IpmSession::gather_values(const double* values, std::span<const int> from, std::span<double> to) {
-  const int threads = ctrl_.parallel_value_prep && from.size() >= ctrl_.parallel_value_prep_min_entries
-                          ? info_.threads_used
-                          : 1;
-  parallel_ranges(nws_, threads, from.size(), 0, [&](int, std::size_t b, std::size_t e) {
+  const auto copy = [&](int, std::size_t b, std::size_t e) {
     for (std::size_t k = b; k < e; ++k) to[k] = values[static_cast<std::size_t>(from[k])];
-  });
+  };
+  // Only threads that are there: the system may refuse a new one, and the
+  // caller may be a C function, which no exception may leave.
+  SolvePool* const pool = nws_.pool.get();
+  if (pool != nullptr && pool->size() == info_.threads_used && ctrl_.parallel_value_prep &&
+      from.size() >= ctrl_.parallel_value_prep_min_entries)
+    parallel_ranges(*pool, from.size(), copy);
+  else
+    copy(0, 0, from.size());
 }
 
 void IpmSession::load_values(std::span<const double> values) {

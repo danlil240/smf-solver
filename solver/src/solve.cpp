@@ -1053,7 +1053,11 @@ static bool factor_slack(const Solver &solver, const AnalysisKeep &ak, std::vect
   rc.slack_elimination = SlackElimination::Off;
   if (!ws.slack_ws) ws.slack_ws = std::make_shared<NumericWorkspace>();
   const Info before = info;
+  // One pool for both workspaces: ws.pool is the one the last factorization
+  // ran on, whichever matrix that factored.
+  ws.slack_ws->pool = std::move(ws.pool);
   st = solver.factor(*plan.reduced, std::span<const double>(ws.slack_values), rc, info, fkeep, *ws.slack_ws);
+  ws.pool = std::move(ws.slack_ws->pool);
   // The full matrix needs more memory still.
   if (st != FactorStatus::Success && info.status == ErrorCode::AllocationError) return true;
   // Only a clean factorization of the reduced matrix stands: the pairs'
