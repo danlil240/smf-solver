@@ -228,8 +228,10 @@ SMF_SOLVE_INLINE void sub_products(const double *l, std::ptrdiff_t f, const doub
     const __m256d t = _mm256_loadu_pd(w);
     for (int j = 0; j < C; ++j) a[j] = _mm256_fmadd_pd(_mm256_loadu_pd(l + j * f), t, a[j]);
   }
+  // Of w too only the m entries: past them it has what an earlier front or
+  // solve left, and zero times a value that is not finite is not zero.
   const __m256i mask = lanes(m);
-  const __m256d t = _mm256_loadu_pd(w);
+  const __m256d t = _mm256_maskload_pd(w, mask);
   for (int j = 0; j < C; ++j) a[j] = _mm256_fmadd_pd(_mm256_maskload_pd(l + j * f, mask), t, a[j]);
   alignas(32) double s[4];
   _mm256_store_pd(s, sums(a));
