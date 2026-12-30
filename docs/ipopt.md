@@ -99,7 +99,8 @@ At IPOPT's pivot threshold (1e-8) a factorization may take a pivot that costs ma
 
 - in the first factorizations of a solve, until it has seen that IPOPT refines its steps (usually three). With `fast_step_computation=yes` IPOPT does not, and the search stays on;
 - in the factorization after one that IPOPT refused, for its inertia for example;
-- in all later ones once IPOPT raised the pivot threshold.
+- in all later ones once IPOPT raised the pivot threshold;
+- in all of them once the plugin has changed the ordering because of delayed pivots (see below). The new ordering puts a variable and its constraint next to each other, and IPOPT's threshold then accepts the variable's tiny diagonal entry as a pivot, although the pair is far better.
 
 IPOPT raises the threshold up to `ma97_umax` (1e-4). If you set `ma97_u` to that value, or `ma97_umax` down to `ma97_u`, IPOPT cannot raise it, and a step that it cannot refine does not bring the search back. Use `SMF_PIVOT_SEARCH=always` then.
 
