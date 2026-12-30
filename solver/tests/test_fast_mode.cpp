@@ -4,6 +4,7 @@
 // IpmSession), Auto refinement on an already-good static factor (no FGMRES
 // escalation), the static path under tree_parallel, and the default
 // (Threshold) path left as it was.
+#include "optional_libraries.hpp"
 #include "../benchmarks/common/validation.hpp"
 #include "kkt_test_matrices.hpp"
 #include "smf/control.hpp"
@@ -141,6 +142,7 @@ TEST(FastMode, PluginControlCarriesPivoting) {
 // no delay and no perturbed pivot (exact inertia, the threshold factor's),
 // and every solve path refines it to refine_omega_target.
 TEST(FastMode, StaticReachesOmegaTargetOnCascadingKkt) {
+    SMF_NEEDS_AMD();
     const CscLower A = cascading_kkt();
     const int n = static_cast<int>(A.n);
     Solver s;

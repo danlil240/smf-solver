@@ -643,4 +643,13 @@ if(SMF_BUILD_BATCH)
         target_link_libraries(test_batch_casadi PRIVATE smf_batch GTest::gtest_main)
         add_test(NAME BatchCasadi COMMAND test_batch_casadi)
     endif()
+
+    # smf_batch orders with AMD only, and throws without it.
+    if(NOT SMF_HAS_AMD)
+        foreach(_test BatchLdlt BatchSolver BatchSolver_sse2 BatchSolver_avx2 BatchCApi BatchCasadi)
+            if(TEST ${_test})
+                set_tests_properties(${_test} PROPERTIES DISABLED TRUE)
+            endif()
+        endforeach()
+    endif()
 endif()

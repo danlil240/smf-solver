@@ -18,6 +18,7 @@
 ///   RepeatedFactor.ArenaConstant_100iters – arena_peak_bytes identical iter 1..100
 ///   RepeatedFactor.FactorSolve_50iters    – factor_solve 50×, same pattern check
 
+#include "optional_libraries.hpp"
 #include "smf/analysis.hpp"
 #include "smf/solver.hpp"
 #include "kkt_test_matrices.hpp"
@@ -374,6 +375,7 @@ TEST(RepeatedFactor, SetupReuseResetsOnNewAnalysis) {
 // another analysis with its own permutation, same order) must not keep that
 // permutation for the next refactorization of the first analysis.
 TEST(RepeatedFactor, SetupReuseInvalidatedBySpdFactorization) {
+    SMF_NEEDS_METIS();
     using namespace smf;
     const int m = 60;
     const CscLower A = grid_kkt_like(m);  // indefinite

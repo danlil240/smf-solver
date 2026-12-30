@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -92,71 +93,107 @@ std::array<double, AMD_CONTROL> amd_control(Int n, const Int *degree, std::size_
 #endif
 
 #if !(defined(SMF_HAS_AMD) && SMF_HAS_AMD)
+// Minimum degree on the quotient graph, with the approximate degrees of
+// Amestoy, Davis and Duff (1996): an eliminated vertex becomes an element,
+// the list of its neighbours, instead of the clique between them. No
+// supervariables and no dense rows, so AMD is still faster.
 std::vector<Int> fallback_minimum_degree_ordering(
     Int n,
     const std::vector<Int>& xadj,
     const std::vector<Int>& adjncy)
 {
     std::vector<Int> perm;
-    perm.reserve(static_cast<std::size_t>(n));
     if (n <= 0) return perm;
-    if (adjncy.empty() || static_cast<Int>(xadj.size()) < n + 1) {
-        perm.resize(static_cast<std::size_t>(n));
+    const auto sn = static_cast<std::size_t>(n);
+    perm.reserve(sn);
+    if (adjncy.empty() || xadj.size() < sn + 1) {
+        perm.resize(sn);
         std::iota(perm.begin(), perm.end(), 0);
         return perm;
     }
 
-    std::vector<std::vector<Int>> adj(static_cast<std::size_t>(n));
-    std::vector<uint8_t> eliminated(static_cast<std::size_t>(n), 0);
-    std::vector<Int> deg(static_cast<std::size_t>(n), 0);
-    for (Int i = 0; i < n; ++i) {
-        const Int start = xadj[static_cast<std::size_t>(i)];
-        const Int end   = xadj[static_cast<std::size_t>(i) + 1];
-        adj[static_cast<std::size_t>(i)].assign(
-            adjncy.begin() + start, adjncy.begin() + end);
-        deg[static_cast<std::size_t>(i)] = end - start;
+    const auto z = [](Int v) { return static_cast<std::size_t>(v); };
+    std::vector<std::vector<Int>> vars(sn);    // neighbours no element covers yet
+    std::vector<std::vector<Int>> elems(sn);   // elements next to a vertex
+    std::vector<std::vector<Int>> members(sn); // vertices of an element
+    // Vertices by degree, in doubly linked lists.
+    std::vector<Int> degree(sn), head(sn, -1), next(sn, -1), prev(sn, -1);
+    const auto insert = [&](Int v) {
+        const Int first = head[z(degree[z(v)])];
+        next[z(v)] = first;
+        prev[z(v)] = -1;
+        if (first >= 0) prev[z(first)] = v;
+        head[z(degree[z(v)])] = v;
+    };
+    const auto remove = [&](Int v) {
+        if (prev[z(v)] >= 0) next[z(prev[z(v)])] = next[z(v)];
+        else head[z(degree[z(v)])] = next[z(v)];
+        if (next[z(v)] >= 0) prev[z(next[z(v)])] = prev[z(v)];
+    };
+    for (Int v = n - 1; v >= 0; --v) {
+        vars[z(v)].assign(adjncy.begin() + xadj[z(v)], adjncy.begin() + xadj[z(v) + 1]);
+        degree[z(v)] = std::min(xadj[z(v) + 1] - xadj[z(v)], n - 1);
+        insert(v);
     }
 
+    std::vector<uint8_t> eliminated(sn, 0);
+    std::vector<Int> mark(sn, -1);        // the last pivot whose element holds the vertex
+    std::vector<Int> seen(sn, -1);        // the last pivot that `outside` belongs to
+    std::vector<Int> outside(sn, 0);      // members of an element outside the pivot's
+    Int low = 0;                          // no vertex has a smaller degree
     for (Int step = 0; step < n; ++step) {
-        Int pivot = -1;
-        Int best_deg = n + 1;
-        for (Int v = 0; v < n; ++v) {
-            if (!eliminated[static_cast<std::size_t>(v)] &&
-                deg[static_cast<std::size_t>(v)] < best_deg) {
-                best_deg = deg[static_cast<std::size_t>(v)];
-                pivot = v;
-                if (best_deg == 0) break;
-            }
+        while (head[z(low)] < 0) ++low;
+        const Int left = n - step;
+        if (low >= left - 1) {
+            // The rest is a clique: any order.
+            for (Int v = 0; v < n; ++v)
+                if (!eliminated[z(v)]) perm.push_back(v);
+            break;
         }
-        if (pivot < 0) break;
-        eliminated[static_cast<std::size_t>(pivot)] = 1;
-        perm.push_back(pivot);
+        const Int p = head[z(low)];
+        remove(p);
+        eliminated[z(p)] = 1;
+        perm.push_back(p);
 
-        std::vector<Int> nbrs;
-        for (Int u : adj[static_cast<std::size_t>(pivot)]) {
-            if (!eliminated[static_cast<std::size_t>(u)]) {
-                nbrs.push_back(u);
-            }
+        // The new element: the neighbours of p, directly or in an element,
+        // which it absorbs.
+        std::vector<Int>& lp = members[z(p)];
+        mark[z(p)] = p;
+        const auto add = [&](Int u) {
+            if (mark[z(u)] == p || eliminated[z(u)]) return;
+            mark[z(u)] = p;
+            lp.push_back(u);
+        };
+        for (Int u : vars[z(p)]) add(u);
+        for (Int e : elems[z(p)]) {
+            for (Int u : members[z(e)]) add(u);
+            std::vector<Int>().swap(members[z(e)]);
         }
-        adj[static_cast<std::size_t>(pivot)].clear();
+        std::vector<Int>().swap(vars[z(p)]);
+        std::vector<Int>().swap(elems[z(p)]);
 
-        for (std::size_t a = 0; a < nbrs.size(); ++a) {
-            const Int u = nbrs[a];
-            auto& list_u = adj[static_cast<std::size_t>(u)];
-            list_u.erase(
-                std::remove_if(list_u.begin(), list_u.end(), [&](Int w) {
-                    return eliminated[static_cast<std::size_t>(w)] != 0;
-                }),
-                list_u.end());
-            for (std::size_t b = 0; b < nbrs.size(); ++b) {
-                if (a == b) continue;
-                const Int w = nbrs[b];
-                if (!std::binary_search(list_u.begin(), list_u.end(), w)) {
-                    list_u.insert(
-                        std::lower_bound(list_u.begin(), list_u.end(), w), w);
+        for (Int v : lp)
+            for (Int e : elems[z(v)]) {
+                if (seen[z(e)] != p) {
+                    seen[z(e)] = p;
+                    outside[z(e)] = static_cast<Int>(members[z(e)].size());
                 }
+                --outside[z(e)];
             }
-            deg[static_cast<std::size_t>(u)] = static_cast<Int>(list_u.size());
+        const auto others = static_cast<std::int64_t>(lp.size()) - 1;
+        for (Int v : lp) {
+            // Neighbours in the new element, and elements inside it, are
+            // covered by it. An absorbed element has no members left.
+            std::erase_if(vars[z(v)], [&](Int u) { return mark[z(u)] == p || eliminated[z(u)]; });
+            std::erase_if(elems[z(v)], [&](Int e) { return outside[z(e)] <= 0; });
+            std::int64_t d = others + static_cast<std::int64_t>(vars[z(v)].size());
+            for (Int e : elems[z(v)]) d += outside[z(e)];
+            d = std::min({d, static_cast<std::int64_t>(degree[z(v)]) + others, static_cast<std::int64_t>(left) - 2});
+            remove(v);
+            degree[z(v)] = static_cast<Int>(d);
+            insert(v);
+            low = std::min(low, degree[z(v)]);
+            elems[z(v)].push_back(p);
         }
     }
     return perm;

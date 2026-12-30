@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "optional_libraries.hpp"
 #include "smf/csc_matrix.hpp"
 #include "smf/matrix_market.hpp"
 #include "kkt_test_matrices.hpp"
@@ -635,6 +636,7 @@ TEST(Ma97PluginRuntime, EarlyAbortOnWrongInertia) {
 // refined (IpmSession, static_path) to the accuracy gate. Unset: threshold
 // pivoting, delays as before.
 TEST(Ma97PluginRuntime, FastModeFromSmfPivoting) {
+    SMF_NEEDS_AMD();
     const smf::CscLower A = smf::cascade_kkt(90, 300, 2.5, 1.5);
     const int n = static_cast<int>(A.n);
     std::vector<int> ptr(A.col_ptr.begin(), A.col_ptr.end());
@@ -915,6 +917,7 @@ std::vector<double> mc64_request_sequence(PluginSymbols &sym, const Kkt &kkt, in
 // which IPOPT then passes back for reuse. A pattern the analysis did not try
 // the matching on (n below that minimum) still gets the matching scaling.
 TEST(Ma97PluginRuntime, Mc64RequestAfterRejectedMatchingReturnsUnitScale) {
+    SMF_NEEDS_AMD();
     PluginSymbols sym;
     ASSERT_TRUE(sym.load());
 
@@ -1018,6 +1021,7 @@ struct SlackKkt {
 // the matching's, the delays are gone, and the reused scale keeps them away.
 // Before the cascade the same request gets the unit scale.
 TEST(Ma97PluginRuntime, Mc64RequestAfterDelayCascadeIsHonoured) {
+    SMF_NEEDS_AMD();
     PluginSymbols sym;
     ASSERT_TRUE(sym.load());
 
