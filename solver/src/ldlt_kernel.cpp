@@ -851,7 +851,9 @@ class TrailingPivots {
 #else
     static constexpr bool kOn = false;
 #endif
-    bool on() const noexcept { return kOn && rows_ > 0; }
+    // Off without trailing columns, and where a 2x2 pivot does not fit: a front
+    // that large gets here only with nb = 1 or a raised blocked_min_front.
+    bool on() const noexcept { return kOn && room_ >= 2; }
 
     // Before the elimination scales columns [k, k + kind).
     void save(const double *F, int k, int kind) noexcept {
