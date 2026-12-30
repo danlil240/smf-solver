@@ -48,6 +48,17 @@ CscLower make_singular_2x2() {
     return A;
 }
 
+// One variable whose constraint is given twice: a KKT matrix of rank 2 with
+// inertia (1, 1, 1). Its elimination is exact in floating point.
+CscLower make_duplicated_constraint_kkt() {
+    CscLower A;
+    A.n = 3;
+    A.col_ptr = {0, 3, 5, 6};
+    A.row_idx = {0, 1, 2, 1, 2, 2};
+    A.values = {1.0, 1.0, 1.0, 0.0, 0.0, 0.0};
+    return A;
+}
+
 } // namespace
 
 TEST(BenchmarkAdapters, SmfAdapterAndAllRegisteredAdapters) {
@@ -125,10 +136,9 @@ TEST(BenchmarkAdapters, SmfAdapterAndAllRegisteredAdapters) {
         }
 
         // Test 3: Singularity must never produce a falsely successful solve.
-        // Factor-time detection (MUMPS/CHOLMOD/smf) is preferred, but solvers
-        // that internally regularize (e.g. MKL PARDISO pivot perturbation) may
-        // report factor Success; in that case the solution must fail the shared
-        // backward-error qualification on the original system.
+        // The solvers go on past a zero pivot, or perturb it (MKL PARDISO), so
+        // factor() may report Success; the solution of this inconsistent system
+        // must then fail the shared backward-error qualification.
         {
             Control ctrl;
             ctrl.matrix_type = ident.supports_indefinite
@@ -149,6 +159,42 @@ TEST(BenchmarkAdapters, SmfAdapterAndAllRegisteredAdapters) {
                 }
             }
         }
+    }
+}
+
+// A singular matrix is no failure by itself: the solvers factorize it to the
+// end and are judged on the solution, which for a consistent system is good.
+TEST(BenchmarkAdapters, SingularConsistentSystemIsSolved) {
+    for (const std::string id : {"smf", "ma27", "ma57", "ma97", "mumps"}) {
+        SCOPED_TRACE("adapter=" + id);
+        auto adapter = make_solver_adapter(id);
+        ASSERT_NE(adapter.get(), nullptr);
+        if (!adapter->identity().available) continue;
+
+        Control ctrl;
+        ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+        adapter->configure(ctrl, "recommended");
+        const CscLower A = make_duplicated_constraint_kkt();
+        const std::vector<double> b = {6.0, 1.0, 1.0};  // A * (1, 2, 3)
+        ASSERT_EQ(adapter->analyse(A), Outcome::Success);
+        ASSERT_EQ(adapter->factor(A.values), Outcome::Success) << adapter->stats().reason;
+        const AdapterStats st = adapter->stats();
+        EXPECT_EQ(st.inertia_pos, 1);
+        EXPECT_EQ(st.inertia_neg, 1);
+        EXPECT_EQ(st.inertia_zero, 1);
+        std::vector<double> x = b;
+        ASSERT_EQ(adapter->solve(x, 1), Outcome::Success) << adapter->stats().reason;
+        EXPECT_TRUE(is_qualified_validation(validate(A, b, x, 1)));
+
+        // The same adapter on a nonsingular matrix of the same pattern: nothing
+        // of the singular factorization stays behind.
+        CscLower B = A;
+        B.values = {1.0, 1.0, 1.0, 0.0, 0.0, -1.0};
+        ASSERT_EQ(adapter->factor(B.values), Outcome::Success) << adapter->stats().reason;
+        EXPECT_EQ(adapter->stats().inertia_zero, 0);
+        x = b;
+        ASSERT_EQ(adapter->solve(x, 1), Outcome::Success) << adapter->stats().reason;
+        EXPECT_TRUE(is_qualified_validation(validate(B, b, x, 1)));
     }
 }
 

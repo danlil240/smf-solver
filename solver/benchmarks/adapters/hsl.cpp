@@ -220,11 +220,11 @@ public:
         }
         maxfrt_ = maxfrt;
         factored_ = true;
-        // Verified empirically: INFO(15) = #negative eigenvalues; on a
-        // successful (nonsingular) factorisation pos = n - neg, zero = 0.
+        // Verified empirically: INFO(15) = #negative eigenvalues. The zero
+        // ones are what the rank leaves, INFO(2) when INFO(1) = 3.
         stats_.inertia_neg = info_[14];
-        stats_.inertia_pos = n_ - info_[14];
-        stats_.inertia_zero = 0;
+        stats_.inertia_zero = info_[0] == 3 ? n_ - info_[1] : 0;
+        stats_.inertia_pos = n_ - stats_.inertia_neg - stats_.inertia_zero;
         // INFO(9) = NRLBDU: real storage actually used by the factors.
         stats_.factor_entries = info_[8];
         stats_.outcome = Outcome::Success;

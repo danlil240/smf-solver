@@ -124,9 +124,6 @@ public:
         id_.icntl[1] = -1;  // ICNTL(2)
         id_.icntl[2] = -1;  // ICNTL(3)
         id_.icntl[3] = 0;   // ICNTL(4): no messages
-        // ICNTL(24) stays at its default 0: with null-pivot detection on, MUMPS
-        // treats tiny pivots of a nonsingular matrix as null and loses accuracy.
-        id_.icntl[23] = 0;  // ICNTL(24)
         // IPOPT's MUMPS interface default mumps_pivtol (CNTL(1)).
         if (track_ == "ipopt") id_.cntl[0] = 1e-6;
 
@@ -159,15 +156,20 @@ public:
         a_.assign(values.begin(), values.end());
         id_.a = a_.data();
 
-        // INFOG(1) = -8/-9 means the analysis' workspace estimate was too
-        // small (delayed pivots); the documented remedy, which IPOPT applies
-        // too, is to raise ICNTL(14) (% extra workspace) and refactor.
-        id_.job = 2;
+        // ICNTL(24), null-pivot detection, is off (MUMPS's default) for every
+        // matrix that factorizes without it: with it on, MUMPS treats tiny
+        // pivots of a nonsingular matrix as null and loses accuracy. Without
+        // it a zero pivot ends the factorization with INFOG(1) = -10 and no
+        // factor. Only then is the matrix factorized again with detection on,
+        // which goes on past null pivots; the harness judges the solution by
+        // its backward error, as it does for the other solvers. Both
+        // factorizations are timed: a caller needs both to get the solution.
         const auto t0 = Clock::now();
-        dmumps_c(&id_);
-        for (int retry = 0; retry < 9 && (id_.infog[0] == -8 || id_.infog[0] == -9); ++retry) {
-            id_.icntl[13] = std::max<MUMPS_INT>(2 * id_.icntl[13], 100);  // ICNTL(14)
-            dmumps_c(&id_);
+        id_.icntl[23] = 0;  // ICNTL(24)
+        factorize();
+        if (indefinite_ && id_.infog[0] == -10) {
+            id_.icntl[23] = 1;
+            factorize();
         }
         const auto t1 = Clock::now();
         stats_.factor_ms = ms_since(t0, t1);
@@ -182,12 +184,6 @@ public:
                                  stats_.inertia_neg - stats_.inertia_zero;
             if (stats_.inertia_pos < 0) stats_.inertia_pos = 0;
             stats_.factor_entries = static_cast<int64_t>(id_.infog[8]);
-            if (indefinite_ && stats_.inertia_zero > 0) {
-                stats_.outcome = Outcome::Singular;
-                stats_.reason = "mumps: " +
-                                std::to_string(stats_.inertia_zero) +
-                                " null pivots detected";
-            }
         } else {
             stats_.reason = "mumps factor error INFOG(1)=" +
                             std::to_string(id_.infog[0]) + " INFOG(2)=" +
@@ -226,6 +222,18 @@ public:
     AdapterStats stats() const override { return stats_; }
 
 private:
+    // INFOG(1) = -8/-9 means the analysis' workspace estimate was too
+    // small (delayed pivots); the documented remedy, which IPOPT applies
+    // too, is to raise ICNTL(14) (% extra workspace) and refactor.
+    void factorize() {
+        id_.job = 2;
+        dmumps_c(&id_);
+        for (int retry = 0; retry < 9 && (id_.infog[0] == -8 || id_.infog[0] == -9); ++retry) {
+            id_.icntl[13] = std::max<MUMPS_INT>(2 * id_.icntl[13], 100);  // ICNTL(14)
+            dmumps_c(&id_);
+        }
+    }
+
     void terminate() noexcept {
         if (initialized_) {
             id_.job = -2;
