@@ -1123,8 +1123,10 @@ TEST(TreeParallel, FrontsWriteTheirStepsInPlace) {
             NumericWorkspace ws;
             std::vector<std::vector<Int>> first;  // each step's rows
             for (int k = 0; k < 6; ++k) {
-                SolvePool::set_test_before_take(
-                    k % 2 == 0 ? nullptr : [](int t) { std::this_thread::sleep_for(std::chrono::microseconds(400 * t)); });
+                void (*const late)(int) = [](int t) {
+                    std::this_thread::sleep_for(std::chrono::microseconds(400 * t));
+                };
+                SolvePool::set_test_before_take(k % 2 == 0 ? nullptr : late);
                 ASSERT_EQ(s.factor(*ak, A, c, i, fk, ws), FactorStatus::Success);
                 ASSERT_GT(i.threads_used, 1) << "premise: tree-parallel";
                 ASSERT_EQ(fk.solve_steps.size(), ak->supernodes.size());
