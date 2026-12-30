@@ -3,6 +3,7 @@
 // inertia learning and early abort; Feature 2: re-analysis from the realized
 // pivot order.
 
+#include "optional_libraries.hpp"
 #include "../benchmarks/common/validation.hpp"
 #include "kkt_test_matrices.hpp"
 #include "smf/slack_elimination.hpp"
@@ -1190,6 +1191,7 @@ TEST(IpmSession, ReanalysisProbationWaitsForACompleteFactor) {
 }
 
 TEST(IpmSession, ReanalysisKeepsTheMatchingScale) {
+    SMF_NEEDS_AMD();
     // The matching ordering's scaling (applied by ScalingMethod::Auto) is
     // carried over: a user-supplied order computes none. (shifted_kkt delays
     // under the matching ordering; grid_kkt does not.)
@@ -1461,6 +1463,7 @@ TEST(IpmSession, FallbackModeLeavesANonsingularKktAlone) {
 // the analysis inside a factor() call; IpmSession has its own re-analysis and
 // identity checks, so it always factors with Predicted.
 TEST(IpmSession, IgnoresRealizedDelayTrigger) {
+    SMF_NEEDS_AMD();
     // KKT whose AMD factorization (nemin 1) delays every constraint row:
     // H = 30x30 grid Laplacian, 300 zero-diagonal rows coupling 3 variables.
     const int g = 30, m = 300, nx = g * g, n = nx + m;

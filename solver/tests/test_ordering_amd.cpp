@@ -2,6 +2,8 @@
 #include "smf/ordering.hpp"
 #include <algorithm>
 #include <numeric>
+#include <random>
+#include <set>
 #include <vector>
 
 using smf::Int;
@@ -110,6 +112,68 @@ TEST(OrderingAmd, CompleteLowerTriangle10x10) {
     auto perm = amd.compute_ordering(n, xadj, adjncy);
 
     check_valid_permutation(perm, n);
+}
+
+using Graph = std::vector<std::set<Int>>;
+
+static void add_edge(Graph& g, Int i, Int j) {
+    if (i == j) return;
+    g[static_cast<std::size_t>(i)].insert(j);
+    g[static_cast<std::size_t>(j)].insert(i);
+}
+
+static std::vector<Int> order(const Graph& g) {
+    std::vector<Int> xadj{0}, adjncy;
+    for (const auto& row : g) {
+        adjncy.insert(adjncy.end(), row.begin(), row.end());
+        xadj.push_back(static_cast<Int>(adjncy.size()));
+    }
+    AmdOrdering amd;
+    return amd.compute_ordering(static_cast<Int>(g.size()), xadj, adjncy);
+}
+
+// Random graphs, with isolated vertices, several components and cliques.
+TEST(OrderingAmd, RandomGraphs) {
+    std::mt19937 rng(5);
+    for (int k = 0; k < 500; ++k) {
+        const Int n = std::uniform_int_distribution<Int>(1, 40)(rng);
+        std::uniform_int_distribution<Int> vertex(0, n - 1);
+        Graph g(static_cast<std::size_t>(n));
+        for (Int e = std::uniform_int_distribution<Int>(0, 4 * n)(rng); e > 0; --e)
+            add_edge(g, vertex(rng), vertex(rng));
+        check_valid_permutation(order(g), n);
+    }
+}
+
+// The fill of a 60 x 60 grid: about 59000 entries by minimum degree, 214000
+// in the natural order. Holds for the ordering used without AMD as well.
+TEST(OrderingAmd, FillOfAGrid) {
+    const Int m = 60, n = m * m;
+    Graph g(static_cast<std::size_t>(n));
+    for (Int v = 0; v < n; ++v) {
+        if ((v + 1) % m != 0) add_edge(g, v, v + 1);
+        if (v + m < n) add_edge(g, v, v + m);
+    }
+    const std::vector<Int> perm = order(g);
+    check_valid_permutation(perm, n);
+    // Elimination on the graph itself.
+    std::vector<Int> place(static_cast<std::size_t>(n));
+    for (Int k = 0; k < n; ++k) place[static_cast<std::size_t>(perm[static_cast<std::size_t>(k)])] = k;
+    std::vector<std::set<Int>> below(static_cast<std::size_t>(n)); // later neighbours, by place
+    for (Int v = 0; v < n; ++v)
+        for (Int u : g[static_cast<std::size_t>(v)]) {
+            const Int a = place[static_cast<std::size_t>(v)], b = place[static_cast<std::size_t>(u)];
+            if (a < b) below[static_cast<std::size_t>(a)].insert(b);
+        }
+    std::size_t fill = 0;
+    for (auto& column : below) {
+        fill += column.size() + 1;
+        if (column.empty()) continue;
+        const Int parent = *column.begin();
+        column.erase(column.begin());
+        below[static_cast<std::size_t>(parent)].insert(column.begin(), column.end());
+    }
+    EXPECT_LT(fill, 70000u);
 }
 
 int main(int argc, char** argv) {

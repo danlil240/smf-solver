@@ -520,7 +520,9 @@ TEST(TreeParallel, AutoThreadsPicksSerialForChain) {
             EXPECT_EQ(fi.threads_used, 1);
             EXPECT_EQ(fi.parallel_subtrees, 0);
         } else {
-            EXPECT_GE(fi.parallel_subtrees, 2);
+#if defined(SMF_HAS_AMD) && SMF_HAS_AMD
+            EXPECT_GE(fi.parallel_subtrees, 2); // nothing splits in the fallback order
+#endif
         }
     }
 }

@@ -490,9 +490,11 @@ TEST(ParallelDeterminism, BitwiseAcrossThreadCounts) {
         SCOPED_TRACE(c.name);
         const DetRun ref = det_run(c, 1);
         ASSERT_FALSE(ref.x.empty());
+#if defined(SMF_HAS_METIS) && SMF_HAS_METIS
         if (c.ordering == OrderingMethod::AutoParallel)
             EXPECT_EQ(ref.ordering_used, static_cast<int>(OrderingMethod::METIS))
                 << "METIS candidate not kept: the ordering path is not exercised";
+#endif
         int mismatches = 0;
         for (const int threads : {1, 2, 4, 8, 16}) {
             for (int run = 0; run < kRuns; ++run) {

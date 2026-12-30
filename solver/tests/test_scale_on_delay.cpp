@@ -4,6 +4,7 @@
 // values; later factorizations of the analysis into the same FactorKeep
 // start from that scale while it fits their values
 // (Control::scale_on_delay_reuse_tol).
+#include "optional_libraries.hpp"
 #include "../benchmarks/common/validation.hpp"
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
@@ -914,6 +915,7 @@ TEST(ScaleOnDelay, ReuseThatTripsTheLimitRecomputes) {
 // factorization blows up past the threshold and is redone with the new
 // values' own matching scaling. The analysed values themselves never stop.
 TEST(ScaleOnDelay, ReplacesStaleAnalysisMatchingScale) {
+    SMF_NEEDS_AMD();
     const CscLower A = kkt(kG, kM, 4.1, 3.0);
     const CscLower A2 = kkt(kG, kM, 4.1, 3.0, -0.1, 99);  // another D
     Control ctrl = base_control();

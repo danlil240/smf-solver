@@ -10,6 +10,7 @@
 #include "smf/matrix_market.hpp"
 #include "smf/ordering.hpp"
 #include "smf/supernode.hpp"
+#include "optional_libraries.hpp"
 #include "kkt_test_matrices.hpp"
 #include "smf/workspace.hpp"
 #include <gtest/gtest.h>
@@ -513,6 +514,7 @@ MatrixType a1_type(const std::string &name) {
 } // namespace
 
 TEST(Symbolic, FastPathMatchesReference) {
+    SMF_NEEDS_AMD();
     for (const char *name : kA1Cases) {
         CscLower A;
         ASSERT_TRUE(load_optim20(name, A)) << "fixture " << name << " missing";
@@ -526,6 +528,7 @@ TEST(Symbolic, FastPathMatchesReference) {
 // 40 constraint rows of degree about 200 in n = 3040: under AMD's default
 // dense-row threshold (551), above the 1.5 sqrt(n) (83) of whole matrices.
 TEST(Symbolic, AmdSetsFewLongRowsAside) {
+    SMF_NEEDS_AMD();
     const Int nv = 3000, rows = 40;
     const CscLower A = long_row_kkt(nv, rows, 200);
     const std::vector<Int> perm = amd_perm(A, AmdDenseRows::WholeMatrix);
@@ -542,6 +545,7 @@ TEST(Symbolic, AmdSetsFewLongRowsAside) {
 // analyse() does it for a few expected factorizations only, not for the
 // IPOPT plugin's.
 TEST(Symbolic, AmdKeepsTheDefaultThresholdForManyRefactors) {
+    SMF_NEEDS_AMD();
     const CscLower A = long_row_kkt(3000, 40, 200);
     const auto type = MatrixType::RealSymmetricPositiveDefinite;
     ASSERT_NE(amd_perm(A, AmdDenseRows::WholeMatrix), amd_perm(A, AmdDenseRows::BySize));
@@ -560,6 +564,7 @@ TEST(Symbolic, AmdKeepsTheDefaultThresholdForManyRefactors) {
 }
 
 TEST(Symbolic, AmdKeepsTheDefaultThresholdElsewhere) {
+    SMF_NEEDS_AMD();
     const auto expect_default = [](const CscLower &A, const char *what) {
         EXPECT_EQ(amd_perm(A, AmdDenseRows::WholeMatrix), amd_perm(A, AmdDenseRows::BySize)) << what;
     };
@@ -586,6 +591,7 @@ TEST(Symbolic, AmdKeepsTheDefaultThresholdElsewhere) {
 // Missing diagonal entries, unsorted columns, duplicates, entries outside
 // the lower triangle, empty columns and several trees.
 TEST(Symbolic, FastPathMatchesReferenceOnRaggedInput) {
+    SMF_NEEDS_AMD();
     for (unsigned seed = 1; seed <= 6; ++seed) {
         SCOPED_TRACE(seed);
         std::mt19937 rng(seed);

@@ -7,6 +7,7 @@
 // statically) to count, while armed, the allocations of at least a given
 // size.
 
+#include "optional_libraries.hpp"
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
 #include "smf/info.hpp"
@@ -135,6 +136,7 @@ TEST(RefactorAllocations, UserScaleCopiesNoMatrix) {
 // auto ordering kept the matching (and its scale), refactored with new
 // values.
 TEST(RefactorAllocations, AutoMatchingScaleCopiesNoMatrix) {
+    SMF_NEEDS_AMD();
     const CscLower A = opf_like_kkt(10000, 1000, 7);
     const std::size_t nnz = A.row_idx.size();
     for (const int threads : {1, 16}) {
