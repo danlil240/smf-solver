@@ -62,8 +62,12 @@ public:
     /// (tests use the difference to check that a pool is reused).
     static long long threads_started();
 
-    /// Runs fn(tid) for tid = 0 .. size() - 1, tid 0 on the calling thread,
-    /// and returns when every call has finished. A worker counts one BLAS
+    /// Runs fn(share) once for each share 0 .. size() - 1 and returns when
+    /// every call has finished. Share 0 runs on the calling thread, share t on
+    /// worker t, or on the calling thread too, after share 0, when that worker
+    /// has not started by then (its core may be busy with another program). So
+    /// what belongs to a share goes by its number, not by the thread, and no
+    /// share may wait for one that has not started. A worker counts one BLAS
     /// thread while it runs fn (BlasSerialGuard accounting), unless
     /// `workers_count_blas` is false: then it counts none beyond the guards
     /// fn sets itself (the factorization's jobs, whose threads wait inside fn).
@@ -76,29 +80,42 @@ public:
     void hold();
     void release() { held_.fetch_sub(1, std::memory_order_relaxed); }
 
+    /// Tests: called by worker t between its look at a share that is still
+    /// open and its try to take it (null: nothing).
+    static void set_test_before_take(void (*hook)(int t));
+
 private:
-    /// A worker's way out of its sleep, on its own cache line.
-    struct alignas(64) Sleeper {
+    /// What a worker shares with the caller, on its own cache lines.
+    struct alignas(64) Worker {
+        /// Its share of the last job: twice the job's number, plus one while
+        /// nobody has taken it. Whoever changes odd to even runs it.
+        std::atomic<unsigned> share{0};
         std::atomic<bool> asleep{false};  // cleared by who wakes it
         std::mutex mtx;
         std::condition_variable wake;
     };
+    Worker &state(int tid) { return state_[static_cast<std::size_t>(tid - 1)]; }
     void wake(int tid);  // that worker, if there is one and it sleeps
-    void wait_for_job(int tid, unsigned &signal_seen, unsigned &job_seen);
+    bool take(int tid, bool by_worker);
+    bool wait_for_share(int tid, unsigned &signal_seen);  // false: stop
+    void open_shares(const std::function<void(int)> &fn, bool workers_count_blas, int workers);
+    void wait_for_workers();
     void worker(int tid);
     void stop_workers();
 
     std::vector<std::thread> workers_;
     int extra_ = 0;  // workers
-    std::unique_ptr<Sleeper[]> sleepers_;  // per worker
+    std::unique_ptr<Worker[]> state_;  // per worker
     std::mutex mtx_;
     std::condition_variable done_;
+    // The job, read only by who has taken a share of it: run() does not
+    // return, and so nobody writes these, while a taken share runs.
     const std::function<void(int)> *job_ = nullptr;
     bool job_counts_blas_ = true;
-    std::atomic<unsigned> job_at_{0};  // the signal that brings job_
+    unsigned job_number_ = 0;
     std::atomic<int> held_{0};
     alignas(64) std::atomic<unsigned> signal_{0};
-    alignas(64) std::atomic<int> pending_{0};
+    alignas(64) std::atomic<int> pending_{0};  // shares of the workers not finished
     std::atomic<bool> stop_{false};
 };
 

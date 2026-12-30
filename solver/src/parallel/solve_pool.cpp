@@ -15,6 +15,7 @@ constexpr auto kSpin = std::chrono::microseconds(50);
 inline void cpu_relax() { solve_pool_relax(); }
 
 std::atomic<long long> g_threads_started{0};
+std::atomic<void (*)(int)> g_test_before_take{nullptr};
 
 // Runs one thread's share of a job. A job that can fail catches its own
 // exceptions (the factorization's do) and tells the other threads. One that
@@ -56,7 +57,7 @@ void SolvePool::hold() {
 
 void SolvePool::wake(int tid) {
     if (tid > extra_) return;
-    Sleeper &s = sleepers_[static_cast<std::size_t>(tid - 1)];
+    Worker &s = state(tid);
     // Whoever wakes has changed (or seen the change of) signal_ before this
     // look; the worker looks at signal_ once more after it has set the flag:
     // one of the two sees the other.
@@ -65,14 +66,32 @@ void SolvePool::wake(int tid) {
     s.wake.notify_one();
 }
 
-// Until there is a job newer than `job_seen`: polls, then sleeps. A signal
-// that brings no job (hold()) starts the polling again.
-void SolvePool::wait_for_job(int tid, unsigned &signal_seen, unsigned &job_seen) {
+// Takes worker tid's share if it is still open. The word holds the job's number
+// too, so a thread held up between the look and the exchange cannot take a
+// share of another job than the one it saw. (The number wraps around: the
+// thread would have to be held up for exactly 2^31 jobs.)
+bool SolvePool::take(int tid, bool by_worker) {
+    std::atomic<unsigned> &share = state(tid).share;
+    unsigned seen = share.load(std::memory_order_relaxed);
+    if ((seen & 1u) == 0) return false;
+    if (by_worker)
+        if (const auto hook = g_test_before_take.load(std::memory_order_relaxed)) hook(tid);
+    return share.compare_exchange_strong(seen, seen - 1, std::memory_order_acq_rel, std::memory_order_relaxed);
+}
+
+void SolvePool::set_test_before_take(void (*hook)(int)) { g_test_before_take.store(hook); }
+
+// Until the worker has taken its share of a job: polls, then sleeps. A signal
+// without a share for it (hold(), or a job whose caller has run the share
+// itself) starts the polling again. The look at the share follows the one at
+// the signal, which a job raises after it has opened its shares: a share missed
+// here comes with a new signal.
+bool SolvePool::wait_for_share(int tid, unsigned &signal_seen) {
     const auto signalled = [&] { return signal_.load(std::memory_order_seq_cst) != signal_seen; };
     const auto limit = [&] {
         return held_.load(std::memory_order_relaxed) > 0 ? pool_spin(size()) : std::chrono::microseconds(kSpin);
     };
-    Sleeper &me = sleepers_[static_cast<std::size_t>(tid - 1)];
+    Worker &me = state(tid);
     for (;;) {
         if (!spin_until(signalled, limit)) {
             std::unique_lock<std::mutex> lk(me.mtx);
@@ -87,21 +106,14 @@ void SolvePool::wait_for_job(int tid, unsigned &signal_seen, unsigned &job_seen)
         signal_seen = signal_.load(std::memory_order_seq_cst);
         wake(2 * tid);
         wake(2 * tid + 1);
-        if (stop_.load(std::memory_order_acquire)) return;
-        // A worker still busy with a hold()'s signal may see the next job
-        // before that job's own signal: it takes the job with the signal, so
-        // that the workers behind it are woken for it too.
-        const unsigned at = job_at_.load(std::memory_order_acquire);
-        if (at != job_seen && static_cast<int>(at - signal_seen) <= 0) {
-            job_seen = at;
-            return;
-        }
+        if (stop_.load(std::memory_order_acquire)) return false;
+        if (take(tid, true)) return true;
     }
 }
 
 SolvePool::SolvePool(int threads) {
     extra_ = threads > 1 ? threads - 1 : 0;
-    sleepers_ = std::make_unique<Sleeper[]>(static_cast<std::size_t>(extra_));
+    state_ = std::make_unique<Worker[]>(static_cast<std::size_t>(extra_));
     workers_.reserve(static_cast<std::size_t>(extra_));
     try {
         for (int t = 1; t <= extra_; ++t) {
@@ -134,18 +146,38 @@ void SolvePool::run(const std::function<void(int)> &fn, bool workers_count_blas)
         return;
     }
     BlasSerialPinScope pin_blas;
-    // Read by the workers once they see the signal. They are all done with the
-    // last job (this function waited for them), so no lock: seven workers
-    // taking one at the same moment put some to sleep.
+    open_shares(fn, workers_count_blas, extra_);
+    run_share(fn, 0);
+    // A share whose worker has not come by now: on a core that another program
+    // uses, that worker may be a time slice (milliseconds) away. The last ones
+    // first, they are woken last.
+    for (int t = extra_; t >= 1; --t)
+        if (take(t, false)) {
+            run_share(fn, t);
+            pending_.fetch_sub(1, std::memory_order_relaxed);
+        }
+    wait_for_workers();
+}
+
+// A job's shares 1 .. workers. All shares of the last job are finished (its
+// caller waited), so no lock: seven workers taking one at the same moment put
+// some to sleep.
+void SolvePool::open_shares(const std::function<void(int)> &fn, bool workers_count_blas, int workers) {
     job_ = &fn;
     job_counts_blas_ = workers_count_blas;
-    pending_.store(extra_, std::memory_order_relaxed);
-    job_at_.store(signal_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+    pending_.store(workers, std::memory_order_relaxed);
+    ++job_number_;
+    for (int t = 1; t <= workers; ++t) state(t).share.store(2 * job_number_ + 1, std::memory_order_release);
     signal_.fetch_add(1, std::memory_order_seq_cst);
-    // run() returns when the last worker is done, so the caller helps to wake
-    // them: whoever comes to a sleeper first wakes it.
-    for (int t = 1; t <= extra_; ++t) wake(t);
-    run_share(fn, 0);
+    // The caller helps to wake them: whoever comes to a sleeper first wakes it.
+    for (int t = 1; t <= workers; ++t) wake(t);
+}
+
+// Until every share a worker has taken is finished. Only the caller waits here,
+// so what it subtracts itself needs no notification: with the last share its
+// own, the first look below ends the wait. That look also sees all that the
+// workers wrote, whoever subtracted last (each subtraction reads the one before).
+void SolvePool::wait_for_workers() {
     if (spin_until([&] { return pending_.load(std::memory_order_acquire) == 0; },
                    [&] { return held_.load(std::memory_order_relaxed) > 0 ? pool_spin(size()) : std::chrono::microseconds(kSpin); }))
         return;
@@ -160,7 +192,7 @@ void SolvePool::worker(int tid) {
 #else
     BlasWorkerSerialScope serial_blas;
 #endif
-    unsigned signal_seen = 0, job_seen = 0;
+    unsigned signal_seen = 0;
     const auto finish = [&] {
         if (pending_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
             std::lock_guard<std::mutex> lk(mtx_);
@@ -178,8 +210,7 @@ void SolvePool::worker(int tid) {
             // using BLAS threads.
             BlasIdleScope idle;
             for (;;) {
-                wait_for_job(tid, signal_seen, job_seen);
-                if (stop_.load(std::memory_order_acquire)) return;
+                if (!wait_for_share(tid, signal_seen)) return;
                 job = job_;
                 if (job_counts_blas_) break;
                 run_share(*job, tid);

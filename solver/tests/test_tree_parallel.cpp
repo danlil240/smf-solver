@@ -1008,8 +1008,12 @@ TEST(TreeParallel, LayoutCacheReusedOnUnchangedSequence) {
 // the analysis fixes, whichever thread runs the front: the steps of two
 // factorizations are the same fronts in the same order, each front's columns
 // lie where factor_col_ptr says, and every pivot has its own D^-1. The same when
-// the threads' values are gathered afterwards and all offsets move.
+// the threads' values are gathered afterwards and all offsets move, and when
+// workers come late and the calling thread runs their shares.
 TEST(TreeParallel, FrontsWriteTheirStepsInPlace) {
+    struct NoHook {
+        ~NoHook() { SolvePool::set_test_before_take(nullptr); }
+    } no_hook;
     for (const CscLower &A : {grid_kkt(200, 7), cascade_kkt(90, 300, 2.5, 1.5)}) {
         for (const bool in_place : {true, false}) {
             SCOPED_TRACE(in_place ? "in place" : "gathered");
@@ -1027,7 +1031,9 @@ TEST(TreeParallel, FrontsWriteTheirStepsInPlace) {
             FactorKeep fk;
             NumericWorkspace ws;
             std::vector<std::vector<Int>> first;  // each step's rows
-            for (int k = 0; k < 4; ++k) {
+            for (int k = 0; k < 6; ++k) {
+                SolvePool::set_test_before_take(
+                    k % 2 == 0 ? nullptr : [](int t) { std::this_thread::sleep_for(std::chrono::microseconds(400 * t)); });
                 ASSERT_EQ(s.factor(*ak, A, c, i, fk, ws), FactorStatus::Success);
                 ASSERT_GT(i.threads_used, 1) << "premise: tree-parallel";
                 ASSERT_EQ(fk.solve_steps.size(), ak->supernodes.size());
@@ -1153,6 +1159,60 @@ bool bits_equal(const std::vector<double> &a, const std::vector<double> &b) {
     return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0);
 }
 }  // namespace
+
+// No worker comes at all: the calling thread runs every share of every job,
+// and no front waits for a helper. The factors and the solution are those of
+// the threads.
+TEST(TreeParallel, FactorsAloneWhenNoWorkerComes) {
+    static std::atomic<bool> hold;
+    static std::atomic<int> tries;
+    struct LetGo {
+        ~LetGo() {
+            hold = false;
+            SolvePool::set_test_before_take(nullptr);
+        }
+    };
+    for (const CscLower &A : {grid_kkt(200, 7), opf_like_kkt(20000, 8000, 3)}) {
+        for (const bool det : {false, true}) {
+            SCOPED_TRACE(det ? "deterministic" : "default");
+            Control c;
+            c.matrix_type = MatrixType::RealSymmetricIndefinite;
+            c.deterministic = det;
+            c.num_threads = 8;
+            c.auto_threads = false;
+            const AsmRun threads = factor_with_assembly(A, c, true);
+            AsmRun alone;
+            {
+                const LetGo let_go;
+                hold = true;
+                tries = 0;
+                SolvePool::set_test_before_take([](int) {
+                    tries.fetch_add(1);
+                    while (hold.load()) std::this_thread::sleep_for(std::chrono::microseconds(100));
+                });
+                // The pool ends with the factorization's workspace and joins
+                // its workers, so they are let go after a while.
+                std::thread later([] {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    while (tries.load() < 7 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(20))
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                    hold = false;
+                });
+                alone = factor_with_assembly(A, c, true);
+                later.join();
+            }
+            ASSERT_EQ(threads.status, FactorStatus::Success);
+            ASSERT_EQ(alone.status, FactorStatus::Success);
+            EXPECT_EQ(alone.negative, threads.negative);
+            EXPECT_LT(max_rel_diff(threads.x, alone.x), 1e-9);
+            if (det) {
+                EXPECT_TRUE(bits_equal(alone.factor, threads.factor));
+                EXPECT_TRUE(bits_equal(alone.x, threads.x));
+            }
+        }
+    }
+}
 
 TEST(TreeParallel, ParallelAssemblyBitwiseInDeterministicMode) {
     const CscLower mats[] = {grid_kkt(200, 7), opf_like_kkt(20000, 8000, 3)};
