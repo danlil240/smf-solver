@@ -402,6 +402,7 @@ add_test(NAME RefactorAllocations COMMAND test_refactor_allocations)
 # global operator new: its own executable).
 add_executable(test_out_of_memory test_out_of_memory.cpp)
 target_include_directories(test_out_of_memory PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_compile_definitions(test_out_of_memory PRIVATE $<$<BOOL:${SMF_KERNEL_DISPATCH}>:SMF_KERNEL_DISPATCH=1>)
 target_link_libraries(test_out_of_memory PRIVATE smf GTest::gtest_main)
 add_test(NAME OutOfMemory COMMAND test_out_of_memory)
 

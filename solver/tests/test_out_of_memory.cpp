@@ -15,6 +15,7 @@
 #include "smf/solve_pool.hpp"
 #include "smf/solver.hpp"
 #include "smf/workspace.hpp"
+#include "solve_kernels.hpp"
 
 #include <gtest/gtest.h>
 
@@ -423,7 +424,8 @@ static void sweep_threaded_solve(bool kernels) {
         ASSERT_FALSE(solve(x, c, ws, kNever));
         EXPECT_LT(residual(A, x), 1e-10);
     }
-    if (!kernels || !avx2_kernels()) { EXPECT_FALSE(tree) << "premise: the solve without those kernels"; }
+    EXPECT_EQ(tree, kernels && SMF_SOLVE_KERNELS != 0 && (!SMF_KERNEL_VARIANTS || avx2_kernels()))
+        << "premise: which of the two solves this was, the threaded one of the kernels: " << tree;
 }
 
 TEST(OutOfMemory, ThreadedSolve) {
