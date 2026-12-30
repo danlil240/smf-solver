@@ -2,3 +2,4 @@
 solver/benchmarks/wsl/* text eol=lf
 packaging/mittelmann/*.sh text eol=lf
 packaging/mittelmann/*.nl text eol=lf
+packaging/python/*.sh text eol=lf

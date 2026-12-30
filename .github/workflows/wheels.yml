@@ -16,10 +16,20 @@ on:
         type: boolean
         default: false
 
+# pip installs the wheel with the newest tag that fits the system. The ones for older
+# systems (manylinux2014, macOS 11) come in addition, so newer systems keep theirs.
+env:
+  OPENBLAS_VERSION: 0.3.33
+  OPENBLAS_SHA256: 6761af1d9f5d353ab4f0b7497be2643313b36c8f31caec0144bfef198e71e6ab
+
 jobs:
   build-linux:
-    name: Wheel (linux-x86_64, manylinux_2_28)
+    name: Wheel (linux-x86_64, ${{ matrix.policy }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        policy: [manylinux_2_28, manylinux2014]
     steps:
       - uses: actions/checkout@v4
 
@@ -28,9 +38,7 @@ jobs:
       # results depend on memory alignment, which breaks smf's deterministic mode.
       # Single-threaded, with locks: smf calls it from its own threads.
       - name: Build & auditwheel-repair manylinux_2_28_x86_64 wheel
-        env:
-          OPENBLAS_VERSION: 0.3.33
-          OPENBLAS_SHA256: 6761af1d9f5d353ab4f0b7497be2643313b36c8f31caec0144bfef198e71e6ab
+        if: matrix.policy == 'manylinux_2_28'
         run: |
           mkdir -p dist
           docker run --rm -e OPENBLAS_VERSION -e OPENBLAS_SHA256 -v "$PWD:/io" -w /io quay.io/pypa/manylinux_2_28_x86_64 bash -euxo pipefail -c '
@@ -54,6 +62,23 @@ jobs:
             auditwheel show dist/*.whl
           '
 
+      # glibc 2.17 and GCC 10, for Linux systems older than the other wheel takes.
+      # This GCC does not know x86-64-v3; haswell has the same AVX2 and FMA.
+      - name: Build & auditwheel-repair manylinux2014_x86_64 wheel
+        if: matrix.policy == 'manylinux2014'
+        run: |
+          mkdir -p dist
+          docker run --rm -e OPENBLAS_VERSION -e OPENBLAS_SHA256 -v "$PWD:/io" -w /io quay.io/pypa/manylinux2014_x86_64 bash -euxo pipefail -c '
+            export PATH="/opt/python/cp312-cp312/bin:$PATH"
+            python -m pip install --upgrade pip scikit-build-core cmake ninja
+            bash packaging/python/build_deps.sh /opt/deps
+            export LD_LIBRARY_PATH="/opt/deps/lib:${LD_LIBRARY_PATH:-}"
+            CMAKE_ARGS="-DSMF_MARCH=haswell -DBLA_VENDOR=OpenBLAS -DCMAKE_PREFIX_PATH=/opt/deps" \
+              python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w /tmp/wheelhouse_raw
+            auditwheel repair /tmp/wheelhouse_raw/*.whl -w dist/
+            auditwheel show dist/*.whl
+          '
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -73,6 +98,7 @@ jobs:
           whl = wheels[0]
           print("Wheel:", whl)
           assert "-py3-none-manylinux_" in whl and "x86_64" in whl, f"Unexpected wheel tag: {whl}"
+          assert ("manylinux2014_" in whl) == ("${{ matrix.policy }}" == "manylinux2014"), f"Unexpected wheel tag: {whl}"
           with zipfile.ZipFile(whl) as zf:
               bad = []
               for info in zf.infolist():
@@ -159,18 +185,35 @@ jobs:
             SMF_REQUIRE_BATCH=1 python -m pytest -q -rs tests
           '
 
+      # On glibc 2.17 itself, with GCC 10 for the blocks that smf_solver.batch compiles.
+      - name: The tests on glibc 2.17
+        if: matrix.policy == 'manylinux2014'
+        run: |
+          docker run --rm -v "$PWD:/io:ro" quay.io/pypa/manylinux2014_x86_64 bash -euxo pipefail -c '
+            cp -r /io/wheel_tests /tmp/tests
+            /opt/python/cp312-cp312/bin/python -m venv /tmp/venv
+            /tmp/venv/bin/python -m pip install "$(ls /io/dist/*.whl)[batch]" pytest
+            cd /tmp
+            SMF_REQUIRE_BATCH=1 venv/bin/python -m pytest -q -rs tests
+          '
+
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-linux-x86_64
+          name: wheel-linux-x86_64-${{ matrix.policy }}
           path: dist/*.whl
 
   build-linux-arm64:
-    name: Wheel (linux-aarch64, manylinux_2_28)
+    name: Wheel (linux-aarch64, ${{ matrix.policy }})
     runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        policy: [manylinux_2_28, manylinux2014]
     steps:
       - uses: actions/checkout@v4
 
       - name: Build & auditwheel-repair manylinux_2_28_aarch64 wheel
+        if: matrix.policy == 'manylinux_2_28'
         run: |
           mkdir -p dist
           docker run --rm -v "$PWD:/io" -w /io quay.io/pypa/manylinux_2_28_aarch64 bash -euxo pipefail -c '
@@ -181,6 +224,22 @@ jobs:
             CMAKE_ARGS="-DSMF_MARCH=none" \
               /opt/python/cp312-cp312/bin/python -m pip wheel ./packaging/python \
                 --no-build-isolation --no-deps -w /tmp/wheelhouse_raw
+            auditwheel repair /tmp/wheelhouse_raw/*.whl -w dist/
+            auditwheel show dist/*.whl
+          '
+
+      # glibc 2.17 and GCC 10, for Linux systems older than the other wheel takes.
+      - name: Build & auditwheel-repair manylinux2014_aarch64 wheel
+        if: matrix.policy == 'manylinux2014'
+        run: |
+          mkdir -p dist
+          docker run --rm -e OPENBLAS_VERSION -e OPENBLAS_SHA256 -v "$PWD:/io" -w /io quay.io/pypa/manylinux2014_aarch64 bash -euxo pipefail -c '
+            export PATH="/opt/python/cp312-cp312/bin:$PATH"
+            python -m pip install --upgrade pip scikit-build-core cmake ninja
+            bash packaging/python/build_deps.sh /opt/deps
+            export LD_LIBRARY_PATH="/opt/deps/lib:${LD_LIBRARY_PATH:-}"
+            CMAKE_ARGS="-DSMF_MARCH=none -DBLA_VENDOR=OpenBLAS -DCMAKE_PREFIX_PATH=/opt/deps" \
+              python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w /tmp/wheelhouse_raw
             auditwheel repair /tmp/wheelhouse_raw/*.whl -w dist/
             auditwheel show dist/*.whl
           '
@@ -204,6 +263,7 @@ jobs:
           whl = wheels[0]
           print("Wheel:", whl)
           assert "-py3-none-manylinux_" in whl and "aarch64" in whl, f"Unexpected wheel tag: {whl}"
+          assert ("manylinux2014_" in whl) == ("${{ matrix.policy }}" == "manylinux2014"), f"Unexpected wheel tag: {whl}"
           with zipfile.ZipFile(whl) as zf:
               bad = []
               for info in zf.infolist():
@@ -242,40 +302,102 @@ jobs:
           cat smf_stats.log
           grep -q '\[smf_ma97\]' smf_stats.log
 
+      # On glibc 2.17 itself, with GCC 10 for the blocks that smf_solver.batch compiles.
+      - name: The tests on glibc 2.17
+        if: matrix.policy == 'manylinux2014'
+        run: |
+          docker run --rm -v "$PWD:/io:ro" quay.io/pypa/manylinux2014_aarch64 bash -euxo pipefail -c '
+            cp -r /io/wheel_tests /tmp/tests
+            /opt/python/cp312-cp312/bin/python -m venv /tmp/venv
+            /tmp/venv/bin/python -m pip install "$(ls /io/dist/*.whl)[batch]" pytest
+            cd /tmp
+            SMF_REQUIRE_BATCH=1 venv/bin/python -m pytest -q -rs tests
+          '
+
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-linux-aarch64
+          name: wheel-linux-aarch64-${{ matrix.policy }}
           path: dist/*.whl
 
   build-macos:
-    name: Wheel (macos-arm64)
-    runs-on: macos-latest
+    name: Wheel (macos-${{ matrix.arch }}, macOS ${{ matrix.macos }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Accelerate with its current BLAS and LAPACK, which macOS has since 13.3.
+          - { arch: arm64, macos: '14.0', blas: accelerate, runner: macos-latest }
+          # OpenBLAS, built for macOS 11.
+          - { arch: arm64, macos: '11.0', blas: openblas, runner: macos-latest }
+          - { arch: x86_64, macos: '11.0', blas: openblas, runner: macos-15-intel }
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos }}
     steps:
       - uses: actions/checkout@v4
 
       # Use conda-forge libamd + llvm-openmp (built for macOS 11.0+, BSD/Apache)
-      # instead of Homebrew bottles (which target the host OS version, e.g. 26.0)
-      # while keeping Apple Accelerate as BLAS/LAPACK.
+      # instead of Homebrew bottles (which target the host OS version, e.g. 26.0).
+      # The wheels with OpenBLAS get their libamd from build_deps.sh.
       - uses: mamba-org/setup-micromamba@v2
         with:
           environment-name: smfwhl
           create-args: >-
-            libamd
+            ${{ matrix.blas == 'accelerate' && 'libamd' || '' }}
             llvm-openmp
+            cmake
             ninja
             python=3.12
             pip
 
-      - name: Build & delocate-repair macOS arm64 wheel
+      - name: Build & delocate-repair macOS arm64 wheel with Accelerate
+        if: matrix.blas == 'accelerate'
         shell: bash -el {0}
         run: |
           python -m pip install --upgrade pip scikit-build-core delocate
-          export MACOSX_DEPLOYMENT_TARGET=14.0
           export CMAKE_ARGS="-DSMF_MARCH=none -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_FIND_FRAMEWORK=FIRST -DCMAKE_PREFIX_PATH=${CONDA_PREFIX} -DCMAKE_INSTALL_RPATH=${CONDA_PREFIX}/lib '-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp -I${CONDA_PREFIX}/include' -DOpenMP_CXX_LIB_NAMES=omp -DOpenMP_omp_LIBRARY=${CONDA_PREFIX}/lib/libomp.dylib"
           python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w wheelhouse_raw/
           DYLD_FALLBACK_LIBRARY_PATH="${CONDA_PREFIX}/lib" delocate-wheel -w dist/ -v wheelhouse_raw/*.whl
           delocate-listdeps --depending dist/*.whl
           rm -rf "${CONDA_PREFIX}"
+
+      # On Intel every library of smf holds two builds, and macOS loads the one for the
+      # processor: x86_64h (AVX2 and FMA, since Haswell) or x86_64 (older Macs, Rosetta).
+      - name: Build & delocate-repair macOS wheel with OpenBLAS
+        if: matrix.blas == 'openblas'
+        shell: bash -el {0}
+        run: |
+          python -m pip install --upgrade pip scikit-build-core delocate
+          deps="${RUNNER_TEMP}/deps"
+          bash packaging/python/build_deps.sh "${deps}"
+          export CMAKE_ARGS="-DSMF_MARCH=none -DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET} '-DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch == 'x86_64' && 'x86_64;x86_64h' || 'arm64' }}' -DCMAKE_FIND_FRAMEWORK=LAST -DBLA_VENDOR=OpenBLAS '-DCMAKE_PREFIX_PATH=${deps};${CONDA_PREFIX}' '-DCMAKE_INSTALL_RPATH=${deps}/lib;${CONDA_PREFIX}/lib' '-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp -I${CONDA_PREFIX}/include' -DOpenMP_CXX_LIB_NAMES=omp -DOpenMP_omp_LIBRARY=${CONDA_PREFIX}/lib/libomp.dylib"
+          python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w wheelhouse_raw/
+          DYLD_FALLBACK_LIBRARY_PATH="${deps}/lib:${CONDA_PREFIX}/lib" delocate-wheel -w dist/ -v wheelhouse_raw/*.whl
+          delocate-listdeps --depending dist/*.whl
+          rm -rf "${CONDA_PREFIX}" "${deps}"
+
+      # No runner has a macOS this old, so check what the libraries say they need.
+      - name: Check the oldest macOS and the processors of the libraries
+        run: |
+          mkdir unpacked && unzip -q dist/*.whl -d unpacked
+          find unpacked -name '*.dylib' > libraries.txt
+          test -s libraries.txt
+          while read -r lib; do
+            lipo -info "$lib"
+            otool -L "$lib"
+            for arch in $(lipo -archs "$lib"); do
+              minos=$(vtool -arch "$arch" -show-build "$lib" | awk '$1 == "minos" || $1 == "version" {print $2; exit}')
+              echo "$lib ($arch): macOS $minos"
+              [ "$(printf '%s\n' "$minos" "$MACOSX_DEPLOYMENT_TARGET" | sort -V | tail -n 1)" = "$MACOSX_DEPLOYMENT_TARGET" ]
+            done
+            case "$lib" in
+              */_libs/*)
+                if [ "${{ matrix.blas }}" = openblas ]; then
+                  if otool -L "$lib" | grep Accelerate; then exit 1; fi
+                fi
+                if [ "${{ matrix.arch }}" = x86_64 ]; then lipo "$lib" -verify_arch x86_64 x86_64h; fi ;;
+            esac
+          done < libraries.txt
 
       # Verify in a completely separate standard Python (no conda env active)
       - uses: actions/setup-python@v5
@@ -296,7 +418,8 @@ jobs:
           assert len(wheels) == 1, wheels
           whl = wheels[0]
           print("Wheel:", whl)
-          assert "-py3-none-macosx_" in whl and "arm64" in whl, f"Unexpected wheel tag: {whl}"
+          tag = "macosx_" + "${{ matrix.macos }}".replace(".", "_") + "_${{ matrix.arch }}"
+          assert whl.endswith(f"-py3-none-{tag}.whl"), f"Unexpected wheel tag: {whl}"
           with zipfile.ZipFile(whl) as zf:
               bad = []
               for info in zf.infolist():
@@ -337,8 +460,36 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-macos-arm64
+          name: wheel-macos-${{ matrix.arch }}-${{ matrix.macos }}
           path: dist/*.whl
+
+  # A Python for Intel on Apple silicon runs under Rosetta, which has no AVX2 before macOS 15.
+  test-macos-rosetta:
+    name: Intel wheel under Rosetta
+    needs: build-macos
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-macos-x86_64-11.0
+          path: dist
+
+      - name: Run the wheel tests
+        run: |
+          python -c "import platform; assert platform.machine() == 'x86_64', platform.machine()"
+          python -m pip install "$(ls dist/*.whl)[batch]" pytest
+          cp -r packaging/python/tests "$RUNNER_TEMP/wheel_tests"
+          cd "$RUNNER_TEMP"
+          python -c "import smf_solver; print(smf_solver.version(), smf_solver.blas_backend())"
+          DYLD_PRINT_LIBRARIES=1 python -c "import smf_solver; smf_solver.version()" 2>&1 | grep smf_ || true
+          SMF_REQUIRE_BATCH=1 python -m pytest -q -rs wheel_tests
 
   build-windows:
     name: Wheel (windows-x64)
@@ -460,7 +611,7 @@ jobs:
 
   publish:
     name: Publish to PyPI
-    needs: [build-linux, build-linux-arm64, build-macos, build-windows]
+    needs: [build-linux, build-linux-arm64, build-macos, test-macos-rosetta, build-windows]
     if: >-
       github.repository == 'danlil240/smf-solver' &&
       (

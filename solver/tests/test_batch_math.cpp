@@ -1,10 +1,10 @@
 // Vec's elementary functions against the C++ library, the same in every width, and the derivatives of templated blocks.
 #include "smf/batch/block_function.hpp"
 #include "smf/batch/registers.hpp"
+#include "smf/types.hpp"
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -18,7 +18,7 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 const double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 bool same(double a, double b) {
-    return (std::isnan(a) && std::isnan(b)) || std::bit_cast<std::uint64_t>(a) == std::bit_cast<std::uint64_t>(b);
+    return (std::isnan(a) && std::isnan(b)) || smf::bit_cast<std::uint64_t>(a) == smf::bit_cast<std::uint64_t>(b);
 }
 
 /// f(Vec, Vec) at every pair of x and y, W at a time.
