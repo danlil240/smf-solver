@@ -265,9 +265,8 @@ void IpmSession::gather_values(const double* values, std::span<const int> from, 
   };
   // Only threads that are there: the system may refuse a new one, and the
   // caller may be a C function, which no exception may leave.
-  SolvePool* const pool = nws_.pool.get();
-  if (pool != nullptr && pool->size() == info_.threads_used && ctrl_.parallel_value_prep &&
-      from.size() >= ctrl_.parallel_value_prep_min_entries)
+  const std::shared_ptr<SolvePool> pool = factor_pool();
+  if (pool && ctrl_.parallel_value_prep && from.size() >= ctrl_.parallel_value_prep_min_entries)
     parallel_ranges(*pool, from.size(), copy);
   else
     copy(0, 0, from.size());

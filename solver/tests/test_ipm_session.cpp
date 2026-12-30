@@ -357,6 +357,38 @@ TEST(IpmSession, OnePoolWithSlackElimination) {
     EXPECT_EQ(SolvePool::threads_started() - before, 7);
 }
 
+// The two matrices on different numbers of threads: one pool each, kept when
+// the factorizations switch between them.
+TEST(IpmSession, SlackEliminationKeepsBothPools) {
+    const CscLower A = slack_kkt(160);
+    const std::vector<int> from = identity(A.values.size());
+    Control on = ipopt_control();
+    on.num_threads = 8;
+    on.parallel_value_prep_min_entries = 1000;
+    on.slack_elimination = SlackElimination::On;
+    Control off = on;
+    off.num_threads = 4;
+    off.slack_elimination = SlackElimination::Off;
+    const long long before = SolvePool::threads_started();
+    IpmSession session;
+    ASSERT_EQ(session.analyse(A, A.values, on, features_off()), ErrorCode::Success);
+    ASSERT_EQ(session.factor(A.values), IpmFactorStatus::Ok);
+    for (int step = 0; step < 6; ++step) {
+        SCOPED_TRACE("step " + std::to_string(step));
+        const bool slack = step % 2 == 1;
+        const PoolHold hold = session.hold_threads();
+        const std::span<double> own = session.value_buffer();
+        std::fill(own.begin(), own.end(), 0.0);
+        session.gather_values(A.values.data(), from, own);
+        EXPECT_TRUE(std::equal(own.begin(), own.end(), A.values.begin()));
+        session.set_control(slack ? on : off);
+        ASSERT_EQ(session.factor(own), IpmFactorStatus::Ok);
+        ASSERT_EQ(session.factor_keep().slack != nullptr, slack);
+        ASSERT_EQ(session.info().threads_used, slack ? 8 : 4);
+    }
+    EXPECT_EQ(SolvePool::threads_started() - before, 7 + 3);
+}
+
 // The system may refuse a thread. gather_values() starts none, whatever became
 // of the last factorization's pool; factor() reports it as an error.
 TEST(IpmSession, GatherValuesWhenThreadsAreRefused) {
