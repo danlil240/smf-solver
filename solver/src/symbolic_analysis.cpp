@@ -991,7 +991,8 @@ namespace smf
                 OrderingMethod used = control.ordering;
                 if (matching_ordered)
                     used = OrderingMethod::Matching;
-                else if (amd_ordered || control.ordering == OrderingMethod::AutoSerial)
+                else if (amd_ordered || control.ordering == OrderingMethod::AutoSerial ||
+                         control.ordering == OrderingMethod::Matching)
                     used = OrderingMethod::AMD;
                 else if (control.ordering == OrderingMethod::AutoParallel)
                     used = (kHaveMetis && n > 8192) ? OrderingMethod::METIS : OrderingMethod::AMD;
