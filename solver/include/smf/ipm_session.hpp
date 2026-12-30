@@ -311,6 +311,18 @@ class IpmSession {
   /// the threads overlaps with its own work.
   PoolHold hold_threads() const { return PoolHold(info_.threads_used > 1 ? nws_.pool : nullptr); }
 
+  /// The session's own values, in the order of analyse()'s pattern, for a
+  /// caller that gathers them from elsewhere: it writes them here and hands
+  /// this span to factor(), which then copies nothing. Empty when factor()
+  /// must place them itself (rows without a diagonal entry got one).
+  std::span<double> value_buffer() {
+    return entry_map_.empty() ? std::span<double>(mat_.values) : std::span<double>();
+  }
+  /// to[k] = values[from[k]] for the caller above, on the factorization's
+  /// threads when the last one ran on several and the matrix is large
+  /// (Control::parallel_value_prep).
+  void gather_values(const double* values, std::span<const int> from, std::span<double> to);
+
   /// Free the factor and the workspaces (they grow again at the next
   /// factor() and solve()); the analysis stays.
   void release_workspaces();

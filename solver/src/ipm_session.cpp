@@ -5,6 +5,8 @@
 #include "smf/pivot_order.hpp"
 #include "smf/refinement.hpp"
 
+#include "parallel/par_for.hpp"
+
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -257,7 +259,17 @@ std::size_t IpmSession::memory_bytes() const {
   return b;
 }
 
+void IpmSession::gather_values(const double* values, std::span<const int> from, std::span<double> to) {
+  const int threads = ctrl_.parallel_value_prep && from.size() >= ctrl_.parallel_value_prep_min_entries
+                          ? info_.threads_used
+                          : 1;
+  parallel_ranges(nws_, threads, from.size(), 0, [&](int, std::size_t b, std::size_t e) {
+    for (std::size_t k = b; k < e; ++k) to[k] = values[static_cast<std::size_t>(from[k])];
+  });
+}
+
 void IpmSession::load_values(std::span<const double> values) {
+  if (values.data() == mat_.values.data()) return;  // value_buffer()
   if (entry_map_.empty()) {
     std::copy(values.begin(), values.end(), mat_.values.begin());
     return;
@@ -572,7 +584,10 @@ bool IpmSession::scalar_solve(double* b, int nrhs) {
 
 IpmFactorStatus IpmSession::run_factor(int max_negative_pivots) {
   factor_ctrl_.max_negative_pivots = max_negative_pivots;
-  const FactorStatus fs = solver_.factor(*ak_, mat_, factor_ctrl_, info_, fk_, nws_);
+  // Every analysis of this session is one of mat_'s pattern: its values go
+  // in without comparing the patterns.
+  const FactorStatus fs =
+      solver_.factor(*ak_, std::span<const double>(mat_.values), factor_ctrl_, info_, fk_, nws_);
   factor_ctrl_.max_negative_pivots = -1;
   info_.factor_status = fs;
 
