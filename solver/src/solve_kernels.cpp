@@ -7,9 +7,11 @@ namespace smf {
 #if SMF_SOLVE_KERNELS
 
 bool front_kernels_supported(const FactorKeep &fkeep, int n) {
+  // The D^-1 table has unused columns where pivots delayed out of a subtree of
+  // a parallel factorization left them, so it can be longer than n.
   const std::size_t steps = fkeep.solve_steps.size(), rows = static_cast<std::size_t>(n);
   return fkeep.status == FactorStatus::Success && !fkeep.is_posdef && !fkeep.use_banded_spd && steps > 0 &&
-         fkeep.dinv_offset.size() == steps && fkeep.dinv.size() == 3 * rows && fkeep.perm.size() == rows &&
+         fkeep.dinv_offset.size() == steps && fkeep.dinv.size() >= 3 * rows && fkeep.perm.size() == rows &&
          fkeep.inv_diag_offset.empty();
 }
 
