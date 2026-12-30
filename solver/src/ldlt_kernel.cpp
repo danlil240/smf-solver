@@ -134,7 +134,7 @@ constexpr int kPivotSearchTries = 32;
 // prm.pivot_search_growth. At a small u (IPOPT's 1e-8 and 1e-6) that test
 // admits growth up to 1/u, and a chain of such pivots leaves a factor too
 // inaccurate for refinement, so the search then goes on and takes the pivot
-// of least growth.
+// of least growth. A tiny column's 2x2 (below) is taken at once.
 PivotChoice select_pivot(const double *F, std::size_t ld, int f, int k, int num_elig,
                          int limit, const LdltKernelParams &prm) noexcept {
     const std::size_t sf = ld;
@@ -291,6 +291,15 @@ PivotChoice select_pivot(const double *F, std::size_t ld, int f, int k, int num_
             two_by_two_ok(F, ld, f, cand, r_best, col, col_r, m2, off1, ext0, prm, &growth2) &&
             (!weak_1x1 || growth2 < weak_growth)) {
             if (!search || offer({2, cand, r_best}, growth2)) return {2, cand, r_best};
+            // A column whose diagonal and squared entries are all below
+            // eff_small never becomes a 1x1 pivot: no elimination lifts its
+            // diagonal above that. Without this 2x2 it would be left over
+            // and count as a zero pivot of a regular matrix.
+            if (a_cand < prm.eff_small && m1 * m1 < prm.eff_small) {
+                double colmax = m1;
+                for (int i = ext0; i < f; ++i) colmax = std::max(colmax, std::abs(col[i]));
+                if (colmax * colmax < prm.eff_small) return {2, cand, r_best};
+            }
         }
         if (weak_1x1) return {1, cand, -1};
 
