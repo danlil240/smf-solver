@@ -770,13 +770,18 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
       sc_err = compute_scaling_for_method(order_only, scaling, fkeep.scale, ctrl.print_level,
                                           user_scale);
     } else {
-      CscLower clean_mat;
-      clean_mat.n = keep.n;
-      clean_mat.col_ptr = keep.cleaned.col_ptr;
-      clean_mat.row_idx = keep.cleaned.row_idx;
-      clean_mat.values = ws.clean_values;
+      CscLower &clean_mat = ws.scaling_matrix;
+      if (ws.scaling_analysis != keep.serial) {
+        ws.scaling_analysis = 0;  // until both copies are made
+        clean_mat.n = keep.n;
+        clean_mat.col_ptr = keep.cleaned.col_ptr;
+        clean_mat.row_idx = keep.cleaned.row_idx;
+        ws.scaling_analysis = keep.serial;
+      }
+      clean_mat.values.swap(ws.clean_values);
       sc_err = compute_scaling_for_method(clean_mat, scaling, fkeep.scale,
                                           ctrl.print_level, user_scale);
+      clean_mat.values.swap(ws.clean_values);
     }
     if (sc_err != ErrorCode::Success) {
       fkeep.factor_values.clear();

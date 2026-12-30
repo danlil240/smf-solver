@@ -59,6 +59,10 @@ struct NumericWorkspace {
     std::shared_ptr<NumericWorkspace> slack_ws;
     std::vector<double> slack_values;
     std::vector<double> clean_values;
+    /// The cleaned pattern of `scaling_analysis`, for the scalings that read
+    /// the matrix; clean_values stands in for its values while they run.
+    CscLower scaling_matrix;
+    std::uint64_t scaling_analysis = 0;
     std::vector<double> perm_values;
     /// Control::zero_pivot_tol: the factorization reports the fronts with a
     /// pivot below this in SerialFactorStats::tiny_pivot_fronts; 0: off.
