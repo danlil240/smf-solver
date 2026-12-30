@@ -425,6 +425,47 @@ TEST(TreeParallel, TileTasksNoOversubscription) {
     }
 }
 
+// A factorization that stops, at more negative pivots than allowed, while
+// threads help with the assembly or the tiles of a top front: it returns, and
+// the next one in the same workspace is right.
+TEST(TreeParallel, StopWhileThreadsHelpAFront) {
+    constexpr int kNegative = 500;
+    const CscLower A = cascade_kkt(60, kNegative, 4.5, 1.0);  // delays: negative pivots in the top fronts too
+    Control ctrl;
+    ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+    ctrl.scaling = ScalingMethod::None;
+    ctrl.scale_on_delay_ratio = -1.0;
+    ctrl.num_threads = 8;
+    ctrl.auto_threads = false;  // small test trees
+    ctrl.parallel_assembly_min_front = 48;
+    ctrl.top_tile_min_rows = kTileTestMinRows;
+    Solver solver;
+    Info info;
+    auto ak = solver.analyse(A, ctrl, info);
+    ASSERT_NE(ak.get(), nullptr);
+    NumericWorkspace nws;
+    SolveWorkspace sws;
+    FactorKeep fk;
+    std::vector<double> b(static_cast<std::size_t>(A.n));
+    for (std::size_t i = 0; i < b.size(); ++i) b[i] = std::sin(0.013 * static_cast<double>(i)) + 0.5;
+    int stopped_late = 0;
+    for (int limit = 0; limit < kNegative; limit += limit < kNegative - 60 ? 40 : 4) {
+        SCOPED_TRACE("limit " + std::to_string(limit));
+        Control limited = ctrl;
+        limited.max_negative_pivots = limit;
+        ASSERT_EQ(solver.factor(*ak, A, limited, info, fk, nws), FactorStatus::InertiaExceeded);
+        stopped_late += info.parallel_assembly_fronts + info.top_tile_fronts > 0;
+        ASSERT_EQ(solver.factor(*ak, A, ctrl, info, fk, nws), FactorStatus::Success);
+        EXPECT_GE(info.parallel_subtrees, 2);
+        EXPECT_GT(info.parallel_assembly_fronts + info.top_tile_fronts, 0);
+        EXPECT_EQ(info.num_negative, kNegative);
+        std::vector<double> x = b;
+        ASSERT_EQ(solver.solve(fk, ctrl, info, x.data(), static_cast<int>(A.n), 1, sws), 0);
+        EXPECT_LT(smf::bench::validate(A, b, x, 1).eta_inf, 1e-7);
+    }
+    EXPECT_GT(stopped_late, 0) << "no factorization stopped after a front had taken helpers";
+}
+
 namespace {
 
 // Banded SPD matrix of order n and half-bandwidth bw, lower CSC.

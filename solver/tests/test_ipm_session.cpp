@@ -21,6 +21,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -29,6 +30,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -393,6 +395,47 @@ TEST(IpmSession, GatherValuesWhenThreadsAreRefused) {
         EXPECT_EQ(session.info().threads_used, 8);
         EXPECT_TRUE(gather());
     }
+}
+
+// Two sessions at once on two threads of the application, each with its own
+// pool and with pivots that move up the tree.
+TEST(IpmSession, TwoParallelSessionsAtOnce) {
+    constexpr int kRounds = 6, kConstraints = 300;
+    std::atomic<int> wrong{0}, parallel{0};
+    const auto run = [&](unsigned first_seed) {
+        const auto matrix = [&](int round) {
+            return cascade_kkt(90, kConstraints, 4.5, 0.5, -0.1, first_seed + static_cast<unsigned>(round));
+        };
+        CscLower A = matrix(0);
+        const std::vector<int> from = identity(A.values.size());
+        Control ctrl = ipopt_control();
+        ctrl.num_threads = 4;
+        ctrl.parallel_assembly_min_front = 48;
+        ctrl.parallel_value_prep_min_entries = 1000;
+        IpmSession session;
+        if (session.analyse(A, A.values, ctrl, features_off()) != ErrorCode::Success) {
+            ++wrong;
+            return;
+        }
+        for (int round = 0; round < kRounds; ++round) {
+            A = matrix(round);
+            const PoolHold hold = session.hold_threads();
+            const std::span<double> own = session.value_buffer();
+            session.gather_values(A.values.data(), from, own);
+            if (session.factor(own) != IpmFactorStatus::Ok || session.inertia().negative != kConstraints) ++wrong;
+            parallel += session.info().threads_used > 1;
+            const std::vector<double> b = rhs(A.n);
+            std::vector<double> x = b;
+            if (session.solve(x.data(), static_cast<int>(A.n), 1) != 0 ||
+                !(smf::bench::validate(A, b, x, 1).eta_inf < 1e-7))
+                ++wrong;
+        }
+    };
+    std::thread one(run, 1u), two(run, 101u);
+    one.join();
+    two.join();
+    EXPECT_EQ(wrong.load(), 0);
+    EXPECT_EQ(parallel.load(), 2 * kRounds);
 }
 
 TEST(IpmSession, NewPatternResets) {
