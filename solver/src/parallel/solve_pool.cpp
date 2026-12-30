@@ -12,7 +12,7 @@ namespace smf {
 
 namespace {
 // Poll this long before a worker or the caller blocks: between the jobs of a
-// held pool and in a factorization, and otherwise.
+// held pool or one that stays awake and in a factorization, and otherwise.
 constexpr auto kHeldSpin = std::chrono::microseconds(500);
 constexpr auto kSpin = std::chrono::microseconds(50);
 
@@ -52,6 +52,11 @@ template <class Pred, class Limit> bool spin_until(Pred ready, Limit limit) {
 
 std::chrono::microseconds pool_spin(int threads) {
     return threads <= physical_core_count() ? kHeldSpin : kSpin;
+}
+
+std::chrono::microseconds SolvePool::spin() const {
+    const bool longer = held_.load(std::memory_order_relaxed) > 0 || stay_awake_.load(std::memory_order_relaxed);
+    return longer ? pool_spin(size()) : std::chrono::microseconds(kSpin);
 }
 
 // Waking a sleeping thread costs the waking one a system call of several
@@ -99,12 +104,9 @@ void SolvePool::set_test_refuse_threads(bool on) { g_test_refuse_threads.store(o
 // here comes with a new signal.
 bool SolvePool::wait_for_share(int tid, unsigned &signal_seen) {
     const auto signalled = [&] { return signal_.load(std::memory_order_seq_cst) != signal_seen; };
-    const auto limit = [&] {
-        return held_.load(std::memory_order_relaxed) > 0 ? pool_spin(size()) : std::chrono::microseconds(kSpin);
-    };
     Worker &me = state(tid);
     for (;;) {
-        if (!spin_until(signalled, limit)) {
+        if (!spin_until(signalled, [&] { return spin(); })) {
             std::unique_lock<std::mutex> lk(me.mtx);
             for (;;) {
                 me.asleep.store(true, std::memory_order_seq_cst);
@@ -232,8 +234,7 @@ bool SolvePool::put_back(int tid) {
 // own, the first look below ends the wait. That look also sees all that the
 // workers wrote, whoever subtracted last (each subtraction reads the one before).
 void SolvePool::wait_for_workers() {
-    if (spin_until([&] { return pending_.load(std::memory_order_acquire) == 0; },
-                   [&] { return held_.load(std::memory_order_relaxed) > 0 ? pool_spin(size()) : std::chrono::microseconds(kSpin); }))
+    if (spin_until([&] { return pending_.load(std::memory_order_acquire) == 0; }, [&] { return spin(); }))
         return;
     std::unique_lock<std::mutex> lk(mtx_);
     done_.wait(lk, [&] { return pending_.load(std::memory_order_acquire) == 0; });

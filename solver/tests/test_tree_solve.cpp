@@ -82,6 +82,24 @@ TEST(SolvePool, OpenJobCallsItsWorkersAgain) {
   }
 }
 
+// Jobs after pauses in which the workers still poll, and after longer ones.
+TEST(SolvePool, AwakePoolRunsEveryShare) {
+  SolvePool pool(4);
+  pool.stay_awake();
+  for (const int pause_us : {0, 200, 3000})
+    for (int rep = 0; rep < 20; ++rep) {
+      std::this_thread::sleep_for(std::chrono::microseconds(pause_us));
+      std::atomic<int> all{0};
+      if (rep % 2 == 0) {
+        pool.run([&](int) { all.fetch_add(1); });
+        ASSERT_EQ(all.load(), 4);
+      } else {
+        pool.run_open([&](int t) { if (t == 0) all.fetch_add(1); }, 4);
+        ASSERT_EQ(all.load(), 1);
+      }
+    }
+}
+
 // No worker comes while the job runs: it returns without them, and when they
 // come they take nothing of it, nor of the next job without running that.
 TEST(SolvePool, OpenJobDoesNotWaitForLateWorkers) {

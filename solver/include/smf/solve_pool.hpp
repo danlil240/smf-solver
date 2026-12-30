@@ -101,6 +101,11 @@ public:
     void hold();
     void release() { held_.fetch_sub(1, std::memory_order_relaxed); }
 
+    /// From now on the workers poll for pool_spin() after every job: for a
+    /// caller that comes back again and again, as an optimizer does with its
+    /// factorizations, solves and residuals, some hundred microseconds apart.
+    void stay_awake() { stay_awake_.store(true, std::memory_order_relaxed); }
+
     /// Tests: called by worker t between its look at a share that is still
     /// open and its try to take it (null: nothing).
     static void set_test_before_take(void (*hook)(int t));
@@ -125,6 +130,7 @@ private:
     bool wait_for_share(int tid, unsigned &signal_seen);  // false: stop
     void open_shares(const std::function<void(int)> &fn, bool workers_count_blas, int workers);
     void wait_for_workers();
+    std::chrono::microseconds spin() const;  // how long to poll now
     void worker(int tid);
     void stop_workers();
 
@@ -139,6 +145,7 @@ private:
     bool job_counts_blas_ = true;
     unsigned job_number_ = 0;
     std::atomic<int> held_{0};
+    std::atomic<bool> stay_awake_{false};
     std::atomic<bool> open_{false};  // the job is one of run_open() whose fn(0) still runs
     std::atomic<int> called_{0};     // the last signal is for workers 1 .. called_
     alignas(64) std::atomic<unsigned> signal_{0};

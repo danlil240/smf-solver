@@ -596,6 +596,7 @@ IpmFactorStatus IpmSession::run_factor(int max_negative_pivots) {
   factor_ctrl_.max_negative_pivots = -1;
   info_.factor_status = fs;
   sws_.factor_pool = nws_.pool;
+  if (nws_.pool) nws_.pool->stay_awake();
 
   IpmFactorStatus result = IpmFactorStatus::Error;
   switch (fs) {
