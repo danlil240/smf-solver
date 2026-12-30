@@ -2,6 +2,7 @@
 #include "smf/blas_thread_guard.hpp"
 #include "smf/dense_kernel.hpp"
 
+#include "kernel_isa.hpp"
 #include "parallel/tile_tasks.hpp"
 #include "phase_trace.hpp"
 
@@ -16,14 +17,35 @@
 #include <limits>
 #include <utility>
 
-#if defined(__AVX2__)
+// ldlt_kernel_avx2.cpp compiles this file again with SMF_KERNEL_AVX2_COPY where the library holds the kernels for two
+// instruction sets (kernel_isa.hpp). Both copies give the same factor, bit for bit.
+#if SMF_KERNEL_VARIANTS && defined(SMF_KERNEL_AVX2_COPY)
+#define SMF_KERNEL_NAMESPACE avx2
+#define SMF_KERNEL_AVX2 1
+#elif SMF_KERNEL_VARIANTS
+#define SMF_KERNEL_NAMESPACE baseline
+#define SMF_KERNEL_AVX2 0
+#elif defined(__AVX2__)
+#define SMF_KERNEL_AVX2 1
+#else
+#define SMF_KERNEL_AVX2 0
+#endif
+
+#if SMF_KERNEL_AVX2
 #include <immintrin.h>
 #endif
 #ifdef _OPENMP
 #include <omp.h>
 #endif
 
+#if SMF_KERNEL_AVX2
+SMF_AVX2_BEGIN
+#endif
+
 namespace smf {
+#if SMF_KERNEL_VARIANTS
+namespace SMF_KERNEL_NAMESPACE {
+#endif
 
 namespace {
 
@@ -87,7 +109,7 @@ inline double sym_at(const double *F, std::size_t ld, int i, int j) noexcept {
 
 // Largest |x[i]| of i in [0, n), 0 if there is none; NaNs are skipped.
 inline double abs_max(const double *x, int n) noexcept {
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
     if (n >= 4) {
         const __m256d sign = _mm256_set1_pd(-0.0);
         __m256d v0 = _mm256_setzero_pd();
@@ -110,7 +132,7 @@ inline double abs_max(const double *x, int n) noexcept {
     return m;
 }
 
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
 // All ones in the elements [r & 3, 4): the rows of an aligned 4-row block
 // from row r on.
 inline __m256d rows_from(int r) noexcept {
@@ -124,7 +146,7 @@ inline __m256d rows_from(int r) noexcept {
 // small-front layout, whose padding rows are zero.
 template <int LD>
 inline double col_abs_max(const double *col, int r0, int f) noexcept {
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
     if constexpr (LD > 0) {
         if (r0 >= f) return 0.0;
         const __m256d sign = _mm256_set1_pd(-0.0);
@@ -465,7 +487,7 @@ void eliminate_1x1(double *F, int f, int k, int ucol_end, double *W, int w_col) 
             for (int i = j1; i < j3; ++i) c1[i] -= ck[i] * l1;
             for (int i = j2; i < j3; ++i) c2[i] -= ck[i] * l2;
             int i = j3;
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
             const __m256d vl0 = _mm256_set1_pd(l0);
             const __m256d vl1 = _mm256_set1_pd(l1);
             const __m256d vl2 = _mm256_set1_pd(l2);
@@ -491,7 +513,7 @@ void eliminate_1x1(double *F, int f, int k, int ucol_end, double *W, int w_col) 
                 const double lt = jl[t];
                 double *ct = F + static_cast<std::size_t>(jt) * sf;
                 int i = jt;
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
                 const __m256d vlt = _mm256_set1_pd(lt);
                 for (; i + 4 <= f; i += 4) {
                     const __m256d vk = _mm256_loadu_pd(ck + i);
@@ -503,7 +525,7 @@ void eliminate_1x1(double *F, int f, int k, int ucol_end, double *W, int w_col) 
         }
     }
     int i = k + 1;
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
     const __m256d vs = _mm256_set1_pd(inv_d);
     for (; i + 4 <= f; i += 4) {
         _mm256_storeu_pd(ck + i, _mm256_mul_pd(_mm256_loadu_pd(ck + i), vs));
@@ -564,7 +586,7 @@ void eliminate_2x2(double *F, int f, int k, const ScaledBlock &sb, int ucol_end,
             const double l10 = jl0[1], l11 = jl1[1];
             for (int i = j0; i < j1; ++i) d0[i] -= c0[i] * l00 + c1[i] * l01;
             int i = j1;
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
             const __m256d v00 = _mm256_set1_pd(l00);
             const __m256d v01 = _mm256_set1_pd(l01);
             const __m256d v10 = _mm256_set1_pd(l10);
@@ -588,7 +610,7 @@ void eliminate_2x2(double *F, int f, int k, const ScaledBlock &sb, int ucol_end,
             double *d0 = F + static_cast<std::size_t>(j0) * sf;
             const double l0 = jl0[0], l1 = jl1[0];
             int i = j0;
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
             const __m256d v0 = _mm256_set1_pd(l0);
             const __m256d v1 = _mm256_set1_pd(l1);
             for (; i + 4 <= f; i += 4) {
@@ -601,7 +623,7 @@ void eliminate_2x2(double *F, int f, int k, const ScaledBlock &sb, int ucol_end,
         }
     }
     int i = k + 2;
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
     const __m256d w00 = _mm256_set1_pd(i00);
     const __m256d w10 = _mm256_set1_pd(i10);
     const __m256d w11 = _mm256_set1_pd(i11);
@@ -639,7 +661,7 @@ void eliminate_2x2(double *F, int f, int k, const ScaledBlock &sb, int ucol_end,
 // Rows [r0, f) of the trailing columns [j, j + NC) in NR vectors a row block:
 // the pivots [c0, c1) with columns w0 + (c - c0) * wld (unscaled) and rows
 // l0 + c * ld of L.
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
 template <int NC, int NR>
 inline void trailing_block(double *C, std::size_t ld, const double *w, std::size_t wld,
                            const double *l, int c0, int c1, const int8_t *tags,
@@ -714,7 +736,7 @@ template <int LD>
 void small_eliminate_1x1(double *F, int f, int k, int e, [[maybe_unused]] double *W) noexcept {
     double *ck = F + k * LD;
     const double inv_d = 1.0 / ck[k];
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
     const int fe = (f + 3) & ~3;
     for (int j = k + 1; j < e; ++j) {
         const double lj = ck[j] * inv_d;
@@ -759,7 +781,7 @@ void small_eliminate_2x2(double *F, int f, int k, const ScaledBlock &sb, int e,
     double *c1 = c0 + LD;
     double i00, i10, i11;
     inverse_2x2(sb, i00, i10, i11);
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
     const int fe = (f + 3) & ~3;
     for (int j = k + 2; j < e; ++j) {
         const double a0 = c0[j];
@@ -824,7 +846,7 @@ class TrailingPivots {
         : f_(f), e_(e), rows_((f - e + 3) & ~3), base_(f - rows_), first_(first), next_(first),
           room_(rows_ > 0 ? kDoubles / rows_ : 0) {}
 
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
     static constexpr bool kOn = true;
 #else
     static constexpr bool kOn = false;
@@ -853,7 +875,7 @@ class TrailingPivots {
     alignas(32) double w_[kDoubles];
 };
 
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
 template <int NC>
 inline void trailing_cols(double *F, std::size_t sf, int f, int j, const double *W, int base,
                           std::size_t wld, int c0, int c1, const int8_t *tags) noexcept {
@@ -874,7 +896,7 @@ inline void trailing_cols(double *F, std::size_t sf, int f, int j, const double 
 #endif
 
 void TrailingPivots::flush([[maybe_unused]] double *F, [[maybe_unused]] const int8_t *tags) noexcept {
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
     if (next_ > first_) {
         const std::size_t sf = static_cast<std::size_t>(f_);
         const std::size_t wld = static_cast<std::size_t>(rows_);
@@ -1026,7 +1048,7 @@ inline void fill_ld_column(const double *F, std::size_t sf, int e, int q,
         const double d = Lc[c];
         const double *src = Lc + e;
         int i = 0;
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
         const __m256d vd = _mm256_set1_pd(d);
         for (; i + 4 <= q; i += 4) {
             _mm256_storeu_pd(dst + i, _mm256_mul_pd(_mm256_loadu_pd(src + i), vd));
@@ -1040,7 +1062,7 @@ inline void fill_ld_column(const double *F, std::size_t sf, int e, int q,
         const double *s0 = Lc + e;
         const double *s1 = Lc1 + e;
         int i = 0;
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
         const __m256d v0 = _mm256_set1_pd(d00);
         const __m256d v1 = _mm256_set1_pd(d10);
         for (; i + 4 <= q; i += 4) {
@@ -1057,7 +1079,7 @@ inline void fill_ld_column(const double *F, std::size_t sf, int e, int q,
         const double *s0 = Lc0 + e;
         const double *s1 = Lc + e;
         int i = 0;
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
         const __m256d v0 = _mm256_set1_pd(d10);
         const __m256d v1 = _mm256_set1_pd(d11);
         for (; i + 4 <= q; i += 4) {
@@ -1208,7 +1230,7 @@ LdltKernelResult small_front_factor(double *F, int f, int num_elig, Int *rows,
         }
         apply_pivot<LD>(pc, sb, F, f, k, rows, tags, W, 0, num_elig, prm, res, as_zero);
     }
-#if defined(__AVX2__)
+#if SMF_KERNEL_AVX2
     small_trailing_update<LD>(F, f, num_elig, k, W, tags);
 #endif
     res.num_accepted = k;
@@ -1576,4 +1598,14 @@ LdltKernelResult posdef_factor_front_lapack(double *F, int f, int num_elig, int8
     return res;
 }
 
+#if SMF_KERNEL_VARIANTS
+extern const LdltKernels ldlt_kernels; // declared for the external linkage
+const LdltKernels ldlt_kernels{ldlt_collect_zero_columns, ldlt_factor_small_front, ldlt_factor_front,
+                               posdef_factor_front_lapack};
+} // namespace SMF_KERNEL_NAMESPACE
+#endif
 } // namespace smf
+
+#if SMF_KERNEL_AVX2
+SMF_AVX2_END
+#endif

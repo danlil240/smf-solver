@@ -15,14 +15,20 @@
 //
 // Nothing outside the front's own rows and entries is read or written:
 // fronts of other subtrees may run at the same time.
+//
+// There is no version without AVX2. A library that chooses its kernels at run
+// time (kernel_isa.hpp) holds these too: a function that calls them stands
+// between SMF_AVX2_BEGIN and SMF_AVX2_END and runs only when
+// front_kernels_supported() says so.
 
+#include "kernel_isa.hpp"
 #include "smf/factor_posdef.hpp"
 #include "smf/types.hpp"
 #include "smf/workspace.hpp"
 #include <cstddef>
 #include <vector>
 
-#if defined(__AVX2__) && (defined(__FMA__) || defined(_MSC_VER))
+#if SMF_KERNEL_VARIANTS || (defined(__AVX2__) && (defined(__FMA__) || defined(_MSC_VER)))
 #define SMF_SOLVE_KERNELS 1
 #include <immintrin.h>
 #else
@@ -32,19 +38,21 @@
 namespace smf {
 
 /// True when these kernels can take this factor: indefinite, D^-1 precomputed
-/// for every pivot, no cached inverses of the pivot blocks (and a build for a
-/// processor with AVX2 and FMA).
+/// for every pivot, no cached inverses of the pivot blocks, and AVX2 and FMA in
+/// the build or, chosen at run time, in the processor.
 bool front_kernels_supported(const FactorKeep &fkeep, int n);
 
+SMF_AVX2_BEGIN
 /// x := L^-T D^-1 L^-1 x, x in elimination order, on this thread. Needs
 /// front_kernels_supported().
 void solve_in_order(const FactorKeep &fkeep, double *x, SolveWorkspace &ws);
+SMF_AVX2_END
 
 } // namespace smf
 
-namespace smf::solve_kernels {
-
 #if SMF_SOLVE_KERNELS
+
+namespace smf::solve_kernels {
 
 #if defined(_MSC_VER)
 #define SMF_SOLVE_INLINE __forceinline
@@ -61,6 +69,11 @@ inline double *scratch(std::vector<double> &v, int f) {
   if (v.size() < need) v.resize(need);
   return v.data();
 }
+
+} // namespace smf::solve_kernels
+
+SMF_AVX2_BEGIN
+namespace smf::solve_kernels {
 
 alignas(32) inline constexpr long long kMaskTable[8] = {-1, -1, -1, -1, 0, 0, 0, 0};
 
@@ -332,6 +345,7 @@ inline void backward(const double *L, int p, int f, const Int *rows, const doubl
 
 #undef SMF_SOLVE_INLINE
 
-#endif // SMF_SOLVE_KERNELS
-
 } // namespace smf::solve_kernels
+SMF_AVX2_END
+
+#endif // SMF_SOLVE_KERNELS

@@ -7,6 +7,7 @@ namespace smf {
 #if SMF_SOLVE_KERNELS
 
 bool front_kernels_supported(const FactorKeep &fkeep, int n) {
+  if (SMF_KERNEL_VARIANTS && !avx2_kernels()) return false;
   // The D^-1 table has unused columns where pivots delayed out of a subtree of
   // a parallel factorization left them, so it can be longer than n.
   const std::size_t steps = fkeep.solve_steps.size(), rows = static_cast<std::size_t>(n);
@@ -15,6 +16,7 @@ bool front_kernels_supported(const FactorKeep &fkeep, int n) {
          fkeep.inv_diag_offset.empty();
 }
 
+SMF_AVX2_BEGIN
 void solve_in_order(const FactorKeep &fkeep, double *x, SolveWorkspace &ws) {
   const solve_kernels::InPlace io{x};
   const std::size_t steps = fkeep.solve_steps.size();
@@ -30,6 +32,7 @@ void solve_in_order(const FactorKeep &fkeep, double *x, SolveWorkspace &ws) {
                               fkeep.dinv.data() + 3 * fkeep.dinv_offset[k], x,
                               solve_kernels::scratch(ws.ext, st.f), io);
 }
+SMF_AVX2_END
 
 #else
 

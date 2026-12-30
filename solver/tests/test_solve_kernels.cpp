@@ -1,4 +1,6 @@
 // The solve kernels of one front (solve_kernels.hpp) against plain loops.
+// They need AVX2 and FMA: a library that chooses at run time has them on every
+// processor, but this test runs them only on one that has both.
 
 #include "solve_kernels.hpp"
 
@@ -72,7 +74,16 @@ template <class Check> void for_sizes(Check check) {
 
 #if SMF_SOLVE_KERNELS
 
+namespace {
+bool avx2_available() {
+  const bool yes = use_kernel_isa("avx2");
+  use_kernel_isa("");
+  return yes;
+}
+} // namespace
+
 TEST(SolveKernels, ForwardMatchesPlainLoops) {
+  if (!avx2_available()) GTEST_SKIP() << "a processor without AVX2 and FMA";
   for_sizes([](const Front &F, std::mt19937 &rng) {
     std::uniform_real_distribution<double> u(-1.0, 1.0);
     std::vector<double> x(static_cast<std::size_t>(F.n));
@@ -100,6 +111,7 @@ TEST(SolveKernels, ForwardMatchesPlainLoops) {
 }
 
 TEST(SolveKernels, BackwardMatchesPlainLoops) {
+  if (!avx2_available()) GTEST_SKIP() << "a processor without AVX2 and FMA";
   for_sizes([](const Front &F, std::mt19937 &rng) {
     std::uniform_real_distribution<double> u(-1.0, 1.0);
     std::vector<double> x(static_cast<std::size_t>(F.n));

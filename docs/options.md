@@ -22,7 +22,7 @@ How to turn it on:
 | IPOPT plugin | environment `SMF_PIVOTING=static`, read once per process (`threshold` or unset: the default) |
 | Benchmark harness | `SMF_PIVOTING=static` (or `SMF_BENCH_PIVOTING`) on every track |
 
-The library itself reads no environment variables. Only the plugin and the harness do. Fast-mode benchmark results are reported apart from the headline numbers.
+Apart from switches for tests and traces, the library itself reads one environment variable, `SMF_KERNEL_ISA` ([building.md](building.md)). The others are for the plugin and the harness. Fast-mode benchmark results are reported apart from the headline numbers.
 
 ## Accuracy check of full solves
 

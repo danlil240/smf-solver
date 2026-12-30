@@ -141,6 +141,7 @@ TEST(SolvePool, OpenJobDoesNotWaitForLateWorkers) {
 // On one thread and on several, against the matrix and against a solve with
 // two right-hand sides, which takes other kernels.
 TEST(TreeSolve, SolvesLikeTheOtherKernels) {
+  if (SMF_KERNEL_VARIANTS && !avx2_kernels()) GTEST_SKIP() << "the processor has no AVX2 and FMA";
   const CscLower V0 = cascade_kkt(90, 300, 2.5, 0.0), V1 = cascade_kkt(90, 300, 2.5, 1.5);  // the second with delayed pivots
   const CscLower O = opf_like_kkt(20000, 8000, 3);
   const std::vector<std::vector<const CscLower *>> runs = {{&V0, &V1, &V0}, {&O}};
@@ -191,6 +192,7 @@ TEST(TreeSolve, SolvesLikeTheOtherKernels) {
 // small fronts take the analysis' row positions (from the second one on): the
 // layout the solve reads covers those fronts too, on every number of threads.
 TEST(TreeSolve, DelaysOutOfSubtreesAndMappedFronts) {
+  if (SMF_KERNEL_VARIANTS && !avx2_kernels()) GTEST_SKIP() << "the processor has no AVX2 and FMA";
   const CscLower easy = cascade_kkt(90, 300, 2.5, 0.0), hard = cascade_kkt(90, 300, 2.5, 1.5);
   int delayed_out = 0;
   for (const int threads : {2, 4, 8}) {
@@ -261,6 +263,7 @@ TEST(TreeSolve, DelaysOutOfSubtreesAndMappedFronts) {
 // A caller with several threads gets the one-thread solve, bit for bit, of a
 // factor whose plan has no use for more than one.
 TEST(TreeSolve, SerialPlanSolvesAsOneThread) {
+  if (SMF_KERNEL_VARIANTS && !avx2_kernels()) GTEST_SKIP() << "the processor has no AVX2 and FMA";
   const CscLower A = cascade_kkt(90, 300, 2.5, 0.0);
   Control ctrl;
   ctrl.num_threads = 4;
@@ -287,6 +290,7 @@ TEST(TreeSolve, SerialPlanSolvesAsOneThread) {
 
 // Inside an IpmSession the solve starts no threads of its own.
 TEST(TreeSolve, SessionSolvesOnTheFactorizationsThreads) {
+  if (SMF_KERNEL_VARIANTS && !avx2_kernels()) GTEST_SKIP() << "the processor has no AVX2 and FMA";
   const CscLower A = opf_like_kkt(20000, 8000, 3);
   Control ctrl;
   ctrl.num_threads = 4;
@@ -312,6 +316,7 @@ TEST(TreeSolve, SessionSolvesOnTheFactorizationsThreads) {
 // updates between threads are zero again, and what is left in the other
 // scratch, on one thread too, is not used.
 TEST(TreeSolve, NonFiniteRightHandSideLeavesNothingBehind) {
+  if (SMF_KERNEL_VARIANTS && !avx2_kernels()) GTEST_SKIP() << "the processor has no AVX2 and FMA";
   const CscLower A = opf_like_kkt(20000, 8000, 3);
   Control ctrl;
   ctrl.num_threads = 4;

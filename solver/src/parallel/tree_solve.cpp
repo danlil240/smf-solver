@@ -15,6 +15,8 @@ namespace smf {
 
 namespace {
 
+SMF_AVX2_BEGIN
+
 // Where the fronts find a solve's vectors, all in elimination order but b.
 struct Vectors {
   double *b;            // the right-hand side, then the solution
@@ -72,6 +74,8 @@ void backward_steps(const FactorKeep &fkeep, std::size_t begin, std::size_t end,
                               fkeep.dinv.data() + 3 * fkeep.dinv_offset[k], v.x,
                               solve_kernels::scratch(s.ext, st.f), BackwardIo{v});
 }
+
+SMF_AVX2_END
 
 // The task graph of a solve on several threads. The constructor takes all
 // memory: nothing on the threads can fail.

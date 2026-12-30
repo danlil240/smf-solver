@@ -50,6 +50,7 @@ Plugin settings come from environment variables, each read once per process:
 | `SMF_IPM_REFINE` | Refined solves, see below. Default `off`; `auto`: when IPOPT does not refine them (`fast_step_computation=yes`); `on`: always |
 | `SMF_IPM_RESCALE` | `off`: no extra scaling when pivoting breaks down, see below. On by default |
 | `SMF_IPM_REORDER` | `off`: keep the first ordering when delayed pivots multiply the work, see below. On by default |
+| `SMF_KERNEL_ISA=baseline` | Packages for every x86-64 processor: do not use the AVX2 kernels ([building.md](building.md), `SMF_KERNEL_DISPATCH`) |
 | `SMF_PLUGIN_STATS=1` | Call statistics on stderr (`2`: one line per factorization) |
 | `SMF_PLUGIN_CASCADE_STOP` | A factorization whose delayed pivots would take its work past this many times the work without them (and past 1e11) stops and is reported to IPOPT as singular, so IPOPT shifts the matrix. Default 32; `off`: never stop |
 | `SMF_ANALYSIS_CACHE=0` | No analysis cache, see below (`k`: keep at most `k` analyses; default 4) |
