@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <random>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -622,59 +623,180 @@ TEST(ScaleOnDelay, DeterministicAcrossThreadCounts) {
     }
 }
 
-// A singular matrix (one variable's row and column numerically zero, so it
-// has no matching scaling: the no-matching branch) whose delays fire the
-// trigger: the result keeps the plain factorization's status and inertia (a
-// zero pivot), and the FactorKeep remembers that there is no matching
-// scaling, so a later factorization runs unarmed instead of paying the
-// stopped try again.
-TEST(ScaleOnDelay, SingularMatrixKeepsStatusAndInertia) {
-    CscLower A = kkt(kG, kM, 4.1, 3.0);
+// The plain badly scaled KKT with one empty row and column. `stored`: its
+// entries stay in the pattern as zeros; else they are not there at all.
+CscLower kkt_with_empty_row(bool stored) {
+    const CscLower K = kkt(kG, kM, 4.1, 3.0);
     const Int z = 5;
-    for (Int j = 0; j < A.n; ++j)
-        for (Int p = A.col_ptr[static_cast<std::size_t>(j)]; p < A.col_ptr[static_cast<std::size_t>(j) + 1]; ++p)
-            if (j == z || A.row_idx[static_cast<std::size_t>(p)] == z) A.values[static_cast<std::size_t>(p)] = 0.0;
+    CscLower A;
+    A.n = K.n;
+    A.col_ptr.assign(1, 0);
+    for (Int j = 0; j < K.n; ++j) {
+        for (Int p = K.col_ptr[static_cast<std::size_t>(j)]; p < K.col_ptr[static_cast<std::size_t>(j) + 1]; ++p) {
+            const Int i = K.row_idx[static_cast<std::size_t>(p)];
+            const bool gone = i == z || j == z;
+            if (gone && !stored) continue;
+            A.row_idx.push_back(i);
+            A.values.push_back(gone ? 0.0 : K.values[static_cast<std::size_t>(p)]);
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
+// An empty row has no matching, but the other rows do: a cascade is rescued
+// with their scaling (GHS_indef/bloweybl: one empty row of 30,003, and
+// without the rescue 356,082 delays instead of none). Status and inertia are
+// those of the plain factorization, and later factorizations start from the
+// kept scale.
+TEST(ScaleOnDelay, AnEmptyRowKeepsTheRescue) {
+    for (const bool stored : {true, false})
+        for (const bool gate : {true, false}) {
+            SCOPED_TRACE(std::string(stored ? "stored zeros" : "no entries") + (gate ? ", gate on" : ", gate off"));
+            const CscLower A = kkt_with_empty_row(stored);
+            Control ctrl = base_control();
+            ctrl.continue_on_singular = true;
+            ctrl.skip_trial_gate = gate;
+            Control off = ctrl;
+            off.scale_on_delay_ratio = -1.0;
+            off.skip_trial_rescue_ratio = -1.0;
+            Solver s;
+            Info ia;
+            auto ak = s.analyse(A, ctrl, ia);
+            ASSERT_NE(ak.get(), nullptr);
+            FactorKeep fk, fk_off;
+            Info i_off;
+            const FactorStatus st_off = s.factor(*ak, off, i_off, fk_off);
+            ASSERT_EQ(st_off, FactorStatus::Singular);
+            ASSERT_GT(work_ratio(*ak, i_off), ctrl.scale_on_delay_ratio);
+            for (int call = 0; call < 3; ++call) {
+                SCOPED_TRACE("call " + std::to_string(call));
+                Info i1;
+                EXPECT_EQ(s.factor(*ak, ctrl, i1, fk), st_off);
+                EXPECT_EQ(i1.status, i_off.status);
+                EXPECT_EQ(i1.num_zero, 1);
+                EXPECT_EQ(i1.num_positive, i_off.num_positive);
+                EXPECT_EQ(i1.num_negative, i_off.num_negative);
+                EXPECT_LT(i1.front_work, 0.2 * i_off.front_work);
+                EXPECT_EQ(i1.delay_stops, call == 0 ? 1 : 0);
+                EXPECT_EQ(i1.delay_rescales, call == 0 ? 1 : 0);
+                EXPECT_EQ(fk.delay_analysis, ak->serial);
+                ASSERT_EQ(fk.delay_scale.size(), static_cast<std::size_t>(A.n));
+                EXPECT_EQ(fk.delay_scale[5], 1.0);
+            }
+        }
+}
+
+// The memo of values without a matching scaling (delay_signature) is for a
+// zero pattern, not for the values: others of that pattern that cascade are
+// stopped and rescued too.
+TEST(ScaleOnDelay, AnEmptyRowIsRescuedAfterCheapValues) {
+    const CscLower bad = kkt_with_empty_row(true);
+    CscLower good = kkt(kG, kM, 4.1, 0.0);
+    for (std::size_t p = 0; p < good.values.size(); ++p)
+        if (bad.values[p] == 0.0) good.values[p] = 0.0;
+    Control ctrl = base_control();
+    ctrl.continue_on_singular = true;
+    Solver s;
+    Info ia, i1, i2;
+    auto ak = s.analyse(good, ctrl, ia);
+    ASSERT_NE(ak.get(), nullptr);
+    FactorKeep fk;
+    NumericWorkspace ws;
+    ASSERT_EQ(s.factor(*ak, good, ctrl, i1, fk, ws), FactorStatus::Singular);
+    ASSERT_EQ(s.factor(*ak, bad, ctrl, i2, fk, ws), FactorStatus::Singular);
+    EXPECT_EQ(i2.num_zero, 1);
+    EXPECT_EQ(i2.num_negative, kM);
+    EXPECT_EQ(i2.delay_rescales, 1);
+    EXPECT_LT(work_ratio(*ak, i2), ctrl.scale_on_delay_ratio);
+}
+
+// [0 B^T; B 0] with the structure of GHS_indef/dtoc (N = 4999, h = 2e-4): B
+// holds the 2N - 1 discretized dynamics
+//   h u_k + v_(k-1) - v_k - h x_(k-2) = 0,  x_(k-1) + h v_k - x_k = 0
+// of N controls u, N velocities v and N - 1 positions x. The null space has
+// dimension N, and there is no matching.
+CscLower free_dynamics_kkt(int N, double h) {
+    const int nx = 3 * N - 1, n = nx + 2 * N - 1;
+    std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(n));
+    const auto u = [](int k) { return static_cast<std::size_t>(k); };
+    const auto v = [N](int k) { return static_cast<std::size_t>(N + 2 * k); };
+    const auto x = [N](int k) { return static_cast<std::size_t>(N + 2 * k + 1); };
+    for (int k = 0; k < N; ++k) {
+        const int a = nx + 2 * k, b = a + 1;
+        cols[u(k)].push_back({a, h});
+        if (k > 0) cols[v(k - 1)].push_back({a, 1.0});
+        cols[v(k)].push_back({a, -1.0});
+        if (k > 1) cols[x(k - 2)].push_back({a, -h});
+        if (k == N - 1) break;  // no last position
+        if (k > 0) cols[x(k - 1)].push_back({b, 1.0});
+        cols[v(k)].push_back({b, h});
+        cols[x(k)].push_back({b, -1.0});
+    }
+    CscLower A;
+    A.n = n;
+    A.col_ptr.assign(1, 0);
+    for (auto &c : cols) {
+        std::sort(c.begin(), c.end());
+        for (auto [i, val] : c) {
+            A.row_idx.push_back(i);
+            A.values.push_back(val);
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
+// No matching scaling at all: the columns of a large null space are delayed
+// up to one dense root. The factorization is redone at a looser threshold
+// under the same work limit and stands if it finds the matrix singular.
+TEST(ScaleOnDelay, ALargeNullSpaceDoesNotGrowADenseRoot) {
+    const int N = 1000;
+    const CscLower A = free_dynamics_kkt(N, 2e-4);
     Control ctrl = base_control();
     ctrl.continue_on_singular = true;
     Control off = ctrl;
     off.scale_on_delay_ratio = -1.0;
+    off.skip_trial_rescue_ratio = -1.0;
     Solver s;
-    Info ia;
+    Info ia, i_off;
     auto ak = s.analyse(A, ctrl, ia);
     ASSERT_NE(ak.get(), nullptr);
     FactorKeep fk, fk_off;
-    Info i1, i_off;
-    const FactorStatus st_off = s.factor(*ak, off, i_off, fk_off);
-    std::printf("[ScaleOnDelay] singular: off %d delays, work ratio %.2f, status %d\n",
-                i_off.delayed_pivots, work_ratio(*ak, i_off), static_cast<int>(st_off));
-    ASSERT_GT(work_ratio(*ak, i_off), ctrl.scale_on_delay_ratio);
+    ASSERT_EQ(s.factor(*ak, off, i_off, fk_off), FactorStatus::Singular);
+    std::printf("[ScaleOnDelay] null space: off %d delays, work ratio %.2f\n", i_off.delayed_pivots,
+                work_ratio(*ak, i_off));
+    ASSERT_GT(work_ratio(*ak, i_off), 10.0 * ctrl.scale_on_delay_ratio);
     for (int call = 0; call < 2; ++call) {
-        const FactorStatus st = s.factor(*ak, ctrl, i1, fk);
-        EXPECT_EQ(st, st_off);
-        EXPECT_EQ(i1.status, i_off.status);
-        EXPECT_EQ(i1.num_zero, i_off.num_zero);
-        EXPECT_EQ(i1.num_positive, i_off.num_positive);
-        EXPECT_EQ(i1.num_negative, i_off.num_negative);
-        EXPECT_GE(i1.num_zero, 1);
+        SCOPED_TRACE("call " + std::to_string(call));
+        Info i1;
+        EXPECT_EQ(s.factor(*ak, ctrl, i1, fk), FactorStatus::Singular);
+        EXPECT_EQ(i1.status, ErrorCode::SingularMatrix);
+        EXPECT_EQ(i1.num_zero, N);
+        EXPECT_EQ(i1.num_positive, 2 * N - 1);
+        EXPECT_EQ(i1.num_negative, 2 * N - 1);
         EXPECT_EQ(i1.delay_rescales, 0);
-        // The first call stopped a try; the second, same zero pattern, ran
-        // unarmed: the memo held.
-        EXPECT_EQ(i1.delay_stops, call == 0 ? 1 : 0) << "call " << call;
-        EXPECT_EQ(fk.delay_analysis, ak->serial);  // no matching scaling: unarmed from now
-        EXPECT_TRUE(fk.delay_scale.empty());
-        EXPECT_EQ(fk.factor_values, fk_off.factor_values);
+        EXPECT_LE(work_ratio(*ak, i1), ctrl.scale_on_delay_ratio);
+        // The first call stops a try and looks for a matching; the second
+        // starts at the looser threshold.
+        EXPECT_EQ(i1.delay_stops, call == 0 ? 1 : 0);
+        EXPECT_EQ(i1.delay_matching_seconds > 0.0, call == 0);
+        EXPECT_TRUE(fk.delay_weak_pivots);
     }
-    // The memo holds only for that zero pattern: values with the zero
-    // row and column filled in again (the plain badly scaled KKT) are tried
-    // and rescued.
-    const CscLower full = kkt(kG, kM, 4.1, 3.0);
-    Info i2;
-    NumericWorkspace ws;
-    ASSERT_EQ(s.factor(*ak, full, ctrl, i2, fk, ws), FactorStatus::Success);
-    EXPECT_EQ(i2.delay_rescales, 1);
-    EXPECT_EQ(fk.delay_analysis, ak->serial);
-    EXPECT_FALSE(fk.delay_scale.empty());
-    EXPECT_EQ(i2.num_negative, kM);
+    // b in the range of A: the factor solves it.
+    std::vector<double> x0(static_cast<std::size_t>(A.n)), b(x0.size(), 0.0);
+    for (std::size_t i = 0; i < x0.size(); ++i) x0[i] = 1.0 + 0.01 * static_cast<double>(i % 97);
+    for (std::size_t j = 0; j < x0.size(); ++j)
+        for (Int p = A.col_ptr[j]; p < A.col_ptr[j + 1]; ++p) {
+            const std::size_t i = static_cast<std::size_t>(A.row_idx[static_cast<std::size_t>(p)]);
+            b[i] += A.values[static_cast<std::size_t>(p)] * x0[j];
+            if (i != j) b[j] += A.values[static_cast<std::size_t>(p)] * x0[i];
+        }
+    std::vector<double> x = b;
+    Info si;
+    ASSERT_EQ(s.solve(fk, ctrl, si, x.data(), static_cast<int>(A.n), 1), 0);
+    const auto val = smf::bench::validate(A, b, x, 1);
+    EXPECT_LE(val.eta_inf, 1e-10);
 }
 
 // The reuse decision on a probe error: at most 10x the fresh one (floored

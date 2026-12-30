@@ -188,20 +188,79 @@ bool skip_trial_rescue_armed(const AnalysisKeep &ak, const Control &ctrl) {
 // matching's scale up to the same share (stokes128, 1% free).
 constexpr double kRescueMaxFree = 0.02;
 
+// The scale of a rescue matching; empty when it has none.
+std::vector<double> usable_scale(MatchingResult &&mr, Int n) {
+  if (mr.status != ErrorCode::Success || mr.scale.size() != static_cast<std::size_t>(n)) return {};
+  for (const double s : mr.scale)
+    if (!(s > 0.0) || !std::isfinite(s)) return {};
+  return std::move(mr.scale);
+}
+
+// The columns of values `cv` of ak's pattern (cleaned order) that are not
+// all zero, the entries of their rows included.
+std::vector<Int> nonzero_columns(const AnalysisKeep &ak, const std::vector<double> &cv) {
+  std::vector<char> used(static_cast<std::size_t>(ak.n), 0);
+  for (std::size_t j = 0; j < used.size(); ++j)
+    for (Int p = ak.cleaned.col_ptr[j]; p < ak.cleaned.col_ptr[j + 1]; ++p)
+      if (cv[static_cast<std::size_t>(p)] != 0.0)
+        used[j] = used[static_cast<std::size_t>(ak.cleaned.row_idx[static_cast<std::size_t>(p)])] = 1;
+  std::vector<Int> kept;
+  kept.reserve(used.size());
+  for (std::size_t j = 0; j < used.size(); ++j)
+    if (used[j]) kept.push_back(static_cast<Int>(j));
+  return kept;
+}
+
+// The rescue matching's scale of the submatrix of the columns `kept`
+// (increasing, all others zero), 1 for the others.
+std::vector<double> matching_scale_of_columns(const AnalysisKeep &ak, const std::vector<double> &cv,
+                                              const std::vector<Int> &kept, int num_threads) {
+  if (kept.empty()) return {};
+  const std::size_t n = static_cast<std::size_t>(ak.n);
+  std::vector<Int> index(n, 0);
+  for (std::size_t k = 0; k < kept.size(); ++k) index[static_cast<std::size_t>(kept[k])] = static_cast<Int>(k);
+  CscLower C;
+  C.n = static_cast<Int>(kept.size());
+  C.col_ptr.reserve(kept.size() + 1);
+  C.col_ptr.assign(1, 0);
+  C.row_idx.reserve(cv.size());
+  C.values.reserve(cv.size());
+  for (const Int j : kept) {
+    for (Int p = ak.cleaned.col_ptr[static_cast<std::size_t>(j)]; p < ak.cleaned.col_ptr[static_cast<std::size_t>(j) + 1];
+         ++p) {
+      const double v = cv[static_cast<std::size_t>(p)];
+      if (v == 0.0) continue;
+      C.row_idx.push_back(index[static_cast<std::size_t>(ak.cleaned.row_idx[static_cast<std::size_t>(p)])]);
+      C.values.push_back(v);
+    }
+    C.col_ptr.push_back(static_cast<Int>(C.values.size()));
+  }
+  const std::vector<double> sub = usable_scale(compute_rescue_matching_scale(C, kRescueMaxFree, num_threads), C.n);
+  if (sub.empty()) return {};
+  std::vector<double> scale(n, 1.0);
+  for (std::size_t k = 0; k < kept.size(); ++k) scale[static_cast<std::size_t>(kept[k])] = sub[k];
+  return scale;
+}
+
 // The matching scaling of values `cv` of ak's pattern (cleaned order) for
 // the scale-on-delay rescue: the analysis' own matching scale, adopted or
 // rejected, when they are the analysed values, else a matching's that may
 // leave kRescueMaxFree of the columns free. Empty when there is none
 // (structurally singular: an all-zero column, or more unmatched columns
 // than that share). With `exact` the matching is complete, or there is
-// none. cv is borrowed (moved in and back), not copied.
+// none. With `skip_empty` all-zero columns are left out of the matching, with
+// scale 1. cv is borrowed (moved in and back), not copied.
 std::vector<double> matching_scale_of(const AnalysisKeep &ak, std::vector<double> &cv,
-                                      int num_threads, bool exact = false) {
+                                      int num_threads, bool exact = false, bool skip_empty = false) {
   if (cv.size() != ak.cleaned.row_idx.size()) return {};
   const std::vector<double> &analysed =
       !ak.matching_scale.empty() && !ak.matching_scale_partial ? ak.matching_scale
                                                                : ak.rejected_matching_scale;
   if (!analysed.empty() && cv == ak.cleaned.values) return analysed;
+  if (skip_empty) {
+    const std::vector<Int> kept = nonzero_columns(ak, cv);
+    if (kept.size() < static_cast<std::size_t>(ak.n)) return matching_scale_of_columns(ak, cv, kept, num_threads);
+  }
   CscLower C;
   C.n = ak.n;
   C.col_ptr = ak.cleaned.col_ptr;
@@ -210,10 +269,7 @@ std::vector<double> matching_scale_of(const AnalysisKeep &ak, std::vector<double
   MatchingResult mr =
       exact ? compute_symmetric_matching(C) : compute_rescue_matching_scale(C, kRescueMaxFree, num_threads);
   cv = std::move(C.values);
-  if (mr.status != ErrorCode::Success || mr.scale.size() != static_cast<std::size_t>(ak.n)) return {};
-  for (const double s : mr.scale)
-    if (!(s > 0.0) || !std::isfinite(s)) return {};
-  return std::move(mr.scale);
+  return usable_scale(std::move(mr), ak.n);
 }
 
 // Every row's largest scaled entry m_i = max_j |s_i a_ij s_j| of values cv
@@ -367,9 +423,13 @@ std::uint64_t value_signature(const std::vector<double> &cv) {
 // keeps that factor only if its probe's backward error is within
 // kReuseOmegaFactor of the kept one and at most kReuseOmegaMax. Otherwise
 // (no fit, the limit trips, or the probe fails) it computes a new matching
-// scaling. Without a matching scaling (structurally singular values) the
-// factorization runs as Auto resolves it, to the end, and later ones run
-// unarmed while the values' zero pattern stays the same. A first try let
+// scaling. All-zero columns are left out of the matching. Without a matching
+// scaling (structurally singular values) the factorization is redone once
+// more under the limit with pivot_u = kWeakPivotRatio, and stands if it finds
+// zero pivots (GHS_indef/dtoc: at u = 0.01 a null space of 4999 is delayed
+// up to a dense root of 18,000 columns; at 1e-6 351 delays); later ones of
+// that zero pattern start there. Otherwise it runs as Auto resolves it, to
+// the end. A first try let
 // through past Control::scale_on_delay_next_ratio leaves the next one to
 // run under that ratio as its limit (Control::scale_on_delay_carry: rescaled
 // without a try, as after a limit trip). A first try under the full limit may
@@ -421,6 +481,7 @@ FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, 
   // A factor with the kept scale failed its probe.
   bool probe_failed = false;
   std::uint64_t no_matching_signature = 0;
+  bool weak_pivots = false;
   // Control::static_fallback_after_cascade: an earlier factorization of
   // this analysis into this FactorKeep cascaded, so this one takes the
   // static path with no try.
@@ -433,7 +494,9 @@ FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, 
     kept_omega = fkeep.delay_omega;
     kept_row_max = std::move(fkeep.delay_row_max);
     no_matching_signature = fkeep.delay_signature;
+    weak_pivots = fkeep.delay_weak_pivots;
   }
+  fkeep.delay_weak_pivots = false;
   fkeep.delay_analysis = 0;
   fkeep.delay_next = false;
   fkeep.delay_static = false;
@@ -456,19 +519,6 @@ FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, 
       extra_seconds += secs(t0, now());
     }
   };
-  if (no_matching) {
-    // These values' zero pattern had no matching scaling: while it is the
-    // same there is still none, so no stopped try.
-    get_values();
-    if (zero_signature(cv) == no_matching_signature) {
-      const FactorStatus st = run(ak, ctrl, -1.0);
-      if (ran(st)) {
-        fkeep.delay_analysis = ak.serial;
-        fkeep.delay_signature = no_matching_signature;
-      }
-      return finish(st);
-    }
-  }
   const double free_work = delay_free_front_work(ak);
   const double limit = std::floor(ctrl.scale_on_delay_ratio * free_work);
   // RescaleRetry: the zero pivots of the factor to be redone, else -1.
@@ -520,6 +570,49 @@ FactorStatus factor_scale_on_delay(const AnalysisKeep &ak, const Control &ctrl, 
     fkeep.static_rejected_analysis = ak.serial;
     return false;
   };
+  // Values without a matching scaling are singular, whatever the threshold:
+  // a looser one costs only the accuracy of a solve with that singular factor
+  // (Control::continue_on_singular). True when it found zero pivots within
+  // the limit: the factor stands.
+  const auto try_weak_pivots = [&](FactorStatus &st) {
+    Control c = ctrl;
+    c.pivot_u = kWeakPivotRatio;
+    st = run(ak, c, limit);
+    if (st == FactorStatus::Singular && ran(st) && info.num_zero > 0) {
+      fkeep.delay_analysis = ak.serial;
+      fkeep.delay_signature = zero_signature(cv);
+      fkeep.delay_weak_pivots = true;
+      return true;
+    }
+    extra_seconds += info.factor_seconds;
+    info.delay_try_seconds += info.factor_seconds;
+    info.delay_stops = 1;
+    return false;
+  };
+  if (no_matching) {
+    // These values' zero pattern had no matching scaling: while it is the
+    // same there is still none, so no early stop and no check of the zero
+    // pivots, only the limit (other values of that pattern may cascade).
+    get_values();
+    if (zero_signature(cv) == no_matching_signature) {
+      if (weak_pivots && ctrl.pivot_u > kWeakPivotRatio) {
+        FactorStatus st;
+        if (try_weak_pivots(st)) return finish(st);
+      }
+      const FactorStatus st = run(ak, ctrl, limit);
+      if (st != FactorStatus::MaxPivotDelays) {
+        if (ran(st)) {
+          fkeep.delay_analysis = ak.serial;
+          fkeep.delay_signature = no_matching_signature;
+        }
+        return finish(st);
+      }
+      extra_seconds += info.factor_seconds;
+      info.delay_try_seconds += info.factor_seconds;
+      info.delay_stops = 1;
+      goto rescale;
+    }
+  }
   if (go_static) {
     FactorStatus st;
     if (try_static(st)) return finish(st);
@@ -641,7 +734,7 @@ rescale:
   get_values();
   const auto t0 = now();
   std::vector<double> scale =
-      matching_scale_of(ak, cv, deterministic_mode(ctrl) ? 1 : ctrl.num_threads);
+      matching_scale_of(ak, cv, deterministic_mode(ctrl) ? 1 : ctrl.num_threads, false, zeros < 0);
   info.delay_matching_seconds = secs(t0, now());
   extra_seconds += info.delay_matching_seconds;
   FactorStatus st;
@@ -654,6 +747,7 @@ rescale:
     return finish(FactorStatus::Singular);
   }
   if (scale.empty()) {
+    if (ctrl.pivot_u > kWeakPivotRatio && try_weak_pivots(st)) return finish(st);
     st = run(ak, ctrl, -1.0);
     if (ran(st)) {  // no matching scaling: unarmed while the zero pattern holds
       fkeep.delay_analysis = ak.serial;
