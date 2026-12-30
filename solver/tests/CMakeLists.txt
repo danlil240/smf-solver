@@ -382,6 +382,7 @@ add_test(NAME RefactorAllocations COMMAND test_refactor_allocations)
 # A factorization that runs out of memory returns an error (replaces the
 # global operator new: its own executable).
 add_executable(test_out_of_memory test_out_of_memory.cpp)
+target_include_directories(test_out_of_memory PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 target_link_libraries(test_out_of_memory PRIVATE smf GTest::gtest_main)
 add_test(NAME OutOfMemory COMMAND test_out_of_memory)
 
