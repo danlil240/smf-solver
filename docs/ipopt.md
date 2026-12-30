@@ -49,6 +49,8 @@ Plugin settings come from environment variables, each read once per process:
 | `SMF_IPM_SCALAR=1` | Shifted scalar factorization for small, very sparse problems, see below |
 | `SMF_IPM_REFINE` | Refined solves, see below. Default `off`; `auto`: when IPOPT does not refine them (`fast_step_computation=yes`); `on`: always |
 | `SMF_IPM_RESCALE` | `off`: no extra scaling when pivoting breaks down, see below. On by default |
+| `SMF_IPM_REORDER` | `off`: keep the first ordering when delayed pivots multiply the work, see below. On by default |
+| `SMF_KERNEL_ISA=baseline` | Packages for every x86-64 processor: do not use the AVX2 kernels ([building.md](building.md), `SMF_KERNEL_DISPATCH`) |
 | `SMF_PLUGIN_STATS=1` | Call statistics on stderr (`2`: one line per factorization) |
 | `SMF_PLUGIN_CASCADE_STOP` | A factorization whose delayed pivots would take its work past this many times the work without them (and past 1e11) stops and is reported to IPOPT as singular, so IPOPT shifts the matrix. Default 32; `off`: never stop |
 | `SMF_ANALYSIS_CACHE=0` | No analysis cache, see below (`k`: keep at most `k` analyses; default 4) |
@@ -98,7 +100,8 @@ At IPOPT's pivot threshold (1e-8) a factorization may take a pivot that costs ma
 
 - in the first factorizations of a solve, until it has seen that IPOPT refines its steps (usually three). With `fast_step_computation=yes` IPOPT does not, and the search stays on;
 - in the factorization after one that IPOPT refused, for its inertia for example;
-- in all later ones once IPOPT raised the pivot threshold.
+- in all later ones once IPOPT raised the pivot threshold;
+- in all of them once the plugin has changed the ordering because of delayed pivots (see below). The new ordering puts a variable and its constraint next to each other, and IPOPT's threshold then accepts the variable's tiny diagonal entry as a pivot, although the pair is far better.
 
 IPOPT raises the threshold up to `ma97_umax` (1e-4). If you set `ma97_u` to that value, or `ma97_umax` down to `ma97_u`, IPOPT cannot raise it, and a step that it cannot refine does not bring the search back. Use `SMF_PIVOT_SEARCH=always` then.
 
@@ -111,7 +114,11 @@ On a badly scaled system, very many pivots can fail the threshold test. The fact
 - When IPOPT raises the pivot threshold (after a refinement that failed, for example), the plugin adds equilibration scaling.
 - A factorization that is stopped is tried once more with that scaling before it is reported as singular. If that works, the rest of the solve keeps the scaling.
 
-`SMF_IPM_RESCALE=off` turns both off. Try it when a problem needs many more iterations than with smf 0.3.5 ([test results](performance/2026-12-28-refined-solves.md)). This section and the one above apply to the MA97 plugin, not to the native interface (`linear_solver=smf`).
+`SMF_IPM_RESCALE=off` turns both off. Try it when a problem needs many more iterations than with smf 0.3.5 ([test results](performance/2026-12-28-refined-solves.md)).
+
+There is a milder form of the same trouble: the factorizations succeed, but delayed pivots make them several times as much work as the analysis predicted. It can cost accuracy too. When that is so on average (at least twice the predicted flops) and in the last factorization (at least four times the predicted work), the plugin analyses the matrix once more with an ordering that keeps matched pivot pairs together, and switches to it if it is cheaper than the factorizations so far. On the control problem `cont5_2_4_l` this takes IPOPT from 20 s to 4.4 s (1 thread, medians of 4 runs), and from 19 iterations to 14: with the first ordering some factorizations there count one to four negative eigenvalues too many, and IPOPT regularizes for nothing. Where the delays end by themselves after a few factorizations it saves little, and with 8 threads the new ordering can then be the slower one: 5 to 9% more factorization time on `ex4_2_160`. `SMF_IPM_REORDER=off` turns it off.
+
+This section and the one above apply to the MA97 plugin, not to the native interface (`linear_solver=smf`).
 
 ## Run-to-run differences
 
@@ -129,4 +136,4 @@ If the model itself uses NumPy, turn off its AVX-512 code too:
 export NPY_DISABLE_CPU_FEATURES=X86_V4
 ```
 
-A user found this on AMD EPYC 7J13 and 9J14 ([#143](https://github.com/danlil240/smf-solver/issues/143)). With the first setting, 4 starts of the flip above took the same path on both. A model with a neural network evaluated in NumPy needed the second one as well (1 start checked). Both settings keep AVX-512 code from being used, so they can cost speed. Use them for comparisons, not by default.
+A user found this on AMD EPYC 7J13 and 9J14 ([#143](https://github.com/danlil240/smf-solver/issues/143)). With the first setting, 4 starts of the flip above took the same path on both. A model with a neural network evaluated in NumPy needed the second one as well (1 start checked). Both settings keep AVX-512 code from being used, so they can cost speed. Use them for comparisons, not by default. In a package for every x86-64 processor (conda-forge, Julia) smf's own kernels also depend on the CPU, but only on whether it has AVX2 and FMA; `SMF_KERNEL_ISA=baseline` gives all CPUs the same ones.

@@ -16,8 +16,11 @@
 
 #if !defined(SMF_BATCH_DISPATCH)
 #include "smf/batch/vec.hpp"
-#elif defined(__APPLE__)
+#else
+#include "cpu_features.hpp"
+#if defined(__APPLE__)
 #include <sys/sysctl.h>
+#endif
 #endif
 
 namespace smf::batch {
@@ -45,40 +48,20 @@ namespace {
 
 enum class Isa { Sse2, Avx2, Avx512 };
 
-void cpuid(unsigned leaf, unsigned sub, unsigned r[4]) {
-    __asm__ __volatile__("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(sub));
-}
-
-/// The register states that the system saves (XCR0).
-unsigned long long saved_states() {
-    unsigned lo = 0, hi = 0;
-    __asm__ __volatile__("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
-    return static_cast<unsigned long long>(hi) << 32 | lo;
-}
-
-bool bit(unsigned word, int i) { return (word >> i & 1u) != 0; }
-
 /// The widest instruction set that the processor and the system support.
 Isa supported() {
+    if (!cpu::has_avx2_fma()) return Isa::Sse2;
     unsigned r[4];
-    cpuid(0, 0, r);
-    if (r[0] < 7) return Isa::Sse2;
-    cpuid(1, 0, r);
-    const bool fma = bit(r[2], 12), osxsave = bit(r[2], 27), avx = bit(r[2], 28);
-    if (!fma || !osxsave || !avx) return Isa::Sse2;
-    const unsigned long long states = saved_states();
-    if ((states & 0x6) != 0x6) return Isa::Sse2; // the XMM and YMM registers
-    cpuid(7, 0, r);
-    if (!bit(r[1], 5)) return Isa::Sse2;     // AVX2
+    cpu::cpuid(7, 0, r);
     for (const int b : {16, 17, 28, 30, 31}) // AVX-512 F, DQ, CD, BW and VL, as in x86-64-v4
-        if (!bit(r[1], b)) return Isa::Avx2;
+        if (!cpu::bit(r[1], b)) return Isa::Avx2;
 #if defined(__APPLE__)
     // macOS saves the AVX-512 registers of a thread from its first use on, so XCR0 does not tell yet.
     int on = 0;
     std::size_t size = sizeof on;
     const bool saved = sysctlbyname("hw.optional.avx512f", &on, &size, nullptr, 0) == 0 && on != 0;
 #else
-    const bool saved = (states & 0xE0) == 0xE0; // the mask registers and both halves of ZMM0-31
+    const bool saved = (cpu::saved_states() & 0xE0) == 0xE0; // the mask registers and both halves of ZMM0-31
 #endif
     return saved ? Isa::Avx512 : Isa::Avx2;
 }

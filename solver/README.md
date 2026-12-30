@@ -37,6 +37,7 @@ Available CMake options (all `ON` unless noted):
 | `SMF_USE_METIS`         | ON      | Enable METIS 5 fill-reducing ordering    |
 | `SMF_USE_SUITESPARSE_AMD` | ON   | Enable SuiteSparse AMD ordering          |
 | `SMF_DETERMINISTIC`     | OFF     | Enable reproducible (deterministic) mode |
+| `SMF_KERNEL_DISPATCH`   | ON      | Builds for every x86-64 processor: hold the dense kernels for AVX2 too and choose at run time |
 | `SMF_BUILD_TESTS`       | ON      | Build unit tests                         |
 | `SMF_BUILD_BENCHMARKS`  | ON      | Build benchmarks                         |
 | `SMF_SANITIZE`          | OFF     | Enable `-fsanitize=address,undefined`    |

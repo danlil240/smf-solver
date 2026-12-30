@@ -448,6 +448,7 @@ bool finalize_factor_from_front_results(
   fkeep.n = keep.n;
   fkeep.factor_col_ptr.assign(static_cast<std::size_t>(ns) + 1, 0);
   fkeep.pivot_types.assign(static_cast<std::size_t>(ns), {});
+  fkeep.front_pivots.assign(static_cast<std::size_t>(ns), 0);
 
   LongInt offset = 0;
   for (int s = 0; s < ns; ++s) {
@@ -460,6 +461,7 @@ bool finalize_factor_from_front_results(
       return false;
     }
     fkeep.pivot_types[si] = fr.pivot_tags;
+    fkeep.front_pivots[si] = static_cast<Int>(fr.pivot_tags.size());
 
     total_inertia.positive += fr.inertia.positive;
     total_inertia.negative += fr.inertia.negative;
@@ -625,7 +627,7 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
   const auto t0 = std::chrono::steady_clock::now();
   phase_mark("fi_entry");
   // The last lean factorization into this FactorKeep set up the same analysis:
-  // its perm / iperm and per-supernode pivot_types slots stand. Cleared until
+  // its perm / iperm and per-supernode front_pivots slots stand. Cleared until
   // this factorization completes its own setup (every error return leaves 0).
   const bool setup_reuse = fkeep.setup_analysis == keep.serial && fkeep.analysis == &keep;
   fkeep.setup_analysis = 0;
@@ -658,6 +660,7 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
   info.top_seconds = 0.0;
   info.gather_seconds = 0.0;
   info.small_front_handovers = 0;
+  info.small_mapped_fronts = 0;
   info.aborted_flops_skipped = 0.0;
   info.front_work = 0.0;
   ws.front_heap_allocations_last_call = 0;
@@ -670,8 +673,17 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
   // (CallBlasGuard).
   const CallBlasGuard call_blas(ctrl);
 
-  if (!check_analysis_storage_bounds(
-          keep, std::min(ctrl.max_factor_entries, kMaxFactorStorageEntries))) {
+  const LongInt max_entries = std::min(ctrl.max_factor_entries, kMaxFactorStorageEntries);
+  auto &plan = ws.symbolic_plan;
+  if (plan.checked_analysis != keep.serial || plan.checked_max_entries != max_entries) {
+    plan.checked_analysis = 0;
+    if (check_analysis_storage_bounds(keep, max_entries)) {
+      plan.free_work = delay_free_front_work(keep);
+      plan.checked_max_entries = max_entries;
+      plan.checked_analysis = keep.serial;
+    }
+  }
+  if (plan.checked_analysis == 0) {
     fkeep.factor_values.clear();
     fkeep.status = FactorStatus::Singular;
     info.factor_status = FactorStatus::Singular;
@@ -735,7 +747,7 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
       !keep.matching_scale_partial && ws.clean_values == keep.cleaned.values)
     work_limit = -1.0;
   // Control::cascade_stop_ratio: the tighter of the two limits stands.
-  const double cascade_limit = cascade_stop_limit(keep, ctrl);
+  const double cascade_limit = cascade_stop_limit(plan.free_work, ctrl);
   if (cascade_limit >= 0.0 && (work_limit < 0.0 || cascade_limit < work_limit)) work_limit = cascade_limit;
 
   fkeep.scale.clear();
@@ -761,13 +773,18 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
       sc_err = compute_scaling_for_method(order_only, scaling, fkeep.scale, ctrl.print_level,
                                           user_scale);
     } else {
-      CscLower clean_mat;
-      clean_mat.n = keep.n;
-      clean_mat.col_ptr = keep.cleaned.col_ptr;
-      clean_mat.row_idx = keep.cleaned.row_idx;
-      clean_mat.values = ws.clean_values;
+      CscLower &clean_mat = ws.scaling_matrix;
+      if (ws.scaling_analysis != keep.serial) {
+        ws.scaling_analysis = 0;  // until both copies are made
+        clean_mat.n = keep.n;
+        clean_mat.col_ptr = keep.cleaned.col_ptr;
+        clean_mat.row_idx = keep.cleaned.row_idx;
+        ws.scaling_analysis = keep.serial;
+      }
+      clean_mat.values.swap(ws.clean_values);
       sc_err = compute_scaling_for_method(clean_mat, scaling, fkeep.scale,
                                           ctrl.print_level, user_scale);
+      clean_mat.values.swap(ws.clean_values);
     }
     if (sc_err != ErrorCode::Success) {
       fkeep.factor_values.clear();
@@ -836,9 +853,12 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
     fkeep.perm.assign(keep.perm.begin(), keep.perm.end());
     fkeep.iperm.assign(keep.iperm.begin(), keep.iperm.end());
   }
-  fkeep.num_perm.resize(static_cast<std::size_t>(keep.n));
-  std::iota(fkeep.num_perm.begin(), fkeep.num_perm.end(), 0);
-  fkeep.num_iperm = fkeep.num_perm;
+  if (!setup_reuse || fkeep.num_perm.size() != keep.perm.size() ||
+      fkeep.num_iperm.size() != keep.perm.size()) {
+    fkeep.num_perm.resize(static_cast<std::size_t>(keep.n));
+    std::iota(fkeep.num_perm.begin(), fkeep.num_perm.end(), 0);
+    fkeep.num_iperm = fkeep.num_perm;
+  }
   fkeep.analysis = &keep;
   fkeep.is_posdef = false;
   fkeep.static_pivots = 0;
@@ -856,8 +876,9 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
   // Every front of a factorization that completes writes its own slot; a
   // reused setup keeps the slots' storage instead of freeing and
   // reallocating one small vector per supernode.
-  if (!setup_reuse || fkeep.pivot_types.size() != static_cast<std::size_t>(ns))
-    fkeep.pivot_types.assign(static_cast<std::size_t>(ns), {});
+  fkeep.pivot_types.clear();
+  if (!setup_reuse || fkeep.front_pivots.size() != static_cast<std::size_t>(ns))
+    fkeep.front_pivots.assign(static_cast<std::size_t>(ns), 0);
 
   if (ns == 0 || keep.n == 0) {
     fkeep.factor_values.clear();
@@ -984,6 +1005,7 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
     info.top_seconds = st.top_seconds;
     info.gather_seconds = st.gather_seconds;
       info.small_front_handovers = st.small_front_handovers;
+      info.small_mapped_fronts = st.small_mapped_fronts;
       info.num_positive = st.inertia.positive;
       info.num_negative = st.inertia.negative;
       info.num_zero = st.inertia.zero;
@@ -1023,6 +1045,7 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
     info.top_seconds = st.top_seconds;
     info.gather_seconds = st.gather_seconds;
     info.small_front_handovers = st.small_front_handovers;
+    info.small_mapped_fronts = st.small_mapped_fronts;
     info.num_positive = st.inertia.positive;
     info.num_negative = st.inertia.negative;
     info.num_zero = st.inertia.zero;
@@ -1218,9 +1241,9 @@ double delay_free_front_work(const AnalysisKeep &keep) {
   return total;
 }
 
-double cascade_stop_limit(const AnalysisKeep &keep, const Control &ctrl) {
+double cascade_stop_limit(double free_work, const Control &ctrl) {
   if (!(ctrl.cascade_stop_ratio >= 0.0)) return -1.0;
-  return std::floor(std::max(ctrl.cascade_stop_ratio * delay_free_front_work(keep), ctrl.cascade_stop_min_work));
+  return std::floor(std::max(ctrl.cascade_stop_ratio * free_work, ctrl.cascade_stop_min_work));
 }
 
 FactorStatus factor_indef(const AnalysisKeep &keep, const Control &ctrl,

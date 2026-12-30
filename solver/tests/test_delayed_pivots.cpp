@@ -1,3 +1,4 @@
+#include "optional_libraries.hpp"
 #include "../benchmarks/common/validation.hpp"
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
@@ -315,6 +316,7 @@ CscLower delayed_kkt(int g, int m, double hdiag)
 } // namespace
 
 TEST(DelayedPivots, RealizedDelayTriggerReanalysesOnce) {
+    SMF_NEEDS_AMD();
     const int g = 30, m = 300;
     const CscLower A = delayed_kkt(g, m, 4.0);
     const int n = A.n;

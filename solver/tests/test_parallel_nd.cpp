@@ -3,6 +3,7 @@
 // counts, and the METIS thread-safety gate it relies on.
 #include <gtest/gtest.h>
 
+#include "optional_libraries.hpp"
 #include "smf/control.hpp"
 #include "smf/info.hpp"
 #include "smf/matrix_market.hpp"
@@ -186,6 +187,7 @@ bool load_large(const char* name, smf::CscLower& A)
 
 TEST(ParallelNd, ValidPermutation)
 {
+    SMF_NEEDS_THREADSAFE_METIS();
     const Graph g = grid(30, 30, 30);
     expect_close_to_metis(spd_from_graph(g), g, 2, "poisson3d_30");
 
@@ -202,6 +204,7 @@ TEST(ParallelNd, ValidPermutation)
 
 TEST(ParallelNd, DisconnectedAndTiny)
 {
+    SMF_NEEDS_THREADSAFE_METIS();
     // Two disjoint 20x20 grids: the top split is along the components, so
     // one grid is numbered entirely before the other.
     std::vector<std::pair<Int, Int>> e;
@@ -231,6 +234,7 @@ TEST(ParallelNd, DisconnectedAndTiny)
 
 TEST(ParallelNd, CompressionExpands)
 {
+    SMF_NEEDS_THREADSAFE_METIS();
     const Graph base = grid(24, 24, 1);
     const Graph g = multi_dof(base, 3);
     std::vector<Int> super_of;
@@ -265,6 +269,7 @@ TEST(ParallelNd, CompressionExpands)
 
 TEST(ParallelNd, DeterministicAcrossThreads)
 {
+    SMF_NEEDS_THREADSAFE_METIS();
     const Graph g = multi_dof(grid(14, 14, 14), 2);
     std::vector<Int> ref;
     ASSERT_TRUE(smf::parallel_nd_order(g.n, g.xadj, g.adj, nullptr, 1, ref));
@@ -284,6 +289,7 @@ TEST(ParallelNd, DeterministicAcrossThreads)
 // is). The order is the same at every thread count and on every repeat.
 TEST(ParallelNd, SplitSeparatorDeterministicAcrossThreads)
 {
+    SMF_NEEDS_THREADSAFE_METIS();
     const Graph g = grid(24, 24, 24);
     std::vector<Int> ref;
     ASSERT_TRUE(smf::parallel_nd_order(g.n, g.xadj, g.adj, nullptr, 1, ref));
@@ -298,6 +304,7 @@ TEST(ParallelNd, SplitSeparatorDeterministicAcrossThreads)
 
 TEST(ParallelNd, ReserveCallerCoreDeterministicAndCancel)
 {
+    SMF_NEEDS_THREADSAFE_METIS();
     const Graph g = grid(24, 24, 24);
     std::vector<Int> ref(static_cast<std::size_t>(g.n));
     ASSERT_TRUE(smf::parallel_nd_order(g.n, g.xadj.data(), g.adj.data(), nullptr, 1, ref.data()));

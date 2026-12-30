@@ -47,7 +47,8 @@ public:
     if (n > chunk_) return take_big(n);
     for (;; ++cur_, used_ = 0) {
       if (cur_ == chunks_.size()) {
-        chunks_.emplace_back(new T[chunk_]);
+        std::unique_ptr<T[]> c(new T[chunk_]);  // owned before the vector grows, which can throw
+        chunks_.push_back(std::move(c));
         ++growths_;
       }
       if (used_ + n <= chunk_) {

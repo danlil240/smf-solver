@@ -311,6 +311,7 @@ std::mutex &blas_guard_mutex() {
 // BLAS-thread accounting (blas_threads_active): this thread's count, the
 // sum over threads, and its peak.
 thread_local int tl_counted = 0;
+thread_local bool tl_count_paused = false;
 // BlasShareScope: the share this thread's BLAS calls follow, and the count
 // last set from it (0: none yet).
 thread_local const std::atomic<int> *tl_share = nullptr;
@@ -342,6 +343,7 @@ void process_threads_leave(int prev) noexcept {
 #endif
 
 void count_change(int delta) noexcept {
+    if (tl_count_paused) return;
     const int now = g_active.fetch_add(delta, std::memory_order_relaxed) + delta;
     int peak = g_peak.load(std::memory_order_relaxed);
     while (now > peak && !g_peak.compare_exchange_weak(peak, now, std::memory_order_relaxed)) {
@@ -361,16 +363,24 @@ bool blas_is_pinned_serial() noexcept
 BlasSerialPinScope::BlasSerialPinScope() noexcept
 {
 #if !SMF_BLAS_THREAD_LOCAL
+    // Inside another pin (a front's shared update inside a pool job, on
+    // several threads at once): only the count, without the lock. The pin
+    // that raises it from 0 has set BLAS to one thread before.
+    for (int d = g_serial_pin_depth.load(std::memory_order_acquire); d > 0;)
+        if (g_serial_pin_depth.compare_exchange_weak(d, d + 1, std::memory_order_acq_rel, std::memory_order_acquire))
+            return;
     std::lock_guard<std::mutex> lock(blas_guard_mutex());
-    if (g_serial_pin_depth.fetch_add(1, std::memory_order_acq_rel) == 0) {
-        g_serial_pin_saved = process_threads_enter(1);
-    }
+    if (g_serial_pin_depth.load(std::memory_order_acquire) == 0) g_serial_pin_saved = process_threads_enter(1);
+    g_serial_pin_depth.fetch_add(1, std::memory_order_acq_rel);
 #endif
 }
 
 BlasSerialPinScope::~BlasSerialPinScope() noexcept
 {
 #if !SMF_BLAS_THREAD_LOCAL
+    for (int d = g_serial_pin_depth.load(std::memory_order_acquire); d > 1;)
+        if (g_serial_pin_depth.compare_exchange_weak(d, d - 1, std::memory_order_acq_rel, std::memory_order_acquire))
+            return;
     std::lock_guard<std::mutex> lock(blas_guard_mutex());
     if (g_serial_pin_depth.fetch_sub(1, std::memory_order_acq_rel) == 1) {
         process_threads_leave(g_serial_pin_saved);
@@ -531,6 +541,9 @@ BlasIdleScope::~BlasIdleScope() noexcept
     count_change(prev_counted_ - tl_counted);
     tl_counted = prev_counted_;
 }
+
+void blas_pause_counting() noexcept { tl_count_paused = true; }
+void blas_resume_counting() noexcept { tl_count_paused = false; }
 
 int blas_max_threads() noexcept { return blas_get_num_threads(); }
 

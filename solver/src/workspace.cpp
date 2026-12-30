@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
+#include <new>
 #if defined(__AVX2__)
 #include <immintrin.h>
 #endif
@@ -21,6 +23,18 @@ void SolveWorkspace::ensure_capacity(int n, int max_p, int max_q, int nrhs) {
     if (loc.size() < p_sz) loc.resize(p_sz);
     if (ext.size() < q_sz) ext.resize(q_sz);
     if (rhs_perm.size() < n_sz * nrhs_sz) rhs_perm.resize(n_sz * nrhs_sz);
+}
+
+void ZeroedArray::Free::operator()(double *p) const noexcept { std::free(p); }
+
+double *ZeroedArray::zeros(std::size_t n) {
+    if (n != n_) {
+        n_ = 0;
+        data_.reset(static_cast<double *>(std::calloc(n > 0 ? n : 1, sizeof(double))));
+        if (!data_) throw std::bad_alloc();
+        n_ = n;
+    }
+    return data_.get();
 }
 
 SolvePool &SolveWorkspace::ensure_pool(int nthreads) {

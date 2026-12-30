@@ -3,6 +3,7 @@
 #include "smf/control.hpp"
 #include "smf/info.hpp"
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -103,6 +104,41 @@ TEST(ScalingEquilib, ComputeScale_SimpleMatrix) {
     EXPECT_NEAR(scale[0], 1.0 / std::sqrt(4.0), 1e-12);
     EXPECT_NEAR(scale[1], 1.0 / std::sqrt(9.0), 1e-12);
     EXPECT_NEAR(scale[2], 1.0 / std::sqrt(1.0), 1e-12);
+}
+
+// Three sweeps of scale[i] /= sqrt(max_j |S A S|_ij), entry by entry: the same
+// bits, with an empty column, a zero one, and entries over many decades.
+TEST(ScalingEquilib, SameBitsAsThePlainSweeps) {
+    const int n = 200;
+    CscLower A;
+    A.n = n;
+    A.col_ptr.push_back(0);
+    unsigned r = 12345;
+    const auto next = [&r] { return r = r * 1103515245u + 12345u, (r >> 8) & 0xFFFFu; };
+    for (int j = 0; j < n; ++j) {
+        for (int i = j; i < n && j != 17; ++i) {
+            if (i != j && next() % 11 != 0) continue;
+            if (i == j && j % 5 == 0) continue;  // no diagonal entry
+            const double v = j == 40 ? 0.0 : std::ldexp(1.0 + next() / 65536.0, static_cast<int>(next() % 80) - 40);
+            A.row_idx.push_back(i);
+            A.values.push_back(next() % 2 != 0 ? v : -v);
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    std::vector<double> plain(n, 1.0);
+    for (int sweep = 0; sweep < 3; ++sweep) {
+        std::vector<double> top(n, 0.0);
+        for (int j = 0; j < n; ++j)
+            for (Int k = A.col_ptr[j]; k < A.col_ptr[j + 1]; ++k) {
+                const int i = static_cast<int>(A.row_idx[k]);
+                const double v = std::abs(A.values[k]) * plain[i] * plain[j];
+                top[i] = std::max(top[i], v);
+                top[j] = std::max(top[j], v);
+            }
+        for (int i = 0; i < n; ++i)
+            if (top[i] > 0.0) plain[i] /= std::sqrt(top[i]);
+    }
+    EXPECT_EQ(compute_equilibration_scale(A, 3), plain);
 }
 
 TEST(ScalingEquilib, ApplyScaleRoundTrip) {

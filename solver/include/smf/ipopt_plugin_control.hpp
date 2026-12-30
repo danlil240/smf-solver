@@ -390,9 +390,10 @@ inline std::optional<Control> ipopt_plugin_control(const Ma97Options &opt = Ma97
 /// SMF_IPM_SCALAR=1 (IpmControl::scalar_shift 1e-8; a value below 1 is the
 /// shift itself). SMF_IPM_REFINE=off|auto|on (IpmControl::refine) is off
 /// unless set too: it saves iterations with fast_step_computation, but costs
-/// more time than that on most problems measured. The exception is
-/// SMF_IPM_RESCALE (IpmControl::rescue_scaling), on unless "off": it acts only
-/// where a factorization would otherwise break down. IpmControl::
+/// more time than that on most problems measured. The exceptions are
+/// SMF_IPM_RESCALE (IpmControl::rescue_scaling) and SMF_IPM_REORDER
+/// (IpmControl::rescue_ordering), on unless "off": they act only where a
+/// factorization breaks down or its delays multiply its work. IpmControl::
 /// search_on_demand is on too, unless SMF_PIVOT_SEARCH=always.
 inline IpmControl ipopt_plugin_ipm_control()
 {
@@ -428,6 +429,8 @@ inline IpmControl ipopt_plugin_ipm_control()
         ipm.rescue_scaling = s == nullptr || std::strcmp(s, "off") != 0;
         const char *p = std::getenv("SMF_PIVOT_SEARCH");
         ipm.search_on_demand = p == nullptr || std::strcmp(p, "always") != 0;
+        const char *o = std::getenv("SMF_IPM_REORDER");
+        ipm.rescue_ordering = o == nullptr || std::strcmp(o, "off") != 0;
         return ipm;
     };
     return read_ipm();

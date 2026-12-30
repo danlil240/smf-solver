@@ -46,10 +46,10 @@ Factored factor(const Solver &s, const AnalysisKeep &ak, const std::vector<doubl
     std::map<LongInt, const SolveStep *> by_offset;
     for (const SolveStep &st : fk.solve_steps)
         if (st.p > 0) by_offset[st.factor_offset] = &st;
-    r.nodes.resize(fk.pivot_types.size());
-    for (std::size_t sn = 0; sn < fk.pivot_types.size(); ++sn) {
+    r.nodes.resize(fk.front_pivots.size());
+    for (std::size_t sn = 0; sn < fk.front_pivots.size(); ++sn) {
         const auto it = by_offset.find(fk.factor_col_ptr[sn]);
-        if (fk.pivot_types[sn].empty() || it == by_offset.end()) continue;
+        if (fk.front_pivots[sn] == 0 || it == by_offset.end()) continue;
         const auto vb = fk.factor_values.begin() + static_cast<std::ptrdiff_t>(it->second->factor_offset);
         r.nodes[sn].assign(vb, vb + static_cast<std::ptrdiff_t>(it->second->f) * it->second->p);
     }

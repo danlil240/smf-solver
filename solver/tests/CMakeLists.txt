@@ -325,6 +325,46 @@ if(WIN32)
 endif()
 add_test(NAME TreeParallel COMMAND test_tree_parallel)
 
+# The solve kernels of one front, against plain loops.
+add_executable(test_solve_kernels test_solve_kernels.cpp)
+target_include_directories(test_solve_kernels PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_compile_definitions(test_solve_kernels PRIVATE $<$<BOOL:${SMF_KERNEL_DISPATCH}>:SMF_KERNEL_DISPATCH=1>)
+target_link_libraries(test_solve_kernels PRIVATE smf GTest::gtest_main)
+if(WIN32)
+    target_link_libraries(test_solve_kernels PRIVATE psapi)
+endif()
+add_test(NAME SolveKernels COMMAND test_solve_kernels)
+
+# The threaded solve of one right-hand side.
+add_executable(test_tree_solve
+    test_tree_solve.cpp
+    ../benchmarks/common/validation.cpp
+)
+target_include_directories(test_tree_solve PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_compile_definitions(test_tree_solve PRIVATE $<$<BOOL:${SMF_KERNEL_DISPATCH}>:SMF_KERNEL_DISPATCH=1>)
+target_link_libraries(test_tree_solve PRIVATE smf GTest::gtest_main)
+if(WIN32)
+    target_link_libraries(test_tree_solve PRIVATE psapi)
+endif()
+add_test(NAME TreeSolve COMMAND test_tree_solve)
+
+# The kernels chosen at run time. Tests of the factor and the solve run a second
+# time with the kernels of the baseline; a build that has AVX2 anyway, or not at
+# all, holds one version only and ignores the variable.
+add_executable(test_kernel_isa test_kernel_isa.cpp)
+target_include_directories(test_kernel_isa PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(test_kernel_isa PRIVATE smf GTest::gtest_main)
+add_test(NAME KernelIsa COMMAND test_kernel_isa)
+if(SMF_KERNEL_DISPATCH)
+    foreach(_test KernelIsa:kernel_isa LDLTDense:ldlt_dense SolveDiag:solve_diag IpmSession:ipm_session)
+        string(REPLACE ":" ";" _test "${_test}")
+        list(GET _test 0 _name)
+        list(GET _test 1 _program)
+        add_test(NAME ${_name}_baseline COMMAND test_${_program})
+        set_tests_properties(${_name}_baseline PROPERTIES ENVIRONMENT SMF_KERNEL_ISA=baseline)
+    endforeach()
+endif()
+
 # Top-part scheduler of the subtree-parallel factorization (src/parallel).
 add_executable(test_top_scheduler test_top_scheduler.cpp)
 target_include_directories(test_top_scheduler PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
@@ -361,6 +401,8 @@ add_test(NAME RefactorAllocations COMMAND test_refactor_allocations)
 # A factorization that runs out of memory returns an error (replaces the
 # global operator new: its own executable).
 add_executable(test_out_of_memory test_out_of_memory.cpp)
+target_include_directories(test_out_of_memory PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_compile_definitions(test_out_of_memory PRIVATE $<$<BOOL:${SMF_KERNEL_DISPATCH}>:SMF_KERNEL_DISPATCH=1>)
 target_link_libraries(test_out_of_memory PRIVATE smf GTest::gtest_main)
 add_test(NAME OutOfMemory COMMAND test_out_of_memory)
 
@@ -642,5 +684,14 @@ if(SMF_BUILD_BATCH)
             ${CMAKE_CURRENT_BINARY_DIR}/generated ${CMAKE_CURRENT_SOURCE_DIR}/../src)
         target_link_libraries(test_batch_casadi PRIVATE smf_batch GTest::gtest_main)
         add_test(NAME BatchCasadi COMMAND test_batch_casadi)
+    endif()
+
+    # smf_batch orders with AMD only, and throws without it.
+    if(NOT SMF_HAS_AMD)
+        foreach(_test BatchLdlt BatchSolver BatchSolver_sse2 BatchSolver_avx2 BatchCApi BatchCasadi)
+            if(TEST ${_test})
+                set_tests_properties(${_test} PROPERTIES DISABLED TRUE)
+            endif()
+        endforeach()
     endif()
 endif()

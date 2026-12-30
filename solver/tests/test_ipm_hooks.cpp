@@ -6,6 +6,7 @@
 // When the limit is not exceeded the factor must be bit-identical to an
 // unarmed run.
 
+#include "optional_libraries.hpp"
 #include "../benchmarks/common/validation.hpp"
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
@@ -398,6 +399,7 @@ std::vector<Int> paired_order(std::vector<Int> &pairs) {
 } // namespace
 
 TEST(IpmHooks, UserPermMatchesAmdFactor) {
+    SMF_NEEDS_AMD();
     // AMD's final order fed back in gives the same elimination tree and
     // fill. Relaxed amalgamation is greedy and sees the tree in a new
     // postorder, so its stored zeros can differ slightly: exact on the

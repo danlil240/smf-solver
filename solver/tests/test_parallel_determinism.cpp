@@ -490,9 +490,11 @@ TEST(ParallelDeterminism, BitwiseAcrossThreadCounts) {
         SCOPED_TRACE(c.name);
         const DetRun ref = det_run(c, 1);
         ASSERT_FALSE(ref.x.empty());
+#if defined(SMF_HAS_METIS) && SMF_HAS_METIS
         if (c.ordering == OrderingMethod::AutoParallel)
             EXPECT_EQ(ref.ordering_used, static_cast<int>(OrderingMethod::METIS))
                 << "METIS candidate not kept: the ordering path is not exercised";
+#endif
         int mismatches = 0;
         for (const int threads : {1, 2, 4, 8, 16}) {
             for (int run = 0; run < kRuns; ++run) {
@@ -1101,7 +1103,7 @@ PluginDetRun plugin_det_run(const CscLower &A, int threads, bool auto_threads) {
             const std::size_t ns = fk.factor_col_ptr.empty() ? 0 : fk.factor_col_ptr.size() - 1;
             LongInt total = 0;
             for (std::size_t sn = 0; sn < ns; ++sn) {
-                const std::size_t p = sn < fk.pivot_types.size() ? fk.pivot_types[sn].size() : 0;
+                const std::size_t p = sn < fk.front_pivots.size() ? static_cast<std::size_t>(fk.front_pivots[sn]) : 0;
                 LongInt len = 0;
                 if (p > 0) {
                     const auto found = step_at.find(fk.factor_col_ptr[sn]);

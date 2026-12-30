@@ -283,13 +283,18 @@ struct Agreement {
 // alone (cond(A) * eps above it), per test; every other case must meet it.
 //  InverseDiag: indef_rand_1500 (8.8e-13 at 1 thread, ill-conditioned dense
 //    indefinite blocks), robot_arm_8k (4 threads: the parallel solve's own
-//    run-to-run spread is 2e-5).
+//    run-to-run spread is 2e-5); without AMD also kkt_pde_opt (1.3e-13, its
+//    residual 2.6e-15).
 //  MultiRhs (BLAS-3 vs BLAS-2 order, no inverse needed): indef_helmholtz_50
 //    (5.6e-13), indef_rand_1500 (1.6e-12), kkt_eq_qp (1.7e-14), kkt_pde_opt
 //    (4.1e-14), pde_control_120 (6.9e-14), acopf_grid_80 (7.7e-14 at 1
 //    thread, 6.5e-14 at 4).
 bool floor_case(const std::string &test, const std::string &name) {
-  static const char *const inverse_diag[] = {"indef_helmholtz_50", "indef_rand_1500", "robot_arm_8k"};
+  static const char *const inverse_diag[] = {
+#if !defined(SMF_HAS_AMD) || !SMF_HAS_AMD
+      "kkt_pde_opt",
+#endif
+      "indef_helmholtz_50", "indef_rand_1500", "robot_arm_8k"};
   static const char *const multi_rhs[] = {"indef_helmholtz_50", "indef_rand_1500", "kkt_eq_qp",
                                           "kkt_pde_opt", "pde_control_120", "acopf_grid_80"};
   if (test == "InverseDiag") {

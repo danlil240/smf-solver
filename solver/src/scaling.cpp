@@ -65,19 +65,21 @@ std::vector<double> compute_equilibration_scale(const CscLower& A,
         // The full symmetric matrix has both (i,j) and (j,i).
         std::vector<double> row_max(n, 0.0);
 
+        const double *const s = scale.data();
+        double *const rm = row_max.data();
         for (int col = 0; col < n; ++col) {
+            // An entry of the lower triangle counts for its row and its
+            // column. The column's maximum stays in a register: through
+            // memory, each entry would wait for the one before.
+            const double s_col = s[col];
+            double col_max = 0.0;
             for (Int k = A.col_ptr[col]; k < A.col_ptr[col + 1]; ++k) {
-                int row = static_cast<int>(A.row_idx[k]);
-                double val = std::abs(A.values[k]) * scale[row] * scale[col];
-                // diagonal contributes to row=col only once
-                if (row == col) {
-                    row_max[row] = std::max(row_max[row], val);
-                } else {
-                    // lower triangle: (row, col) — contributes to both row and col
-                    row_max[row] = std::max(row_max[row], val);
-                    row_max[col] = std::max(row_max[col], val);
-                }
+                const int row = static_cast<int>(A.row_idx[k]);
+                const double val = std::abs(A.values[k]) * s[row] * s_col;
+                rm[row] = std::max(rm[row], val);
+                col_max = std::max(col_max, val);
             }
+            rm[col] = std::max(rm[col], col_max);
         }
 
         // Update scale

@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "optional_libraries.hpp"
 #include "smf/etree.hpp"
 #include "smf/ordering.hpp"
 #include "smf/ordering_metis.hpp"
@@ -159,6 +160,7 @@ smf::CscLower kkt_grid(int g, int m)
 
 TEST(MetisOrdering, MatchingKeepsPairsAdjacent)
 {
+    SMF_NEEDS_AMD();
     const int g = 30, m = 200, nx = g * g, n = nx + m;
     const smf::CscLower A = kkt_grid(g, m);
     for (smf::CompressedOrder how : {smf::CompressedOrder::Amd, smf::CompressedOrder::Metis,
@@ -192,6 +194,7 @@ TEST(MetisOrdering, MatchingKeepsPairsAdjacent)
 // their pairs.
 TEST(MetisOrdering, MatchingOrderFromPartialMatching)
 {
+    SMF_NEEDS_AMD();
     const int g = 30, m = 200, nx = g * g, n = nx + m;
     const smf::CscLower A = kkt_grid(g, m);
     smf::MatchingResult mr = smf::compute_symmetric_matching(A);
@@ -231,6 +234,7 @@ TEST(MetisOrdering, MatchingOrderFromPartialMatching)
 // gives the same result as the one matching_order_from builds itself.
 TEST(MetisOrdering, MatchingOrderStatsCarryTheOrderingsEtree)
 {
+    SMF_NEEDS_AMD();
     const int g = 30, m = 200, n = g * g + m;
     const smf::CscLower A = kkt_grid(g, m);
     const smf::MatchingResult mr = smf::compute_symmetric_matching(A);
@@ -325,6 +329,7 @@ int main(int argc, char** argv)
 // reuse the AMD workspace.
 TEST(MetisOrdering, CandidateParallelNdIsExactAndThreadIndependent)
 {
+    SMF_NEEDS_AMD();
 #if !(defined(SMF_HAS_METIS) && SMF_HAS_METIS)
     GTEST_SKIP() << "METIS not compiled in";
 #endif

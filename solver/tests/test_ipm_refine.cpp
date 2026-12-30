@@ -103,6 +103,16 @@ TEST(IpmRefine, Defaults) {
     set_env("SMF_IPM_RESCALE", "");
 }
 
+// The matching ordering after a cascade: on in the plugin only.
+TEST(IpmRefine, ReorderDefaults) {
+    set_env("SMF_IPM_REORDER", "");
+    EXPECT_FALSE(IpmControl{}.rescue_ordering);
+    EXPECT_TRUE(ipopt_plugin_ipm_control().rescue_ordering);
+    set_env("SMF_IPM_REORDER", "off");
+    EXPECT_FALSE(ipopt_plugin_ipm_control().rescue_ordering);
+    set_env("SMF_IPM_REORDER", "");
+}
+
 // Nothing refines the solves: the session does, from the first one on.
 TEST(IpmRefine, AutoRefinesWhenTheCallerDoesNot) {
     const CscLower A = refinable(1);

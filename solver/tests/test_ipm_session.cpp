@@ -3,7 +3,9 @@
 // inertia learning and early abort; Feature 2: re-analysis from the realized
 // pivot order.
 
+#include "optional_libraries.hpp"
 #include "../benchmarks/common/validation.hpp"
+#include "kkt_test_matrices.hpp"
 #include "smf/slack_elimination.hpp"
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
@@ -12,6 +14,7 @@
 #include "smf/info.hpp"
 #include "smf/ipm_session.hpp"
 #include "smf/matrix_market.hpp"
+#include "smf/solve_pool.hpp"
 #include "smf/solver.hpp"
 #include "smf/types.hpp"
 #include "smf/workspace.hpp"
@@ -19,14 +22,17 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <random>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -173,6 +179,35 @@ CscLower singular_kkt() {
     return A;
 }
 
+// A full quasidefinite matrix: one front of n pivots and no other rows.
+CscLower full_kkt(Int n) {
+    CscLower A;
+    A.n = n;
+    A.col_ptr.push_back(0);
+    for (Int j = 0; j < n; ++j) {
+        for (Int i = j; i < n; ++i) {
+            A.row_idx.push_back(i);
+            A.values.push_back(i != j ? std::sin(1.7 * i + 0.9 * j) : j % 3 == 2 ? -n : n);
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
+// Whether the backward pass of the vector kernels goes, with the last of its
+// vectors of four, past what this very solve has written of the scratch: past
+// its largest front and what gathering this front's rows fills up. On one
+// thread these kernels take a factor that has a front of 16 pivots or more.
+bool reads_leftovers(const FactorKeep &fk) {
+    const auto up = [](int k) { return (k + 3) / 4 * 4; };
+    int largest = 0;
+    for (const SolveStep &st : fk.solve_steps) largest = std::max(largest, static_cast<int>(st.f));
+    return !fk.solve_small_fronts && std::any_of(fk.solve_steps.begin(), fk.solve_steps.end(), [&](const SolveStep &st) {
+        const int p = st.p, f = st.f;
+        return p > 4 && up(f) > std::max(largest, p + up(f - p));
+    });
+}
+
 // 2x2 saddle point [[1, 1], [1, 0]] plus an SPD diagonal block: n = 3,
 // inertia (2, 1, 0).
 CscLower tiny_kkt() {
@@ -238,6 +273,274 @@ TEST(IpmSession, MatchesSolverOnReplay) {
     EXPECT_EQ(st.aborted, 0);
     EXPECT_EQ(st.reanalyses_tried, 0);
     EXPECT_EQ(st.static_pivots, 0);
+}
+
+// A caller that gathers its values into the session's own array gets the
+// factor that factor() makes from a copy.
+TEST(IpmSession, ValuesGatheredIntoTheSessionsBuffer) {
+    const CscLower A = opf_like_kkt(3000, 1200, 1);
+    const std::size_t nnz = A.values.size();
+    std::vector<int> from(nnz);  // the caller's order: backwards
+    for (std::size_t k = 0; k < nnz; ++k) from[k] = static_cast<int>(nnz - 1 - k);
+    for (const int threads : {1, 8}) {
+        SCOPED_TRACE("threads " + std::to_string(threads));
+        Control ctrl = ipopt_control();
+        ctrl.num_threads = threads;
+        ctrl.deterministic = threads > 1;
+        ctrl.parallel_value_prep_min_entries = 1000;
+        IpmSession own, copied;
+        ASSERT_EQ(own.analyse(A, {}, ctrl, features_off()), ErrorCode::Success);
+        ASSERT_EQ(copied.analyse(A, {}, ctrl, features_off()), ErrorCode::Success);
+        for (int step = 0; step < 3; ++step) {
+            std::vector<double> values(nnz), theirs(nnz);
+            for (std::size_t k = 0; k < nnz; ++k) {
+                values[k] = A.values[k] * (1.0 + 0.01 * step * static_cast<double>(k % 5));
+                theirs[nnz - 1 - k] = values[k];
+            }
+            const std::span<double> to = own.value_buffer();
+            ASSERT_EQ(to.size(), nnz);
+            own.gather_values(theirs.data(), from, to);
+            const IpmFactorStatus st = own.factor(to);
+            ASSERT_EQ(copied.factor(values), st);
+            ASSERT_EQ(own.inertia().negative, copied.inertia().negative);
+            std::vector<double> x = rhs(A.n), y = x;
+            ASSERT_EQ(own.solve(x.data(), static_cast<int>(A.n), 1), 0);
+            ASSERT_EQ(copied.solve(y.data(), static_cast<int>(A.n), 1), 0);
+            EXPECT_EQ(x, y);
+        }
+    }
+}
+
+namespace {
+
+// Inequality constraints with their slacks, as IPOPT writes them:
+// [W . J^T; . S -I; J -I -c I], W a Laplacian of a g x g grid, two variables
+// per constraint.
+CscLower slack_kkt(int g) {
+    const int nx = g * g, m = nx / 2;
+    std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(nx + 2 * m));
+    for (int j = 0; j < nx; ++j) {
+        auto &c = cols[static_cast<std::size_t>(j)];
+        c.push_back({j, 4.5});
+        if (j % g + 1 < g) c.push_back({j + 1, -1.0});
+        if (j + g < nx) c.push_back({j + g, -1.0});
+        if (j / 2 < m) c.push_back({nx + m + j / 2, 0.1 + 0.03 * (j % 29)});
+    }
+    for (int k = 0; k < m; ++k) {
+        cols[static_cast<std::size_t>(nx + k)] = {{nx + k, 0.1 + 0.05 * (k % 17)}, {nx + m + k, -1.0}};
+        cols[static_cast<std::size_t>(nx + m + k)] = {{nx + m + k, -1e-4}};
+    }
+    CscLower A;
+    A.n = nx + 2 * m;
+    A.col_ptr.assign(1, 0);
+    for (const auto &c : cols) {
+        for (const auto &[i, v] : c) {
+            A.row_idx.push_back(i);
+            A.values.push_back(v);
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
+std::vector<int> identity(std::size_t n) {
+    std::vector<int> v(n);
+    for (std::size_t k = 0; k < n; ++k) v[k] = static_cast<int>(k);
+    return v;
+}
+
+struct RefuseThreads {
+    RefuseThreads() { SolvePool::set_test_refuse_threads(true); }
+    ~RefuseThreads() { SolvePool::set_test_refuse_threads(false); }
+};
+
+} // namespace
+
+// The session holds, and fills the values on, the pool that factors, also when
+// that is the reduced matrix of the slack elimination: one pool in all.
+TEST(IpmSession, OnePoolWithSlackElimination) {
+    const CscLower A = slack_kkt(160);
+    const std::vector<int> from = identity(A.values.size());
+    Control on = ipopt_control();
+    on.num_threads = 8;
+    on.parallel_value_prep_min_entries = 1000;
+    on.slack_elimination = SlackElimination::On;
+    Control off = on;
+    off.slack_elimination = SlackElimination::Off;
+    const long long before = SolvePool::threads_started();
+    IpmSession session;
+    ASSERT_EQ(session.analyse(A, A.values, on, features_off()), ErrorCode::Success);
+    ASSERT_EQ(session.factor(A.values), IpmFactorStatus::Ok);
+    for (int step = 0; step < 5; ++step) {
+        SCOPED_TRACE("step " + std::to_string(step));
+        ASSERT_EQ(session.info().threads_used, 8);
+        const bool slack = step != 2;  // the full matrix once in between
+        const PoolHold hold = session.hold_threads();
+        const std::span<double> own = session.value_buffer();
+        ASSERT_EQ(own.size(), A.values.size());
+        std::fill(own.begin(), own.end(), 0.0);
+        session.gather_values(A.values.data(), from, own);
+        EXPECT_TRUE(std::equal(own.begin(), own.end(), A.values.begin()));
+        session.set_control(slack ? on : off);
+        ASSERT_EQ(session.factor(own), IpmFactorStatus::Ok);
+        ASSERT_EQ(session.factor_keep().slack != nullptr, slack);
+    }
+    EXPECT_EQ(SolvePool::threads_started() - before, 7);
+}
+
+// The two matrices on different numbers of threads: one pool each, kept when
+// the factorizations switch between them.
+TEST(IpmSession, SlackEliminationKeepsBothPools) {
+    const CscLower A = slack_kkt(160);
+    const std::vector<int> from = identity(A.values.size());
+    Control on = ipopt_control();
+    on.num_threads = 8;
+    on.parallel_value_prep_min_entries = 1000;
+    on.slack_elimination = SlackElimination::On;
+    Control off = on;
+    off.num_threads = 4;
+    off.slack_elimination = SlackElimination::Off;
+    const long long before = SolvePool::threads_started();
+    IpmSession session;
+    ASSERT_EQ(session.analyse(A, A.values, on, features_off()), ErrorCode::Success);
+    ASSERT_EQ(session.factor(A.values), IpmFactorStatus::Ok);
+    for (int step = 0; step < 6; ++step) {
+        SCOPED_TRACE("step " + std::to_string(step));
+        const bool slack = step % 2 == 1;
+        const PoolHold hold = session.hold_threads();
+        const std::span<double> own = session.value_buffer();
+        std::fill(own.begin(), own.end(), 0.0);
+        session.gather_values(A.values.data(), from, own);
+        EXPECT_TRUE(std::equal(own.begin(), own.end(), A.values.begin()));
+        session.set_control(slack ? on : off);
+        ASSERT_EQ(session.factor(own), IpmFactorStatus::Ok);
+        ASSERT_EQ(session.factor_keep().slack != nullptr, slack);
+        ASSERT_EQ(session.info().threads_used, slack ? 8 : 4);
+    }
+    EXPECT_EQ(SolvePool::threads_started() - before, 7 + 3);
+}
+
+// A right-hand side that is not finite, or one whose solution overflows, does
+// not reach the next solve of the session: that one is the solve of a session
+// that never had another, on one thread to the last bit.
+TEST(IpmSession, SolveAfterOneThatIsNotFinite) {
+    int reached = 0;
+    for (const int threads : {1, 2, 8})
+        for (const CscLower &A : {full_kkt(37), full_kkt(38), full_kkt(39), opf_like_kkt(3000, 1200, 1),
+                                  opf_like_kkt(3000, 1200, 2), opf_like_kkt(20000, 8000, 3)}) {
+            SCOPED_TRACE(std::to_string(threads) + " threads, n " + std::to_string(A.n));
+            Control ctrl = ipopt_control();
+            ctrl.num_threads = threads;
+            ctrl.pivot_u = 0.01;
+            ctrl.solve_parallel_min_entries = 0;
+            IpmSession used, fresh;
+            for (IpmSession *s : {&used, &fresh}) {
+                ASSERT_EQ(s->analyse(A, A.values, ctrl, features_off()), ErrorCode::Success);
+                ASSERT_EQ(s->factor(A.values), IpmFactorStatus::Ok);
+            }
+            const bool leftovers = reads_leftovers(used.factor_keep());
+            if (threads == 1) reached += leftovers;
+            if (A.n < 40) { ASSERT_TRUE(leftovers); }
+            const int n = static_cast<int>(A.n);
+            for (const double value : {std::nan(""), HUGE_VAL, 1e308})
+                for (const int nrhs : {1, 3})
+                    for (int rep = 0; rep < (threads == 1 ? 1 : 3); ++rep) {
+                        std::vector<double> bad(static_cast<std::size_t>(n) * static_cast<std::size_t>(nrhs), 1.0);
+                        for (std::size_t i = 0; i < bad.size(); i += 7) bad[i] = value;
+                        ASSERT_EQ(used.solve(bad.data(), n, nrhs, SolveJob::Full), 0);
+                        std::vector<double> b;
+                        for (int r = 0; r < nrhs; ++r)
+                            for (const double v : rhs(A.n)) b.push_back(v + r);
+                        std::vector<double> x = b, want = b;
+                        ASSERT_EQ(used.solve(x.data(), n, nrhs, SolveJob::Full), 0);
+                        ASSERT_LT(bench::validate(A, b, x, nrhs).eta_inf, 1e-11);
+                        if (threads > 1) continue;
+                        ASSERT_EQ(fresh.solve(want.data(), n, nrhs, SolveJob::Full), 0);
+                        ASSERT_EQ(std::memcmp(x.data(), want.data(), x.size() * sizeof(double)), 0);
+                    }
+        }
+    EXPECT_GE(reached, 3);
+}
+
+// The system may refuse a thread. gather_values() starts none, whatever became
+// of the last factorization's pool; factor() reports it as an error.
+TEST(IpmSession, GatherValuesWhenThreadsAreRefused) {
+    const CscLower A = slack_kkt(160);
+    const std::vector<int> from = identity(A.values.size());
+    for (const SlackElimination slack : {SlackElimination::Off, SlackElimination::On}) {
+        SCOPED_TRACE(slack == SlackElimination::On ? "slack elimination" : "full matrix");
+        Control ctrl = ipopt_control();
+        ctrl.num_threads = 8;
+        ctrl.parallel_value_prep_min_entries = 1000;
+        ctrl.slack_elimination = slack;
+        IpmSession session;
+        ASSERT_EQ(session.analyse(A, A.values, ctrl, features_off()), ErrorCode::Success);
+        ASSERT_EQ(session.factor(A.values), IpmFactorStatus::Ok);
+        ASSERT_EQ(session.info().threads_used, 8);
+        session.release_workspaces();  // the pool goes, the count of the last factorization stays
+        const std::span<double> own = session.value_buffer();
+        ASSERT_EQ(own.size(), A.values.size());
+        const auto gather = [&] {
+            std::fill(own.begin(), own.end(), 0.0);
+            try {
+                session.gather_values(A.values.data(), from, own);
+            } catch (...) {
+                return false;
+            }
+            return std::equal(own.begin(), own.end(), A.values.begin());
+        };
+        {
+            const RefuseThreads refuse;
+            EXPECT_TRUE(gather());
+            EXPECT_EQ(session.factor(own), IpmFactorStatus::Error);
+            EXPECT_EQ(session.info().status, ErrorCode::AllocationError);
+            EXPECT_TRUE(gather());
+        }
+        EXPECT_EQ(session.factor(own), IpmFactorStatus::Ok);
+        EXPECT_EQ(session.info().threads_used, 8);
+        EXPECT_TRUE(gather());
+    }
+}
+
+// Two sessions at once on two threads of the application, each with its own
+// pool and with pivots that move up the tree.
+TEST(IpmSession, TwoParallelSessionsAtOnce) {
+    constexpr int kRounds = 6, kConstraints = 300;
+    std::atomic<int> wrong{0}, parallel{0};
+    const auto run = [&](unsigned first_seed) {
+        const auto matrix = [&](int round) {
+            return cascade_kkt(90, kConstraints, 4.5, 0.5, -0.1, first_seed + static_cast<unsigned>(round));
+        };
+        CscLower A = matrix(0);
+        const std::vector<int> from = identity(A.values.size());
+        Control ctrl = ipopt_control();
+        ctrl.num_threads = 4;
+        ctrl.parallel_assembly_min_front = 48;
+        ctrl.parallel_value_prep_min_entries = 1000;
+        IpmSession session;
+        if (session.analyse(A, A.values, ctrl, features_off()) != ErrorCode::Success) {
+            ++wrong;
+            return;
+        }
+        for (int round = 0; round < kRounds; ++round) {
+            A = matrix(round);
+            const PoolHold hold = session.hold_threads();
+            const std::span<double> own = session.value_buffer();
+            session.gather_values(A.values.data(), from, own);
+            if (session.factor(own) != IpmFactorStatus::Ok || session.inertia().negative != kConstraints) ++wrong;
+            parallel += session.info().threads_used > 1;
+            const std::vector<double> b = rhs(A.n);
+            std::vector<double> x = b;
+            if (session.solve(x.data(), static_cast<int>(A.n), 1) != 0 ||
+                !(smf::bench::validate(A, b, x, 1).eta_inf < 1e-7))
+                ++wrong;
+        }
+    };
+    std::thread one(run, 1u), two(run, 101u);
+    one.join();
+    two.join();
+    EXPECT_EQ(wrong.load(), 0);
+    EXPECT_EQ(parallel.load(), 2 * kRounds);
 }
 
 TEST(IpmSession, NewPatternResets) {
@@ -888,6 +1191,7 @@ TEST(IpmSession, ReanalysisProbationWaitsForACompleteFactor) {
 }
 
 TEST(IpmSession, ReanalysisKeepsTheMatchingScale) {
+    SMF_NEEDS_AMD();
     // The matching ordering's scaling (applied by ScalingMethod::Auto) is
     // carried over: a user-supplied order computes none. (shifted_kkt delays
     // under the matching ordering; grid_kkt does not.)
@@ -1159,6 +1463,7 @@ TEST(IpmSession, FallbackModeLeavesANonsingularKktAlone) {
 // the analysis inside a factor() call; IpmSession has its own re-analysis and
 // identity checks, so it always factors with Predicted.
 TEST(IpmSession, IgnoresRealizedDelayTrigger) {
+    SMF_NEEDS_AMD();
     // KKT whose AMD factorization (nemin 1) delays every constraint row:
     // H = 30x30 grid Laplacian, 300 zero-diagonal rows coupling 3 variables.
     const int g = 30, m = 300, nx = g * g, n = nx + m;

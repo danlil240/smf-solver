@@ -16,6 +16,22 @@ namespace smf {
 
 class SolvePool;
 
+/// An array of zeros whose memory is only taken where it is written to.
+class ZeroedArray {
+public:
+    /// `n` entries: zeros at the first call and after a change of n, then as
+    /// the caller left them.
+    double *zeros(std::size_t n);
+    double *data() const { return data_.get(); }
+
+private:
+    struct Free {
+        void operator()(double *p) const noexcept;
+    };
+    std::unique_ptr<double[], Free> data_;
+    std::size_t n_ = 0;
+};
+
 struct SolveWorkspace {
     std::vector<double> tmp;
     std::vector<double> slack_r;  ///< slack-pair elimination: the reduced right-hand sides
@@ -38,9 +54,15 @@ struct SolveWorkspace {
         std::vector<double> loc;
         std::vector<double> ext;
         std::vector<double> top;
+        ZeroedArray updates;  ///< tree_solve: all zero between solves
     };
     std::shared_ptr<SolvePool> pool;
     std::vector<ThreadScratch> threads;
+    /// The factorization's threads, when its workspace is at hand
+    /// (IpmSession): tree_solve runs on them, if they are enough, instead of
+    /// on a pool of its own. They are still awake after a factorization, and
+    /// their caches hold the parts of the factor they made.
+    std::shared_ptr<SolvePool> factor_pool;
     /// Many right-hand sides split over threads: each thread solves its
     /// columns in a workspace of its own, on `pool`, or on `column_pool` when
     /// `pool` has another size.
@@ -53,12 +75,18 @@ struct SolveWorkspace {
 };
 
 struct TreeParallelBuffers; // multifrontal_serial.cpp
+struct SmallFrontMaps;      // small_front_maps.hpp
 
 struct NumericWorkspace {
     /// Slack-pair elimination: the reduced matrix's workspace, and its values.
+    /// Its pool is this one's while both factor on the same number of threads.
     std::shared_ptr<NumericWorkspace> slack_ws;
     std::vector<double> slack_values;
     std::vector<double> clean_values;
+    /// The cleaned pattern of `scaling_analysis`, for the scalings that read
+    /// the matrix; clean_values stands in for its values while they run.
+    CscLower scaling_matrix;
+    std::uint64_t scaling_analysis = 0;
     std::vector<double> perm_values;
     /// Control::zero_pivot_tol: the factorization reports the fronts with a
     /// pivot below this in SerialFactorStats::tiny_pivot_fronts; 0: off.
@@ -123,6 +151,48 @@ struct NumericWorkspace {
     double realized_total = 0.0;
     std::uint64_t realized_analysis = 0;
     bool realized_valid = false;
+    /// What realized_total was priced from: a fingerprint of the fronts' sizes
+    /// (tree-parallel; 0: none) and the two costs.
+    std::uint64_t realized_print = 0;
+    double realized_per_front_entry = 0.0;
+    double realized_per_front = 0.0;
+
+    /// What a factorization reads off the assembly tree alone before its first
+    /// front: the storage check, the delay-free front work, and the sizes the
+    /// engine reserves, with every input they depend on. Refactorizations of
+    /// the same analysis skip these passes over the supernodes. analysis 0:
+    /// none yet (AnalysisKeep::serial is never 0).
+    struct SymbolicPlanCache {
+        std::uint64_t checked_analysis = 0;  ///< passed the storage check; free_work is its
+        LongInt checked_max_entries = 0;     ///< the check's limit (Control::max_factor_entries)
+        double free_work = 0.0;              ///< delay_free_front_work
+        std::uint64_t analysis = 0;          ///< the fields below
+        int nb = 0;
+        int blocked_min_front = 0;
+        int aptp_nb = 0;                     ///< 0: no APTP fronts
+        int aptp_ib = 0;
+        int aptp_min_elig = 0;
+        bool front_costs = false;
+        double per_front_entry = 0.0;
+        double per_front = 0.0;
+        std::size_t max_front = 1;
+        std::size_t max_work = 1;
+        std::size_t factor_entries = 0;
+        std::size_t factor_rows = 0;
+        std::size_t stack_values = 0;        ///< peak of the contribution stack without delays
+        std::size_t stack_rows = 0;
+        double tree_work = 0.0;
+        double tree_cost = 0.0;
+    };
+    SymbolicPlanCache symbolic_plan;
+
+    /// Row positions of the small fronts (small_front_maps.hpp) of the analysis
+    /// `small_maps_analysis`: built by its second factorization, so an
+    /// analysis factored once does not pay for them. Null: not built (or the
+    /// pattern does not allow them).
+    std::shared_ptr<const SmallFrontMaps> small_maps;
+    std::uint64_t small_maps_analysis = 0;
+    bool small_maps_built = false;
 
     int warmup_calls = 0;
     int64_t front_heap_allocations_last_call = 0;

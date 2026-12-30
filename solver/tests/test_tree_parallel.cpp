@@ -426,6 +426,47 @@ TEST(TreeParallel, TileTasksNoOversubscription) {
     }
 }
 
+// A factorization that stops, at more negative pivots than allowed, while
+// threads help with the assembly or the tiles of a top front: it returns, and
+// the next one in the same workspace is right.
+TEST(TreeParallel, StopWhileThreadsHelpAFront) {
+    constexpr int kNegative = 500;
+    const CscLower A = cascade_kkt(60, kNegative, 4.5, 1.0);  // delays: negative pivots in the top fronts too
+    Control ctrl;
+    ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+    ctrl.scaling = ScalingMethod::None;
+    ctrl.scale_on_delay_ratio = -1.0;
+    ctrl.num_threads = 8;
+    ctrl.auto_threads = false;  // small test trees
+    ctrl.parallel_assembly_min_front = 48;
+    ctrl.top_tile_min_rows = kTileTestMinRows;
+    Solver solver;
+    Info info;
+    auto ak = solver.analyse(A, ctrl, info);
+    ASSERT_NE(ak.get(), nullptr);
+    NumericWorkspace nws;
+    SolveWorkspace sws;
+    FactorKeep fk;
+    std::vector<double> b(static_cast<std::size_t>(A.n));
+    for (std::size_t i = 0; i < b.size(); ++i) b[i] = std::sin(0.013 * static_cast<double>(i)) + 0.5;
+    int stopped_late = 0;
+    for (int limit = 0; limit < kNegative; limit += limit < kNegative - 60 ? 40 : 4) {
+        SCOPED_TRACE("limit " + std::to_string(limit));
+        Control limited = ctrl;
+        limited.max_negative_pivots = limit;
+        ASSERT_EQ(solver.factor(*ak, A, limited, info, fk, nws), FactorStatus::InertiaExceeded);
+        stopped_late += info.parallel_assembly_fronts + info.top_tile_fronts > 0;
+        ASSERT_EQ(solver.factor(*ak, A, ctrl, info, fk, nws), FactorStatus::Success);
+        EXPECT_GE(info.parallel_subtrees, 2);
+        EXPECT_GT(info.parallel_assembly_fronts + info.top_tile_fronts, 0);
+        EXPECT_EQ(info.num_negative, kNegative);
+        std::vector<double> x = b;
+        ASSERT_EQ(solver.solve(fk, ctrl, info, x.data(), static_cast<int>(A.n), 1, sws), 0);
+        EXPECT_LT(smf::bench::validate(A, b, x, 1).eta_inf, 1e-7);
+    }
+    EXPECT_GT(stopped_late, 0) << "no factorization stopped after a front had taken helpers";
+}
+
 namespace {
 
 // Banded SPD matrix of order n and half-bandwidth bw, lower CSC.
@@ -479,7 +520,9 @@ TEST(TreeParallel, AutoThreadsPicksSerialForChain) {
             EXPECT_EQ(fi.threads_used, 1);
             EXPECT_EQ(fi.parallel_subtrees, 0);
         } else {
-            EXPECT_GE(fi.parallel_subtrees, 2);
+#if defined(SMF_HAS_AMD) && SMF_HAS_AMD
+            EXPECT_GE(fi.parallel_subtrees, 2); // nothing splits in the fallback order
+#endif
         }
     }
 }
@@ -693,6 +736,19 @@ TEST(TreeParallel, IdlePoolHoldsNoBlasThreads) {
     // Still so after the workers have gone through their spin and sleep.
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     EXPECT_EQ(blas_threads_active(), before);
+}
+
+// Nor do workers that are starting or ending, which the caller does not wait
+// for: a front may be using all threads meanwhile.
+TEST(TreeParallel, StartingAndEndingWorkersCountNoBlasThreads) {
+    ASSERT_EQ(blas_threads_active(), 0);
+    const BlasThreadGuard all(8);
+    blas_threads_reset_peak();
+    for (int k = 0; k < 30; ++k) {
+        SolvePool pool(8);
+        if (k % 2 == 1) pool.run([](int) {}, /*workers_count_blas=*/false);
+    }
+    EXPECT_EQ(blas_threads_peak(), 8);
 }
 
 // The pool is recreated when the thread count changes.
@@ -1039,6 +1095,69 @@ TEST(TreeParallel, LayoutCacheReusedOnUnchangedSequence) {
     EXPECT_LT(e.resid, 1e-12);
 }
 
+// The threads write every front's solve step, offsets and D^-1 to a place that
+// the analysis fixes, whichever thread runs the front: the steps of two
+// factorizations are the same fronts in the same order, each front's columns
+// lie where factor_col_ptr says, and every pivot has its own D^-1. The same when
+// the threads' values are gathered afterwards and all offsets move, and when
+// workers come late and the calling thread runs their shares.
+TEST(TreeParallel, FrontsWriteTheirStepsInPlace) {
+    struct NoHook {
+        ~NoHook() { SolvePool::set_test_before_take(nullptr); }
+    } no_hook;
+    for (const CscLower &A : {grid_kkt(200, 7), cascade_kkt(90, 300, 2.5, 1.5)}) {
+        for (const bool in_place : {true, false}) {
+            SCOPED_TRACE(in_place ? "in place" : "gathered");
+            Control c;
+            c.matrix_type = MatrixType::RealSymmetricIndefinite;
+            c.scaling = ScalingMethod::None;
+            c.scale_on_delay_ratio = -1.0;
+            c.num_threads = 8;
+            c.auto_threads = false;
+            c.factor_in_place = in_place;
+            Solver s;
+            Info i;
+            const auto ak = s.analyse(A, c, i);
+            ASSERT_NE(ak.get(), nullptr);
+            FactorKeep fk;
+            NumericWorkspace ws;
+            std::vector<std::vector<Int>> first;  // each step's rows
+            for (int k = 0; k < 6; ++k) {
+                void (*const late)(int) = [](int t) {
+                    std::this_thread::sleep_for(std::chrono::microseconds(400 * t));
+                };
+                SolvePool::set_test_before_take(k % 2 == 0 ? nullptr : late);
+                ASSERT_EQ(s.factor(*ak, A, c, i, fk, ws), FactorStatus::Success);
+                ASSERT_GT(i.threads_used, 1) << "premise: tree-parallel";
+                ASSERT_EQ(fk.solve_steps.size(), ak->supernodes.size());
+                std::vector<std::vector<Int>> rows;
+                std::vector<LongInt> starts(fk.factor_col_ptr.begin(), fk.factor_col_ptr.end() - 1), offsets;
+                std::vector<char> seen(static_cast<std::size_t>(A.n), 0), taken(fk.dinv_kind.size(), 0);
+                for (std::size_t st = 0; st < fk.solve_steps.size(); ++st) {
+                    const SolveStep &step = fk.solve_steps[st];
+                    const Int *r = fk.solve_row_indices.data() + step.row_offset;
+                    rows.emplace_back(r, r + step.f);
+                    offsets.push_back(step.factor_offset);
+                    for (int p = 0; p < step.p; ++p) {
+                        ASSERT_EQ(seen[static_cast<std::size_t>(r[p])]++, 0) << "row " << r[p] << " eliminated twice";
+                        ASSERT_EQ(taken[static_cast<std::size_t>(fk.dinv_offset[st]) + static_cast<std::size_t>(p)]++, 0);
+                    }
+                }
+                EXPECT_EQ(std::count(seen.begin(), seen.end(), 1), A.n);
+                std::sort(starts.begin(), starts.end());
+                std::sort(offsets.begin(), offsets.end());
+                EXPECT_EQ(starts, offsets);
+                if (k == 0) first = rows;
+                else EXPECT_EQ(rows, first) << "factorization " << k;
+                std::vector<double> b(static_cast<std::size_t>(A.n), 1.0), x = b;
+                SolveWorkspace sws;
+                ASSERT_EQ(s.solve(fk, c, i, x.data(), static_cast<int>(A.n), 1, sws), 0);
+                EXPECT_LT(smf::bench::validate(A, b, x, 1).eta_inf, 1e-12);
+            }
+        }
+    }
+}
+
 TEST(TreeParallel, LayoutCacheRebuiltWhenDelaysMoveRows) {
     const CscLower V0 = cascade_kkt(90, 300, 2.5, 0.0);
     const CscLower V1 = cascade_kkt(90, 300, 2.5, 1.5);
@@ -1133,6 +1252,60 @@ bool bits_equal(const std::vector<double> &a, const std::vector<double> &b) {
     return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0);
 }
 }  // namespace
+
+// No worker comes at all: the calling thread runs every share of every job,
+// and no front waits for a helper. The factors and the solution are those of
+// the threads.
+TEST(TreeParallel, FactorsAloneWhenNoWorkerComes) {
+    static std::atomic<bool> hold;
+    static std::atomic<int> tries;
+    struct LetGo {
+        ~LetGo() {
+            hold = false;
+            SolvePool::set_test_before_take(nullptr);
+        }
+    };
+    for (const CscLower &A : {grid_kkt(200, 7), opf_like_kkt(20000, 8000, 3)}) {
+        for (const bool det : {false, true}) {
+            SCOPED_TRACE(det ? "deterministic" : "default");
+            Control c;
+            c.matrix_type = MatrixType::RealSymmetricIndefinite;
+            c.deterministic = det;
+            c.num_threads = 8;
+            c.auto_threads = false;
+            const AsmRun threads = factor_with_assembly(A, c, true);
+            AsmRun alone;
+            {
+                const LetGo let_go;
+                hold = true;
+                tries = 0;
+                SolvePool::set_test_before_take([](int) {
+                    tries.fetch_add(1);
+                    while (hold.load()) std::this_thread::sleep_for(std::chrono::microseconds(100));
+                });
+                // The pool ends with the factorization's workspace and joins
+                // its workers, so they are let go after a while.
+                std::thread later([] {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    while (tries.load() < 7 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(20))
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                    hold = false;
+                });
+                alone = factor_with_assembly(A, c, true);
+                later.join();
+            }
+            ASSERT_EQ(threads.status, FactorStatus::Success);
+            ASSERT_EQ(alone.status, FactorStatus::Success);
+            EXPECT_EQ(alone.negative, threads.negative);
+            EXPECT_LT(max_rel_diff(threads.x, alone.x), 1e-9);
+            if (det) {
+                EXPECT_TRUE(bits_equal(alone.factor, threads.factor));
+                EXPECT_TRUE(bits_equal(alone.x, threads.x));
+            }
+        }
+    }
+}
 
 TEST(TreeParallel, ParallelAssemblyBitwiseInDeterministicMode) {
     const CscLower mats[] = {grid_kkt(200, 7), opf_like_kkt(20000, 8000, 3)};

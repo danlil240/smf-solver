@@ -92,7 +92,7 @@ private:
     HelperJob *job = nullptr;
   };
 
-  Task acquire();
+  Task acquire(int tid);
   // Records the end of `node` (ok: completed; false: stop) and returns the
   // parent it readied, which the caller runs next with `threads` updated to
   // its share, or -1.
@@ -106,10 +106,32 @@ private:
   void push_ready(Int v);
   Int pop_ready();
 
-  bool runnable_hint() const;  // lock-free, for spinning
   bool runnable() const;       // under mtx_
   void publish();              // under mtx_: refresh the lock-free mirrors
   void wake_one_if_runnable(); // under mtx_
+
+  // A running front's offer to the idle workers. One per thread, on its own
+  // cache lines: a thread drives one front at a time, and a front one job at
+  // a time. Offering, joining and withdrawing take no lock, so a front never
+  // waits for the workers that look for something to do: with the offers in a
+  // list under mtx_, sharing an update of some microseconds could cost the
+  // front a sleep and a wake-up.
+  struct alignas(64) Offer {
+    std::atomic<int> places{0};  // left to take
+    std::atomic<int> joined{0};  // takers the job has counted (add_helper)
+    HelperJob *job = nullptr;    // written before `places` opens, read by who took one
+    int offered = 0;             // the driving thread's
+  };
+  HelperJob *join_offer(int tid);  // null: no offer has a place left
+  bool offers_open() const;
+  Offer *own_offer();              // of the calling thread, null outside work()
+
+  // The calling thread's place in work(), for offer_helper().
+  struct Driver {
+    const TopScheduler *sched = nullptr;
+    int tid = 0;
+  };
+  static Driver &driver();
 
   std::vector<Int> parent_;
   std::vector<Int> pending_;   // children not completed yet
@@ -119,22 +141,23 @@ private:
   std::vector<std::atomic<int>> share_;  // per node: its BLAS share while it runs
   std::vector<Int> running_;   // with priorities: the nodes running now
   int threads_ = 1;
-  std::vector<std::pair<HelperJob *, int>> offers_;  // (job, slots left), newest last
+  std::vector<Offer> offers_;  // per thread
   std::vector<std::pair<Int, int>> completed_;
   int free_ = 0;               // BLAS threads not held by running nodes
   int remaining_ = 0;          // nodes not completed
-  int sleepers_ = 0;           // workers blocked on cv_
+  std::atomic<int> sleepers_{0};  // workers blocked on cv_
   int queue_pops_ = 0;
   std::mutex mtx_;
   std::condition_variable cv_;
-  // Mirrors of the state above, written under mtx_ and polled by spinning
-  // workers without it (a hint only: what a worker takes is decided under
-  // mtx_). stopped_ is set before the lock is taken, so that no thread
-  // takes a node once a run() has returned false.
-  std::atomic<int> nready_{0};
-  std::atomic<int> nfree_{0};
-  std::atomic<int> noffers_{0};
-  std::atomic<int> nremaining_{0};
+  // Mirrors of the state above, written under mtx_ (when they change) and
+  // polled by spinning workers without it (a hint only: what a worker takes
+  // is decided under mtx_). stopped_ is set before the lock is taken, so that
+  // no thread takes a node once a run() has returned false.
+  struct alignas(64) Hints {
+    std::atomic<bool> can_start{false};  // a listed node and a free thread
+    std::atomic<bool> done{false};       // no node remains
+  };
+  Hints hints_;
   std::atomic<bool> stopped_{false};
 };
 
@@ -174,8 +197,13 @@ private:
 
 template <class Run, class ChainEnd>
 void TopScheduler::work(int tid, Run &&run, ChainEnd &&chain_end) {
+  const Driver outer = std::exchange(driver(), Driver{this, tid});
+  struct Leave {
+    const Driver &outer;
+    ~Leave() { driver() = outer; }
+  } leave{outer};
   for (;;) {
-    const Task t = acquire();
+    const Task t = acquire(tid);
     if (t.job != nullptr) {
       t.job->help();
       continue;

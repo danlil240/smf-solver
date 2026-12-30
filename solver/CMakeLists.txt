@@ -573,10 +573,13 @@ add_library(smf STATIC
     src/numeric_front.cpp
     src/blocked_indef.cpp
     src/ldlt_kernel.cpp
+    src/ldlt_kernel_avx2.cpp
+    src/kernel_isa.cpp
     src/ldlt_aptp.cpp
     src/multifrontal_serial.cpp
     src/phase_trace.cpp
     src/front_assembly.cpp
+    src/small_front_maps.cpp
     src/vm_reserve.cpp
     src/factor_stack.cpp
     src/pivoting.cpp
@@ -586,6 +589,7 @@ add_library(smf STATIC
     src/solve_forward.cpp
     src/solve_backward.cpp
     src/solve_interleaved.cpp
+    src/solve_kernels.cpp
     src/solve_diag.cpp
     src/pivot_order.cpp
     src/ipm_session.cpp
@@ -607,6 +611,7 @@ add_library(smf STATIC
     src/parallel/solve_pool.cpp
     src/parallel/top_scheduler.cpp
     src/parallel/thread_plan.cpp
+    src/parallel/tree_solve.cpp
     src/coo_to_csc.cpp
     src/solve_sparse_fwd.cpp
     src/matrix_market.cpp
@@ -635,16 +640,25 @@ target_link_libraries(smf PUBLIC
     ${LAPACK_LIBRARIES}
 )
 
+# A build for every x86-64 processor (SMF_MARCH=none, SMF_MSVC_ARCH empty)
+# also holds its dense kernels for AVX2 and FMA and uses them where the
+# processor has both (src/kernel_isa.hpp). No effect on a build that has AVX2
+# anyway, on other processors, with MSVC's cl and with MinGW.
+option(SMF_KERNEL_DISPATCH "Baseline x86-64 builds: also compile the dense kernels for AVX2 and choose at run time" ON)
+if(SMF_KERNEL_DISPATCH)
+    target_compile_definitions(smf PRIVATE SMF_KERNEL_DISPATCH=1)
+endif()
+
 # ldlt_factor_small_front promises the generic kernel's factor bit for bit:
 # its AVX2 microkernels multiply then add / subtract (no FMA), so the
 # generic loops in the same file must not be contracted into FMAs either.
 # MSVC /fp:precise never contracts; GCC (C++ default -ffp-contract=fast) and
 # Clang (-ffp-contract=on) would under -march=native.
 if(NOT MSVC)
-    set_source_files_properties(src/ldlt_kernel.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    set_source_files_properties(src/ldlt_kernel.cpp src/ldlt_kernel_avx2.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     # clang-cl: /fp:precise still allows contraction within an expression.
-    set_source_files_properties(src/ldlt_kernel.cpp PROPERTIES COMPILE_OPTIONS "/clang:-ffp-contract=off")
+    set_source_files_properties(src/ldlt_kernel.cpp src/ldlt_kernel_avx2.cpp PROPERTIES COMPILE_OPTIONS "/clang:-ffp-contract=off")
 endif()
 
 if(SMF_ENABLE_OPENMP AND TARGET OpenMP::OpenMP_CXX)

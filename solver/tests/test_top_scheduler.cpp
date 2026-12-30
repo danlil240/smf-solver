@@ -15,6 +15,7 @@
 #include <chrono>
 #include <memory>
 #include <random>
+#include <thread>
 #include <vector>
 
 using namespace smf;
@@ -191,6 +192,173 @@ TEST(TopScheduler, RandomTreesStress) {
             ASSERT_EQ(runs[static_cast<std::size_t>(i)].load(), 1) << "trial " << trial << " node " << i;
         ASSERT_FALSE(sched.stopped());
         expect_topological(sched, parent);
+    }
+}
+
+// Fronts that share short loops with the idle threads (offer_helper): every
+// task runs once and has ended when the front goes on. The loop's job and data
+// live on the front's stack, so a helper that joined late would touch the next
+// loop's (the thread sanitizer sees it).
+TEST(TopScheduler, FrontsShareLoopsWithIdleThreads) {
+    SolvePool pool(T);
+    // Four chains of twelve nodes under one root.
+    std::vector<Int> parent;
+    for (int c = 0; c < 4; ++c)
+        for (int i = 0; i < 12; ++i) parent.push_back(i + 1 < 12 ? static_cast<Int>(parent.size()) + 1 : 48);
+    parent.push_back(-1);
+    for (int trial = 0; trial < 20; ++trial) {
+        TopScheduler sched(parent, T, std::vector<double>(parent.size(), 1.0));
+        std::atomic<int> bad{0};
+        std::atomic<long> nodes{0};
+        pool.run([&](int tid) {
+            sched.work(tid, [&](Int v, int, int) {
+                for (int loop = 0; loop < 40; ++loop) {
+                    const int tasks = 1 + (static_cast<int>(v) + loop) % 11;
+                    std::vector<int> runs(static_cast<std::size_t>(tasks), 0);
+                    parallel_for_helpers(tasks, 2 + loop % T, &sched, [&](int t) {
+                        volatile double x = 1.0;
+                        for (int k = 0; k < 200; ++k) x = x * 1.0000001;
+                        ++runs[static_cast<std::size_t>(t)];
+                    });
+                    for (const int r : runs)
+                        if (r != 1) bad.fetch_add(1);
+                }
+                nodes.fetch_add(1);
+                return true;
+            });
+        });
+        EXPECT_EQ(bad.load(), 0);
+        EXPECT_EQ(nodes.load(), static_cast<long>(parent.size()));
+        expect_topological(sched, parent);
+        EXPECT_EQ(sched.shares_in_use(), 0);
+    }
+}
+
+// SolvePool: every thread runs every job once, with the pool held or not, for
+// pauses shorter and longer than the workers poll (they sleep in between).
+TEST(SolvePool, RunsEveryJobWhetherHeldOrAsleep) {
+    auto pool = std::make_shared<SolvePool>(T);
+    std::vector<std::atomic<int>> runs(static_cast<std::size_t>(T));
+    int jobs = 0;
+    const auto job = [&](int tid) { runs[static_cast<std::size_t>(tid)].fetch_add(1); };
+    const int pause_us[] = {0, 5, 60, 500, 3000};
+    for (int round = 0; round < 40; ++round) {
+        const bool held = round % 2 == 0;
+        const PoolHold outer(held ? pool : nullptr);
+        for (const int us : pause_us) {
+            const PoolHold inner(round % 4 == 0 ? pool : nullptr);  // counted: nesting is fine
+            if (us > 0) std::this_thread::sleep_for(std::chrono::microseconds(us));
+            pool->run(job);
+            ++jobs;
+            for (int t = 0; t < T; ++t) ASSERT_EQ(runs[static_cast<std::size_t>(t)].load(), jobs) << "thread " << t;
+        }
+    }
+    const PoolHold none(nullptr);
+    const PoolHold lone(std::make_shared<SolvePool>(1));  // no workers
+}
+
+namespace {
+
+// Workers held up between their look at an open share and their try to take it,
+// as by a core that runs another program.
+struct HeldWorkers {
+    static inline std::atomic<unsigned> which{0};  // bit t: hold worker t
+    static inline std::atomic<unsigned> held{0};   // bit t: worker t is there
+    explicit HeldWorkers(unsigned workers) {
+        which = workers;
+        SolvePool::set_test_before_take([](int t) {
+            const unsigned bit = 1u << t;
+            if ((which.load() & bit) == 0) return;
+            held.fetch_or(bit);
+            while (which.load() & bit) std::this_thread::sleep_for(std::chrono::microseconds(50));
+            held.fetch_and(~bit);
+        });
+    }
+    ~HeldWorkers() {
+        let_go();
+        while (held.load() != 0) std::this_thread::yield();
+        SolvePool::set_test_before_take(nullptr);
+    }
+    static void let_go() { which = 0; }
+    static bool wait(unsigned workers) {
+        const auto t0 = std::chrono::steady_clock::now();
+        while ((held.load() & workers) != workers) {
+            if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(20)) return false;
+            std::this_thread::yield();
+        }
+        return true;
+    }
+};
+
+// A job's record, on the heap so that the sanitizers see a late access.
+struct JobRecord {
+    std::vector<std::atomic<int>> runs = std::vector<std::atomic<int>>(static_cast<std::size_t>(T));
+    std::vector<std::thread::id> by = std::vector<std::thread::id>(static_cast<std::size_t>(T));
+};
+
+} // namespace
+
+// A worker that comes late: the caller runs its share and does not wait for
+// it, and the worker takes no share of that job nor, with the old function, of
+// the next ones.
+TEST(SolvePool, LateWorkerTakesNoShareOfAnEndedJob) {
+    constexpr unsigned kLate = (1u << 1) | (1u << 5);
+    for (const bool destroy_first : {false, true}) {
+        SCOPED_TRACE(destroy_first ? "pool destroyed" : "pool used again");
+        auto pool = std::make_unique<SolvePool>(T);
+        HeldWorkers late(kLate);
+        const auto run_job = [&](bool wait_for_late) {
+            auto rec = std::make_unique<JobRecord>();
+            const std::function<void(int)> job = [&, r = rec.get()](int share) {
+                if (share == 0 && wait_for_late) EXPECT_TRUE(HeldWorkers::wait(kLate));
+                r->by[static_cast<std::size_t>(share)] = std::this_thread::get_id();
+                r->runs[static_cast<std::size_t>(share)].fetch_add(1);
+            };
+            pool->run(job);
+            for (int t = 0; t < T; ++t) EXPECT_EQ(rec->runs[static_cast<std::size_t>(t)].load(), 1) << "share " << t;
+            return std::vector<std::thread::id>(rec->by);
+        };
+        // Both are held in the first job; the next two start while they still are.
+        for (int k = 0; k < 3; ++k) {
+            const auto by = run_job(k == 0);
+            EXPECT_EQ(by[1], std::this_thread::get_id()) << "job " << k;
+            EXPECT_EQ(by[5], std::this_thread::get_id()) << "job " << k;
+        }
+        EXPECT_EQ(HeldWorkers::held.load(), kLate);
+        if (destroy_first) {
+            std::thread later([] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                HeldWorkers::let_go();
+            });
+            pool.reset();
+            later.join();
+            continue;
+        }
+        HeldWorkers::let_go();
+        for (int k = 0; k < 200; ++k) run_job(false);
+    }
+}
+
+// All workers late: the caller runs a DAG's shares one after another.
+TEST(TopScheduler, CallerRunsTheSharesOfLateWorkers) {
+    const Int n = 500;
+    std::mt19937 rng(11);
+    std::vector<Int> parent(static_cast<std::size_t>(n), -1);
+    for (Int i = 0; i + 1 < n; ++i)
+        parent[static_cast<std::size_t>(i)] = std::uniform_int_distribution<Int>(i + 1, n - 1)(rng);
+    SolvePool pool(T);
+    for (const bool stop : {false, true}) {
+        HeldWorkers late(~1u);
+        TopScheduler sched(parent, T);
+        std::vector<int> shares;
+        pool.run([&](int tid) {
+            EXPECT_TRUE(tid > 0 || HeldWorkers::wait(((1u << T) - 1u) & ~1u));
+            shares.push_back(tid);  // one thread runs them all
+            sched.work(tid, [&](Int v, int, int) { return !(stop && v == n / 2); });
+        });
+        EXPECT_EQ(shares.size(), static_cast<std::size_t>(T));
+        EXPECT_EQ(sched.stopped(), stop);
+        if (!stop) expect_topological(sched, parent);
     }
 }
 

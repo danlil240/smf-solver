@@ -18,6 +18,7 @@
 ///   RepeatedFactor.ArenaConstant_100iters – arena_peak_bytes identical iter 1..100
 ///   RepeatedFactor.FactorSolve_50iters    – factor_solve 50×, same pattern check
 
+#include "optional_libraries.hpp"
 #include "smf/analysis.hpp"
 #include "smf/solver.hpp"
 #include "kkt_test_matrices.hpp"
@@ -25,7 +26,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <gtest/gtest.h>
+#include <memory>
 #include <vector>
 
 using namespace smf;
@@ -370,10 +373,68 @@ TEST(RepeatedFactor, SetupReuseResetsOnNewAnalysis) {
     run(*akA, A);
 }
 
+// NumericWorkspace::symbolic_plan: one workspace going back and forth between
+// analyses and the controls the plan depends on gives, every time, the factor
+// of a fresh workspace, bit for bit.
+TEST(RepeatedFactor, SymbolicPlanFollowsAnalysisAndControls) {
+    using namespace smf;
+    const CscLower mats[] = {grid_kkt_like(70), opf_like_kkt(900, 360, 1)};
+    Control base;
+    base.matrix_type = MatrixType::RealSymmetricIndefinite;
+    base.num_threads = 1;
+    Control panel = base, aptp = base, flat = base;
+    panel.indef_panel_size = 8;
+    aptp.front_kernel = FrontKernel::Aptp;
+    flat.thread_plan_front_costs = false;
+    Solver s;
+    Info info;
+    std::unique_ptr<AnalysisKeep> ak[2];
+    for (int m = 0; m < 2; ++m) {
+        ak[m] = s.analyse(mats[m], base, info);
+        ASSERT_NE(ak[m].get(), nullptr);
+    }
+    FactorKeep fk;
+    NumericWorkspace ws;
+    for (const Control *c : {&base, &base, &panel, &aptp, &base, &flat}) {
+        for (const int m : {0, 0, 1}) {
+            FactorKeep fresh_fk;
+            NumericWorkspace fresh_ws;
+            Info fresh_info;
+            ASSERT_EQ(s.factor(*ak[m], mats[m], *c, info, fk, ws), FactorStatus::Success);
+            ASSERT_EQ(s.factor(*ak[m], mats[m], *c, fresh_info, fresh_fk, fresh_ws), FactorStatus::Success);
+            EXPECT_EQ(info.actual_factor_entries, fresh_info.actual_factor_entries);
+            EXPECT_EQ(info.delayed_pivots, fresh_info.delayed_pivots);
+            EXPECT_EQ(info.num_negative, fresh_info.num_negative);
+            EXPECT_EQ(fk.num_perm, fresh_fk.num_perm);
+            EXPECT_EQ(fk.num_iperm, fresh_fk.num_iperm);
+            ASSERT_EQ(fk.solve_steps.size(), fresh_fk.solve_steps.size());
+            bool same = true;
+            for (std::size_t k = 0; k < fk.solve_steps.size(); ++k) {
+                const SolveStep &a = fk.solve_steps[k], &b = fresh_fk.solve_steps[k];
+                ASSERT_EQ(a.p, b.p);
+                ASSERT_EQ(a.f, b.f);
+                same = same && std::memcmp(fk.factor_values.data() + a.factor_offset,
+                                           fresh_fk.factor_values.data() + b.factor_offset,
+                                           sizeof(double) * static_cast<std::size_t>(a.p) *
+                                               static_cast<std::size_t>(a.f)) == 0;
+            }
+            EXPECT_TRUE(same) << "matrix " << m;
+        }
+    }
+    // The storage check depends on Control::max_factor_entries as well: a
+    // smaller limit is refused although the workspace holds a passed check.
+    Control tight = base;
+    tight.max_factor_entries = 1;
+    EXPECT_NE(s.factor(*ak[1], mats[1], tight, info, fk, ws), FactorStatus::Success);
+    EXPECT_EQ(info.status, ErrorCode::AllocationError);
+    EXPECT_EQ(s.factor(*ak[1], mats[1], base, info, fk, ws), FactorStatus::Success);
+}
+
 // A FactorKeep that went through another factorization path in between (SPD,
 // another analysis with its own permutation, same order) must not keep that
 // permutation for the next refactorization of the first analysis.
 TEST(RepeatedFactor, SetupReuseInvalidatedBySpdFactorization) {
+    SMF_NEEDS_METIS();
     using namespace smf;
     const int m = 60;
     const CscLower A = grid_kkt_like(m);  // indefinite

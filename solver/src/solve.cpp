@@ -14,6 +14,8 @@
 #include "smf/solve_pool.hpp"
 #include "smf/solver.hpp"
 #include "smf/workspace.hpp"
+#include "parallel/tree_solve.hpp"
+#include "solve_kernels.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -1052,7 +1054,13 @@ static bool factor_slack(const Solver &solver, const AnalysisKeep &ak, std::vect
   rc.slack_elimination = SlackElimination::Off;
   if (!ws.slack_ws) ws.slack_ws = std::make_shared<NumericWorkspace>();
   const Info before = info;
-  st = solver.factor(*plan.reduced, std::span<const double>(ws.slack_values), rc, info, fkeep, *ws.slack_ws);
+  // One pool for both workspaces while both matrices take the same number of
+  // threads, else each keeps its own (ensure_pool() replaces only the pointer
+  // of the workspace that factors).
+  NumericWorkspace &rws = *ws.slack_ws;
+  if (!rws.pool) rws.pool = ws.pool;
+  st = solver.factor(*plan.reduced, std::span<const double>(ws.slack_values), rc, info, fkeep, rws);
+  if (!ws.pool) ws.pool = rws.pool;
   // The full matrix needs more memory still.
   if (st != FactorStatus::Success && info.status == ErrorCode::AllocationError) return true;
   // Only a clean factorization of the reduced matrix stands: the pairs'
@@ -1672,11 +1680,18 @@ int solve_core(const FactorKeep &fkeep, const Control &ctrl, Info &info,
 
   switch (job) {
   case SolveJob::Full: {
+    // The threads that this factor's layout has work for.
+    const int team = std::min(threads, fkeep.solve_threads);
+    if (ctrl.small_solve_kernels && team > 1 && tree_solve_supported(fkeep, n)) {
+      for (int r = 0; r < nrhs; ++r)
+        tree_solve(fkeep, b + static_cast<std::ptrdiff_t>(r) * ldb, n, team, ws);
+      break;
+    }
     // Serial solves of several right-hand sides, and any serial solve of a
     // factor of small fronts only (one right-hand side there runs in place,
     // without gathering each front): interleaved, each factor entry loaded
     // once for up to kInterleavedMaxRhs of them.
-    if (ctrl.small_solve_kernels && threads == 1 && interleaved_solve_supported(fkeep) &&
+    if (ctrl.small_solve_kernels && team <= 1 && interleaved_solve_supported(fkeep) &&
         (fkeep.solve_small_fronts || nrhs > 1)) {
       solve_full_interleaved(fkeep, b, n, nrhs, ldb, ws);
       break;
@@ -1697,8 +1712,12 @@ int solve_core(const FactorKeep &fkeep, const Control &ctrl, Info &info,
         for (int i = 0; i < n; ++i)
           dst[i] = src[perm[i]];
     }
-    solve_forward(fkeep, w, n, nrhs, ws, threads, /*permute=*/false);
-    diag_back(w, /*permute=*/false);
+    if (ctrl.small_solve_kernels && team <= 1 && nrhs == 1 && front_kernels_supported(fkeep, n)) {
+      solve_in_order(fkeep, w, ws);
+    } else {
+      solve_forward(fkeep, w, n, nrhs, ws, threads, /*permute=*/false);
+      diag_back(w, /*permute=*/false);
+    }
     for (int r = 0; r < nrhs; ++r) {
       const double *src = w + static_cast<std::ptrdiff_t>(r) * n;
       double *dst = b + static_cast<std::ptrdiff_t>(r) * ldb;
