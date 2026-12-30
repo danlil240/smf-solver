@@ -412,7 +412,8 @@ jobs:
                   old=$(otool -arch x86_64 -tv "$lib" | grep -c '%ymm' || true)
                   new=$(otool -arch x86_64h -tv "$lib" | grep -c '%ymm' || true)
                   echo "$lib: instructions with ymm registers: x86_64 $old, x86_64h $new"
-                  [ "$old" -eq 0 ] && [ "$new" -gt 0 ]
+                  [ "$old" -eq 0 ]
+                  [ "$new" -gt 0 ]
                 fi ;;
             esac
           done < libraries.txt
@@ -475,6 +476,24 @@ jobs:
           EOF
           cat smf_stats.log
           grep -q '\[smf_ma97\]' smf_stats.log
+
+      - name: Check that macOS loads the build with AVX2
+        if: matrix.arch == 'x86_64'
+        run: |
+          python - <<'EOF'
+          import ctypes, smf_solver
+          smf_solver.version()
+          dyld = ctypes.CDLL(None)
+          dyld._dyld_get_image_name.restype = ctypes.c_char_p
+          dyld._dyld_get_image_header.restype = ctypes.POINTER(ctypes.c_int32)
+          kinds = {}
+          for i in range(dyld._dyld_image_count()):
+              name = dyld._dyld_get_image_name(i).decode()
+              if "libsmf_c" in name:
+                  kinds[name] = dyld._dyld_get_image_header(i)[2] & 0xFFFFFF  # cpusubtype: 3 is x86_64, 8 is x86_64h
+          print(kinds)
+          assert list(kinds.values()) == [8], kinds
+          EOF
 
       - uses: actions/upload-artifact@v4
         with:

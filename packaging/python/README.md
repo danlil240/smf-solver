@@ -14,8 +14,8 @@ There are wheels for these systems, and pip picks the one that fits:
 
 | System | Wheel | BLAS |
 |---|---|---|
-| Linux x86-64 and ARM, glibc 2.28 or later | `manylinux_2_28` | OpenBLAS |
-| Linux x86-64 and ARM, glibc 2.17 or later | `manylinux2014` | OpenBLAS |
+| Linux x86-64 and ARM, glibc 2.27 or later | `manylinux_2_27`, `manylinux_2_28` | OpenBLAS |
+| Linux x86-64 and ARM, glibc 2.17 to 2.26 | `manylinux2014` | OpenBLAS |
 | macOS 14 or later, Apple silicon | `macosx_14_0_arm64` | Accelerate |
 | macOS 11 to 13, Apple silicon | `macosx_11_0_arm64` | OpenBLAS |
 | macOS 11 or later, Intel | `macosx_11_0_x86_64` | OpenBLAS |
