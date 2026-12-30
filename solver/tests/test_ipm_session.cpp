@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -175,6 +176,35 @@ CscLower singular_kkt() {
     entry(A, r, 18 + kM - 1) = 0.0;
     entry(A, r, 33 + (kM - 1) % 7) = 0.0;
     return A;
+}
+
+// A full quasidefinite matrix: one front of n pivots and no other rows.
+CscLower full_kkt(Int n) {
+    CscLower A;
+    A.n = n;
+    A.col_ptr.push_back(0);
+    for (Int j = 0; j < n; ++j) {
+        for (Int i = j; i < n; ++i) {
+            A.row_idx.push_back(i);
+            A.values.push_back(i != j ? std::sin(1.7 * i + 0.9 * j) : j % 3 == 2 ? -n : n);
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
+// Whether the backward pass of the vector kernels goes, with the last of its
+// vectors of four, past what this very solve has written of the scratch: past
+// its largest front and what gathering this front's rows fills up. On one
+// thread these kernels take a factor that has a front of 16 pivots or more.
+bool reads_leftovers(const FactorKeep &fk) {
+    const auto up = [](int k) { return (k + 3) / 4 * 4; };
+    int largest = 0;
+    for (const SolveStep &st : fk.solve_steps) largest = std::max(largest, static_cast<int>(st.f));
+    return !fk.solve_small_fronts && std::any_of(fk.solve_steps.begin(), fk.solve_steps.end(), [&](const SolveStep &st) {
+        const int p = st.p, f = st.f;
+        return p > 4 && up(f) > std::max(largest, p + up(f - p));
+    });
 }
 
 // 2x2 saddle point [[1, 1], [1, 0]] plus an SPD diagonal block: n = 3,
@@ -355,6 +385,48 @@ TEST(IpmSession, OnePoolWithSlackElimination) {
         ASSERT_EQ(session.factor_keep().slack != nullptr, slack);
     }
     EXPECT_EQ(SolvePool::threads_started() - before, 7);
+}
+
+// A right-hand side that is not finite, or one whose solution overflows, does
+// not reach the next solve of the session: that one is the solve of a session
+// that never had another, on one thread to the last bit.
+TEST(IpmSession, SolveAfterOneThatIsNotFinite) {
+    int reached = 0;
+    for (const int threads : {1, 2, 8})
+        for (const CscLower &A : {full_kkt(37), full_kkt(38), full_kkt(39), opf_like_kkt(3000, 1200, 1),
+                                  opf_like_kkt(3000, 1200, 2), opf_like_kkt(20000, 8000, 3)}) {
+            SCOPED_TRACE(std::to_string(threads) + " threads, n " + std::to_string(A.n));
+            Control ctrl = ipopt_control();
+            ctrl.num_threads = threads;
+            ctrl.pivot_u = 0.01;
+            ctrl.solve_parallel_min_entries = 0;
+            IpmSession used, fresh;
+            for (IpmSession *s : {&used, &fresh}) {
+                ASSERT_EQ(s->analyse(A, A.values, ctrl, features_off()), ErrorCode::Success);
+                ASSERT_EQ(s->factor(A.values), IpmFactorStatus::Ok);
+            }
+            const bool leftovers = reads_leftovers(used.factor_keep());
+            if (threads == 1) reached += leftovers;
+            if (A.n < 40) { ASSERT_TRUE(leftovers); }
+            const int n = static_cast<int>(A.n);
+            for (const double value : {std::nan(""), HUGE_VAL, 1e308})
+                for (const int nrhs : {1, 3})
+                    for (int rep = 0; rep < (threads == 1 ? 1 : 3); ++rep) {
+                        std::vector<double> bad(static_cast<std::size_t>(n) * static_cast<std::size_t>(nrhs), 1.0);
+                        for (std::size_t i = 0; i < bad.size(); i += 7) bad[i] = value;
+                        ASSERT_EQ(used.solve(bad.data(), n, nrhs, SolveJob::Full), 0);
+                        std::vector<double> b;
+                        for (int r = 0; r < nrhs; ++r)
+                            for (const double v : rhs(A.n)) b.push_back(v + r);
+                        std::vector<double> x = b, want = b;
+                        ASSERT_EQ(used.solve(x.data(), n, nrhs, SolveJob::Full), 0);
+                        ASSERT_LT(bench::validate(A, b, x, nrhs).eta_inf, 1e-11);
+                        if (threads > 1) continue;
+                        ASSERT_EQ(fresh.solve(want.data(), n, nrhs, SolveJob::Full), 0);
+                        ASSERT_EQ(std::memcmp(x.data(), want.data(), x.size() * sizeof(double)), 0);
+                    }
+        }
+    EXPECT_GE(reached, 3);
 }
 
 // The system may refuse a thread. gather_values() starts none, whatever became
