@@ -9,6 +9,12 @@ namespace smf {
 
 struct LdltKernelParams {
     double u = 0.01;            ///< threshold pivoting parameter
+    /// A pivot that passes the test on u is taken at once if its growth (the
+    /// largest |l_ij| it can give) is at most this; otherwise the search goes
+    /// on through the block and takes the pivot of least growth. No effect at
+    /// u >= 1 / pivot_search_growth, where the test on u already ensures it.
+    /// 0 = off: the first pivot that passes the test on u is taken.
+    double pivot_search_growth = 100.0;
     double eff_small = 1e-20;   ///< absolute 1x1 / 2x2-scale pivot threshold
     double small_pivot = 1e-20; ///< scaled 2x2 determinant threshold
     int nb = 32;                ///< panel width for the blocked (BLAS-3) path
@@ -94,7 +100,9 @@ LdltKernelResult posdef_factor_front_lapack(double *F, int f, int num_elig, int8
 /// of its column's largest off-diagonal entry is "weak": it puts entries
 /// above 1 / kWeakPivotRatio into L. The TPP and small-front kernels reject
 /// it in favour of a 2x2 / delay (select_pivot); only IPOPT's tiny u (1e-8)
-/// admits such pivots, for u >= kWeakPivotRatio the rule never fires. The
+/// admits such pivots, for u >= kWeakPivotRatio the rule never fires. It is
+/// the rule of LdltKernelParams::pivot_search_growth = 0; the search that is
+/// on by default covers these pivots and compares more candidates. The
 /// APTP / tile kernels have no such rule, so the top-of-tree tiles
 /// (Control::top_tiles) are off below this u.
 inline constexpr double kWeakPivotRatio = 1e-6;

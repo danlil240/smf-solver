@@ -305,6 +305,8 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
     return IpmFactorStatus::Error;
   }
   watch_factor();
+  const bool refused = !factor_solved_;
+  factor_solved_ = false;
   load_values(values);
 
   // This factor's own Control, kept for completing an abort in solve(): the
@@ -373,6 +375,10 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
   } else if (cascade_equilibrate_ && may_equilibrate()) {
     equilibrate(factor_ctrl_);
   }
+  if (ipm_.search_on_demand && caller_refines_ && !refused && !refine_raised_ &&
+      !(factor_ctrl_.pivot_u > refine_first_u_))
+    factor_ctrl_.pivot_search_growth = 0.0;
+  if (factor_ctrl_.pivot_search_growth > 0.0) ++stats_.searched;
 
   // Early abort: armed with an expectation (explicit, else learned) on an
   // indefinite matrix. Negative pivots only accumulate, so exceeding the
@@ -713,7 +719,9 @@ void IpmSession::prepare_analysis() {
 void IpmSession::reset_refinement() {
   refine_active_ = ipm_.refine != IpmRefine::Off;
   stats_.refine_active = refine_active_;
-  refine_watching_ = ipm_.refine == IpmRefine::Auto;
+  refine_watching_ = ipm_.refine == IpmRefine::Auto || ipm_.search_on_demand;
+  caller_refines_ = false;
+  factor_solved_ = false;
   refine_raised_ = false;
   refine_raise_tried_ = false;
   refine_first_u_ = -1.0;
@@ -734,9 +742,12 @@ void IpmSession::watch_factor() {
       watch_run_ = std::min(watch_run_, 0) - 1;
     if (watch_run_ >= kRefineFollowed) {
       refine_watching_ = false;
-      refine_active_ = false;
-      refine_raised_ = false;
-      stats_.refine_active = false;
+      caller_refines_ = true;
+      if (ipm_.refine == IpmRefine::Auto) {
+        refine_active_ = false;
+        refine_raised_ = false;
+        stats_.refine_active = false;
+      }
     } else if (watch_run_ <= -kRefineUnfollowed) {
       refine_watching_ = false;
     }
@@ -755,6 +766,7 @@ bool IpmSession::follows_up(double bn) const {
 void IpmSession::raise_pivoting(Control& ctrl) const {
   if (ctrl.matrix_type == MatrixType::RealSymmetricPositiveDefinite) return;
   ctrl.pivot_u = std::max(ctrl.pivot_u, ipm_.refine_pivot_u);
+  ctrl.pivot_search_growth = ctrl_.pivot_search_growth;
   equilibrate(ctrl);
 }
 
@@ -873,6 +885,7 @@ int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
           pending_accept_ = false;
           if (ipm_.learn_inertia) expected_neg_ = info_.num_negative;
         }
+        factor_solved_ = true;
         return 0;
       }
       ++stats_.scalar_stalled;
@@ -923,14 +936,15 @@ int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
   }
   const std::size_t len = static_cast<std::size_t>(n > 0 ? n : 0) * static_cast<std::size_t>(nrhs > 0 ? nrhs : 0);
   // Feature 5: refine the solve, unless it is the caller's own refinement.
-  bool refine_own = refine_active_ && job == SolveJob::Full && b != nullptr && n == mat_.n && nrhs > 0 &&
-                    !last_spd_ok_ && ipm_.static_mode == StaticMode::Off && !refine_solve;
-  const bool watch = refine_own && refine_watching_;
+  const bool plain = job == SolveJob::Full && b != nullptr && n == mat_.n && nrhs > 0 && !last_spd_ok_ &&
+                     ipm_.static_mode == StaticMode::Off && !refine_solve;
+  bool refine_own = refine_active_ && plain;
+  const bool watch = refine_watching_ && plain;
   if (watch) {
     const double bn = inf_norm(b, len);
     if (follows_up(bn)) {
       watch_followed_ = true;
-      refine_own = false;
+      if (ipm_.refine == IpmRefine::Auto) refine_own = false;
     }
     watch_b_ = bn;
   }
@@ -948,6 +962,7 @@ int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
     watch_x_ = inf_norm(b, len);
     watch_solved_ = true;
   }
+  if (rc == 0) factor_solved_ = true;
   if (rc == 0 && pending_accept_) {
     ++stats_.accepted;
     pending_accept_ = false;

@@ -422,6 +422,10 @@ add_test(NAME IpmScalar COMMAND test_ipm_scalar)
 add_executable(test_ipm_refine test_ipm_refine.cpp)
 target_link_libraries(test_ipm_refine PRIVATE smf GTest::gtest_main)
 add_test(NAME IpmRefine COMMAND test_ipm_refine)
+
+add_executable(test_pivot_search test_pivot_search.cpp)
+target_link_libraries(test_pivot_search PRIVATE smf GTest::gtest_main)
+add_test(NAME PivotSearch COMMAND test_pivot_search)
 set_tests_properties(IpmScalar PROPERTIES TIMEOUT 60)
 
 # --- Benchmark adapters tests ---

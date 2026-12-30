@@ -44,6 +44,7 @@ Plugin settings come from environment variables, each read once per process:
 |---|---|
 | `SMF_NUM_THREADS` | Thread count. Unset: `OMP_NUM_THREADS`, else the machine's performance cores |
 | `SMF_PIVOTING=static` | Fast mode, see below |
+| `SMF_PIVOT_SEARCH` | `off`: take the first pivot that passes IPOPT's threshold, as smf did up to 0.3.5. By default smf looks for a better one in the same block when that pivot is weak, in the factorizations where IPOPT's own check does not cover it, see below. `always`: in all of them |
 | `SMF_SLACK_ELIM=on` | Slack-pair elimination, see below |
 | `SMF_IPM_SCALAR=1` | Shifted scalar factorization for small, very sparse problems, see below |
 | `SMF_IPM_REFINE` | Refined solves, see below. Default `off`; `auto`: when IPOPT does not refine them (`fast_step_computation=yes`); `on`: always |
@@ -90,6 +91,18 @@ By default IPOPT checks each step against its linear system and refines it. When
 With `SMF_IPM_REFINE=auto` the plugin does this itself: it refines every solve to the same tolerance (1e-10), and when a refinement stalls it raises the pivot threshold to 1e-6 with equilibration scaling for the rest of the solve. It finds out from the first few factorizations whether IPOPT refines, and if so it stops.
 
 This is off by default, because on most problems it costs more time than it saves. It can be worth a try when IPOPT needs many iterations: on a minimum-time quadcopter flip with 5,000 points the median went from 194 to 100, but a user who ran 144 starts measured 22% more CPU time. See [the results](performance/2026-12-28-refined-solves.md).
+
+## Weak pivots
+
+At IPOPT's pivot threshold (1e-8) a factorization may take a pivot that costs many digits although a far better one is in the same block. smf then looks for the better one. That search takes time (about 1.2x per factorization on 12 problems at 1 thread), and in most solves IPOPT finds out by itself that a step is inaccurate. So the plugin searches only
+
+- in the first factorizations of a solve, until it has seen that IPOPT refines its steps (usually three). With `fast_step_computation=yes` IPOPT does not, and the search stays on;
+- in the factorization after one that IPOPT refused, for its inertia for example;
+- in all later ones once IPOPT raised the pivot threshold.
+
+IPOPT raises the threshold up to `ma97_umax` (1e-4). If you set `ma97_u` to that value, or `ma97_umax` down to `ma97_u`, IPOPT cannot raise it, and a step that it cannot refine does not bring the search back. Use `SMF_PIVOT_SEARCH=always` then.
+
+`SMF_PIVOT_SEARCH=always` searches in every factorization, `off` in none.
 
 ## Slow factorizations and "Singular system, estimated rank 0"
 

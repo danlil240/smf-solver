@@ -203,6 +203,16 @@ inline Pivoting plugin_pivoting()
     return r.pivoting;
 }
 
+/// SMF_PIVOT_SEARCH=off: Control::pivot_search_growth = 0, the first pivot
+/// that passes IPOPT's threshold is taken, as up to smf 0.3.5. Otherwise
+/// Control's default, which the session uses where it is needed
+/// (IpmControl::search_on_demand) and with SMF_PIVOT_SEARCH=always everywhere.
+inline double plugin_pivot_search_growth()
+{
+    const char *v = std::getenv("SMF_PIVOT_SEARCH");
+    return v != nullptr && std::strcmp(v, "off") == 0 ? 0.0 : Control{}.pivot_search_growth;
+}
+
 /// SMF_SLACK_ELIM: Control::slack_elimination ("on", "auto"; "off" or unset:
 /// Off, the default). `valid` is false for another value (then Off).
 struct PluginSlackElimination {
@@ -298,6 +308,7 @@ inline bool apply_ma97_options(Control &out_ctrl, const Ma97Options &opt, int de
     out_ctrl.num_threads = num_threads > 0 ? num_threads : plugin_num_threads();
     out_ctrl.pivoting = pivoting ? *pivoting : plugin_pivoting();
     out_ctrl.slack_elimination = plugin_slack_elimination();
+    out_ctrl.pivot_search_growth = plugin_pivot_search_growth();
     if (opt.nemin > 0)
         out_ctrl.nemin = opt.nemin;
     if (opt.u >= 0.0 && opt.u <= 0.5)
@@ -381,7 +392,8 @@ inline std::optional<Control> ipopt_plugin_control(const Ma97Options &opt = Ma97
 /// unless set too: it saves iterations with fast_step_computation, but costs
 /// more time than that on most problems measured. The exception is
 /// SMF_IPM_RESCALE (IpmControl::rescue_scaling), on unless "off": it acts only
-/// where a factorization would otherwise break down.
+/// where a factorization would otherwise break down. IpmControl::
+/// search_on_demand is on too, unless SMF_PIVOT_SEARCH=always.
 inline IpmControl ipopt_plugin_ipm_control()
 {
     const auto flag = [](const char *name) {
@@ -414,6 +426,8 @@ inline IpmControl ipopt_plugin_ipm_control()
             ipm.refine = IpmRefine::Off;
         const char *s = std::getenv("SMF_IPM_RESCALE");
         ipm.rescue_scaling = s == nullptr || std::strcmp(s, "off") != 0;
+        const char *p = std::getenv("SMF_PIVOT_SEARCH");
+        ipm.search_on_demand = p == nullptr || std::strcmp(p, "always") != 0;
         return ipm;
     };
     return read_ipm();
