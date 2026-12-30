@@ -740,6 +740,7 @@ void solve_and_refine(IpmSession &s, const CscLower &A) {
 // A cascade on the kept ordering: the next factorization has the matching
 // ordering, and so have all later ones.
 TEST(RescueOrdering, ACascadeGetsTheMatchingOrdering) {
+    SMF_NEEDS_AMD();
     const CscLower A = control_kkt(80, 4.1, 1e-9);
     IpmSession off, s;
     ASSERT_EQ(off.analyse(A, {}, session_control(), IpmControl{}), ErrorCode::Success);
@@ -784,6 +785,7 @@ TEST(RescueOrdering, ACascadeGetsTheMatchingOrdering) {
 // threshold takes the state's diagonal, 4e4 times smaller, alone. The search
 // for better pivots stays on there although the caller refines its solves.
 TEST(RescueOrdering, TheAdoptedOrderingKeepsThePivotSearch) {
+    SMF_NEEDS_AMD();
     const CscLower A = control_kkt(80, 4.1, 1e-9), B = control_kkt(80, 4.1, 1e-4);
     Control c = session_control();
     c.pivot_u = 1e-8;
@@ -833,6 +835,7 @@ TEST(RescueOrdering, TheAdoptedOrderingKeepsThePivotSearch) {
 
 // The matching ordering from the start: nothing was adopted, the search ends.
 TEST(RescueOrdering, TheAnalysisOwnMatchingOrderingDoesNotKeepThePivotSearch) {
+    SMF_NEEDS_AMD();
     const CscLower B = control_kkt(80, 4.1, 1e-4);
     Control c = session_control();
     c.pivot_u = 1e-8;
@@ -852,6 +855,7 @@ TEST(RescueOrdering, TheAnalysisOwnMatchingOrderingDoesNotKeepThePivotSearch) {
 // Dearer than what was done so far: the kept ordering stays, and the same
 // average does not pay for another analysis.
 TEST(RescueOrdering, ADearerOrderingIsRejectedOnce) {
+    SMF_NEEDS_AMD();
     const CscLower A = control_kkt(80, 4.1, 1e-9);
     IpmControl ipm = reordering();
     ipm.rescue_ordering_flops = 1e-3;
@@ -870,6 +874,7 @@ TEST(RescueOrdering, ADearerOrderingIsRejectedOnce) {
 // One cascade after many cheap factorizations: no analysis is paid for. The
 // cheap ones are the same factor as without the feature.
 TEST(RescueOrdering, AShortCascadeChangesNothing) {
+    SMF_NEEDS_AMD();
     const CscLower A = control_kkt(80, 4.1, 1e-9), easy = easy_control_kkt(A);
     // Analysed on A: on the easy values the matching is diagonal, and the
     // ordering question does not arise.
@@ -896,6 +901,7 @@ TEST(RescueOrdering, AShortCascadeChangesNothing) {
 // The adopted ordering delays more than the one it replaced did: back, for
 // good, and the pivot search with it to the factorizations that need it.
 TEST(RescueOrdering, RevertsWhenDelaysGrow) {
+    SMF_NEEDS_AMD();
     // Without scaling this delays on any ordering; with a dominant diagonal
     // nothing does.
     const Int nx = 100 * 100, m = 2000;

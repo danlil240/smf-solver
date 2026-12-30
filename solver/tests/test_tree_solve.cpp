@@ -3,6 +3,7 @@
 
 #include "../benchmarks/common/validation.hpp"
 #include "kkt_test_matrices.hpp"
+#include "optional_libraries.hpp"
 #include "parallel/tree_solve.hpp"
 #include "smf/control.hpp"
 #include "smf/info.hpp"
@@ -192,6 +193,7 @@ TEST(TreeSolve, SolvesLikeTheOtherKernels) {
 // small fronts take the analysis' row positions (from the second one on): the
 // layout the solve reads covers those fronts too, on every number of threads.
 TEST(TreeSolve, DelaysOutOfSubtreesAndMappedFronts) {
+  SMF_NEEDS_AMD();
   if (SMF_KERNEL_VARIANTS && !avx2_kernels()) GTEST_SKIP() << "the processor has no AVX2 and FMA";
   const CscLower easy = cascade_kkt(90, 300, 2.5, 0.0), hard = cascade_kkt(90, 300, 2.5, 1.5);
   int delayed_out = 0;
