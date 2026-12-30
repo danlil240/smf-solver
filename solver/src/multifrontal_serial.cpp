@@ -34,8 +34,6 @@
 
 #if defined(__AVX2__)
 #include <immintrin.h>
-#elif defined(_M_X64)
-#include <xmmintrin.h>
 #endif
 
 namespace smf {
@@ -639,47 +637,6 @@ bool store_small_pivots(const FactorContext &cx, FrontPass &P, Int s, const doub
   return finite;
 }
 
-// Asks for the cache line at p + bytes; harmless past an array's end.
-inline void prefetch_line(const void *p, std::size_t bytes, bool write) noexcept {
-  const auto *const at = reinterpret_cast<const char *>(reinterpret_cast<std::uintptr_t>(p) + bytes);
-#if defined(__GNUC__) || defined(__clang__)
-  if (write) __builtin_prefetch(at, 1);
-  else __builtin_prefetch(at, 0);
-#elif defined(_M_X64)
-  (void)write;
-  _mm_prefetch(at, _MM_HINT_T0);
-#else
-  (void)at;
-  (void)write;
-#endif
-}
-
-// A small front reads and writes a few cache lines in each of about twenty
-// long arrays, more than the hardware prefetchers follow, and between two
-// factorizations the caller's other work empties the caches. So the front s
-// asks for the lines the next few fronts read of the matrix and of the row
-// lists, and for those the pass stores to next.
-inline void prefetch_next_fronts(const FactorContext &cx, const FrontPass &P, std::size_t si) noexcept {
-  constexpr std::size_t kLine = 64;
-  const std::size_t entry = static_cast<std::size_t>(cx.acp[cx.keep.supernodes[si].col_end]);
-  prefetch_line(cx.ari + entry, kLine / 2, false);
-  prefetch_line(cx.ari + entry, kLine / 2 + kLine, false);
-  if (P.small_maps != nullptr) {
-    const SmallFrontMaps &maps = *P.small_maps;
-    prefetch_line(maps.entry_row.data() + entry, kLine / 2, false);
-    prefetch_line(maps.blocks.data() + si, kLine / 2, false);
-    prefetch_line(maps.block_row.data() + maps.blocks[si].at, kLine, false);
-  }
-  prefetch_line(cx.av + entry, kLine, false);
-  prefetch_line(cx.av + entry, 2 * kLine, false);
-  prefetch_line(cx.keep.front_row_idx.data() + cx.keep.front_row_ptr[si + 1], kLine, false);
-  const double *const factor = P.fv->data() + P.fo;
-  for (std::size_t l = 2; l < 8; ++l) prefetch_line(factor, l * kLine, true);
-  prefetch_line(P.sri->data() + P.ro, kLine + kLine / 2, true);
-  const DiagSolveEntry *const diag = P.diag->data() + P.diag->size();
-  for (std::size_t l = 2; l < 5; ++l) prefetch_line(diag, l * kLine, true);
-}
-
 // Contribution blocks of at least this many rows are copied out on the
 // front's team when it assembled in parallel; smaller ones cost less than
 // waking the team.
@@ -942,7 +899,6 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
   const int f_sym = static_cast<int>(frows.size());
   Int *const pos = P.pos;
   cx.front_pass[si] = me;
-  prefetch_next_fronts(cx, P, si);
   // What every front needs stands above: the mapped fronts leave here.
   if (P.small_maps != nullptr && pop) {
     bool done = false;
