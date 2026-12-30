@@ -26,6 +26,6 @@ The options most people touch:
 | `SMF_BATCH_DISPATCH` | ON on x86-64 with GCC or Clang unless `SMF_MARCH=native` | Compile `smf_batch` for SSE2, AVX2 and AVX-512 and use the widest the processor runs |
 | `SMF_KERNEL_DISPATCH` | ON | A build for every x86-64 processor (`SMF_MARCH=none`, or clang-cl with an empty `SMF_MSVC_ARCH`) also holds the dense kernels for AVX2 and FMA and uses them where the processor has both. `SMF_KERNEL_ISA=baseline` in the environment keeps it from doing so. No effect on other builds, with MSVC's `cl` and with MinGW |
 | `SMF_SANITIZE` | OFF | Build with address and UB sanitizers |
-| `SMF_MARCH` | `native` | GCC/Clang `-march=` value. `native` needs the build machine's CPU at run time; use `none` for binaries that run on every x86-64 processor and still use AVX2 where it is there (`SMF_KERNEL_DISPATCH`), as in the Python wheels, or `x86-64-v3` if they may require AVX2 and FMA |
+| `SMF_MARCH` | `native` | GCC/Clang `-march=` value. `native` needs the build machine's CPU at run time; use `none` for binaries that run on every x86-64 processor and still use AVX2 where it is there (`SMF_KERNEL_DISPATCH`), as in the Python wheels, or `x86-64-v3` if they may require AVX2 and FMA. With `none` and GCC 10, add `-DCMAKE_CXX_FLAGS=-mtune=haswell`: this GCC otherwise splits unaligned AVX2 loads and stores in two, which makes the factorization slower |
 
 `solver/README.md` has the full option list and dependency notes.
