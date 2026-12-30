@@ -7,12 +7,15 @@
 ///   Singular.NearZeroPivot      – diagonal pivot below ctrl.small_pivot
 ///   Singular.ContinueOnSingular – factorisation completes and returns Singular
 ///                                  when ctrl.continue_on_singular = true
+///   Singular.NoSolveAfterStoppedFactor – a factorisation that stops before it
+///                                  has a factor leaves nothing to solve with
 
 #include "smf/control.hpp"
 #include "smf/factor_indef.hpp"
 #include "smf/info.hpp"
 #include "smf/solver.hpp"
 #include "smf/types.hpp"
+#include "smf/workspace.hpp"
 #include <cmath>
 #include <gtest/gtest.h>
 
@@ -198,4 +201,88 @@ TEST(Singular, ContinueOnSingular) {
     double rhs[3] = {1.0, 0.0, 1.0};
     int solve_status = solver.solve(fk, ctrl, info, rhs, 3);
     EXPECT_EQ(solve_status, 0) << "solve must not return an error code";
+}
+
+// ---------------------------------------------------------------------------
+// Singular.NoSolveAfterStoppedFactor
+//
+//  continue_on_singular lets a solve go on with a finished factor that has
+//  zero pivots. A factorisation that stops with an error (a scaling that finds
+//  no matching, a matrix that is not positive definite) has no factor, also
+//  when the same FactorKeep held one of other values before: the solve must
+//  return an error and leave the right-hand sides alone.
+// ---------------------------------------------------------------------------
+namespace {
+
+// Tridiagonal, n x n, off-diagonal entries 1.
+CscLower tridiagonal(const std::vector<double> &diagonal) {
+    const int n = static_cast<int>(diagonal.size());
+    CscLower A;
+    A.n = n;
+    A.col_ptr.push_back(0);
+    for (int j = 0; j < n; ++j) {
+        A.row_idx.push_back(j);
+        A.values.push_back(diagonal[static_cast<std::size_t>(j)]);
+        if (j + 1 < n) {
+            A.row_idx.push_back(j + 1);
+            A.values.push_back(1.0);
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
+void expect_no_solve(const CscLower &good, const CscLower &bad, const Control &ctrl,
+                     FactorStatus status, ErrorCode error) {
+    for (const bool used : {false, true}) {
+        SCOPED_TRACE(used ? "after a factor of other values" : "new FactorKeep");
+        Solver solver;
+        Info info;
+        const auto ak = solver.analyse(good, ctrl, info);
+        ASSERT_NE(ak.get(), nullptr);
+        FactorKeep fk;
+        NumericWorkspace ws;
+        if (used) {
+            ASSERT_EQ(solver.factor(*ak, good, ctrl, info, fk, ws), FactorStatus::Success);
+        }
+        ASSERT_EQ(solver.factor(*ak, bad, ctrl, info, fk, ws), status);
+        ASSERT_EQ(info.status, error);
+        ASSERT_TRUE(fk.factor_values.empty()) << "premise: no factor";
+        for (const int nrhs : {1, 3}) {
+            const std::vector<double> b(static_cast<std::size_t>(good.n * nrhs), 1.0);
+            std::vector<double> x = b;
+            SolveWorkspace sws;
+            EXPECT_NE(solver.solve(fk, ctrl, info, x.data(), static_cast<int>(good.n), nrhs, sws), 0);
+            EXPECT_NE(info.status, ErrorCode::Success);
+            EXPECT_EQ(x, b);
+        }
+    }
+}
+
+} // namespace
+
+TEST(Singular, NoSolveAfterStoppedFactor) {
+    Control ctrl;
+    ctrl.continue_on_singular = true;
+
+    // Row and column 3 all zero: no matching to scale with.
+    ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+    ctrl.scaling     = ScalingMethod::Matching;
+    const CscLower good = tridiagonal({4.0, -4.0, 4.0, -4.0, 4.0, -4.0});
+    CscLower       bad  = good;
+    for (Int j = 0; j < bad.n; ++j)
+        for (Int p = bad.col_ptr[static_cast<std::size_t>(j)]; p < bad.col_ptr[static_cast<std::size_t>(j) + 1]; ++p)
+            if (j == 3 || bad.row_idx[static_cast<std::size_t>(p)] == 3) bad.values[static_cast<std::size_t>(p)] = 0.0;
+    {
+        SCOPED_TRACE("no matching");
+        expect_no_solve(good, bad, ctrl, FactorStatus::Singular, ErrorCode::SingularMatrix);
+    }
+
+    ctrl.matrix_type = MatrixType::RealSymmetricPositiveDefinite;
+    ctrl.scaling     = ScalingMethod::None;
+    {
+        SCOPED_TRACE("not positive definite");
+        expect_no_solve(tridiagonal({4.0, 4.0, 4.0, 4.0, 4.0, 4.0}), tridiagonal({4.0, 4.0, 4.0, -4.0, 4.0, 4.0}), ctrl,
+                        FactorStatus::NotPositiveDefinite, ErrorCode::NotPositiveDefinite);
+    }
 }

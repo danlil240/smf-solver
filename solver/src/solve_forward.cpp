@@ -423,7 +423,7 @@ void solve_forward(const FactorKeep &fkeep, double *x, int n, int nrhs,
           }
         }
       };
-      pool.run(subtrees);
+      run_may_throw(pool, subtrees);
 
       // Subtree updates to top rows, summed over the threads' buffers in
       // contiguous slices.
