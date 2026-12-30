@@ -37,6 +37,8 @@ jobs:
       # newer AMD CPUs such as Zen 5. It falls back to an SSE kernel there whose
       # results depend on memory alignment, which breaks smf's deterministic mode.
       # Single-threaded, with locks: smf calls it from its own threads.
+      # smf is built for every x86-64 processor and holds AVX2 kernels that it
+      # chooses at run time (SMF_KERNEL_DISPATCH, on by default).
       - name: Build & auditwheel-repair manylinux_2_28_x86_64 wheel
         if: matrix.policy == 'manylinux_2_28'
         run: |
@@ -55,7 +57,7 @@ jobs:
             make -s -C /tmp/openblas $OPENBLAS_OPTS PREFIX=/opt/openblas install
             export LD_LIBRARY_PATH="/opt/openblas/lib:${LD_LIBRARY_PATH:-}"
             /opt/python/cp312-cp312/bin/python -m pip install --upgrade pip scikit-build-core
-            CMAKE_ARGS="-DSMF_MARCH=x86-64-v3 -DBLA_VENDOR=OpenBLAS -DCMAKE_PREFIX_PATH=/opt/openblas" \
+            CMAKE_ARGS="-DSMF_MARCH=none -DBLA_VENDOR=OpenBLAS -DCMAKE_PREFIX_PATH=/opt/openblas" \
               /opt/python/cp312-cp312/bin/python -m pip wheel ./packaging/python \
                 --no-build-isolation --no-deps -w /tmp/wheelhouse_raw
             auditwheel repair /tmp/wheelhouse_raw/*.whl -w dist/
@@ -63,7 +65,6 @@ jobs:
           '
 
       # glibc 2.17 and GCC 10, for Linux systems older than the other wheel takes.
-      # This GCC does not know x86-64-v3; haswell has the same AVX2 and FMA.
       - name: Build & auditwheel-repair manylinux2014_x86_64 wheel
         if: matrix.policy == 'manylinux2014'
         run: |
@@ -73,7 +74,7 @@ jobs:
             python -m pip install --upgrade pip scikit-build-core cmake ninja
             bash packaging/python/build_deps.sh /opt/deps
             export LD_LIBRARY_PATH="/opt/deps/lib:${LD_LIBRARY_PATH:-}"
-            CMAKE_ARGS="-DSMF_MARCH=haswell -DBLA_VENDOR=OpenBLAS -DCMAKE_PREFIX_PATH=/opt/deps" \
+            CMAKE_ARGS="-DSMF_MARCH=none -DBLA_VENDOR=OpenBLAS -DCMAKE_PREFIX_PATH=/opt/deps" \
               python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w /tmp/wheelhouse_raw
             auditwheel repair /tmp/wheelhouse_raw/*.whl -w dist/
             auditwheel show dist/*.whl
@@ -175,6 +176,17 @@ jobs:
           print("smf_batch with the extra:", batch.instruction_set(), batch.library_path())
           EOF
 
+      # A compiler that cannot build them leaves them out without an error.
+      - name: Check that the AVX2 kernels are in the libraries
+        run: |
+          unzip -q dist/*.whl -d unpacked
+          for lib in libsmf_c libsmf_ma97; do
+            file=$(find unpacked/smf_solver/_libs -name "$lib.so*" -type f | head -n 1)
+            ymm=$(objdump -d "$file" | grep -c '%ymm' || true)
+            echo "$file: instructions with ymm registers: $ymm"
+            [ "$ymm" -gt 1000 ]
+          done
+
       # In a container: setup-python no longer has 3.9 for the runner's Ubuntu.
       - name: The tests on the oldest supported Python
         run: |
@@ -202,6 +214,47 @@ jobs:
         with:
           name: wheel-linux-x86_64-${{ matrix.policy }}
           path: dist/*.whl
+
+  test-linux-no-avx:
+    name: Wheel without AVX (linux-x86_64, ${{ matrix.policy }})
+    needs: build-linux
+    # Not the 26.04 image: its own libraries are for x86-64-v3 and do not run on the processor below.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        policy: [manylinux_2_28, manylinux2014]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-linux-x86_64-${{ matrix.policy }}
+          path: dist
+
+      - name: Install the wheel and the emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user
+          python -m pip install --only-binary :all: "$(ls dist/*.whl)[batch]"
+          cp packaging/python/tests/old_processor.py "$RUNNER_TEMP"
+
+      # An instruction that such a processor does not have ends the program.
+      - name: The libraries on an emulated processor without AVX
+        env:
+          QEMU_CPU: Nehalem
+          SMF_PLUGIN_STATS: 1
+        run: |
+          cd "$RUNNER_TEMP"
+          qemu-x86_64 /bin/true  # the system itself runs there
+          timeout 900 qemu-x86_64 "$(command -v python)" old_processor.py --openblas Nehalem --batch sse2 2> smf_stats.log ||
+            { cat smf_stats.log; exit 1; }
+          cat smf_stats.log
+          grep -q '\[smf_ma97\]' smf_stats.log
 
   build-linux-arm64:
     name: Wheel (linux-aarch64, ${{ matrix.policy }})
@@ -673,7 +726,7 @@ jobs:
 
   publish:
     name: Publish to PyPI
-    needs: [build-linux, build-linux-arm64, build-macos, test-macos-rosetta, build-windows]
+    needs: [build-linux, test-linux-no-avx, build-linux-arm64, build-macos, test-macos-rosetta, build-windows]
     if: >-
       github.repository == 'danlil240/smf-solver' &&
       (

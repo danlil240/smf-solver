@@ -21,7 +21,7 @@ There are wheels for these systems, and pip picks the one that fits:
 | macOS 11 or later, Intel | `macosx_11_0_x86_64` | OpenBLAS |
 | Windows x86-64 | `win_amd64` | OpenBLAS |
 
-The Linux wheels for x86-64 need a processor with AVX2 and FMA (Intel since Haswell, 2013; AMD since Excavator, 2015).
+The wheels for x86-64 do not need AVX. On a processor with AVX2 and FMA (Intel since Haswell, 2013; AMD since Excavator, 2015) they use it.
 
 ## Usage with `CasADi`
 
@@ -131,8 +131,8 @@ or point `SMF_LIB_DIR` at a build of smf configured with `-DSMF_BUILD_BATCH=ON` 
 pip install ./packaging/python
 ```
 
-For portable Linux x86_64 wheels, pass `-DSMF_MARCH=x86-64-v3`:
+For Linux x86_64 wheels that run on other machines, pass `-DSMF_MARCH=none`. The library then also holds kernels for AVX2 and uses them where the processor has it:
 
 ```bash
-CMAKE_ARGS="-DSMF_MARCH=x86-64-v3" pip wheel ./packaging/python -w dist/
+CMAKE_ARGS="-DSMF_MARCH=none" pip wheel ./packaging/python -w dist/
 ```
