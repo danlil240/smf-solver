@@ -339,8 +339,25 @@ TEST(Refinement, LargeValuesDoNotHideTheNormwiseError) {
     }
 }
 
-// The safeguard excuses rows that are small next to ||A_i|| ||x|| + |b_i|.
-// When that sum overflows, no row is small next to it.
+// The safeguard excuses rows that are small next to ||A_i|| ||x|| + |b_i|,
+// also when that sum overflows.
+TEST(Refinement, SafeguardKeepsRoundoffRowsNextToOverflow) {
+    const double big = std::numeric_limits<double>::max();
+    CscLower A;
+    A.n = 2;
+    A.col_ptr = {0, 1, 2};
+    A.row_idx = {0, 1};
+    A.values = {big, 1.0};
+    const std::vector<double> b{1e293, 1.0}; // x_0 = 5.6e-16 came out as 0
+    std::vector<double> x{0.0, 1.0};
+    ASSERT_TRUE(std::isinf(big + b[0]));
+    SolveWorkspace ws;
+    const BackwardError e = backward_error(A, A.values, b, x, ws);
+    EXPECT_EQ(e.omega, 1.0);
+    EXPECT_LT(e.omega_safeguarded, 1e-15);
+    EXPECT_LT(e.eta_inf, 1e-15);
+}
+
 TEST(Refinement, SafeguardDoesNotExcuseRowsByOverflow) {
     CscLower A;
     A.n = 2;
