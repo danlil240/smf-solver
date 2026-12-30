@@ -302,8 +302,9 @@ TreeView tree_view(const AnalysisKeep &keep, bool tiles_on, bool blas_parallel,
     if (fc.per_front_entry != 0.0 || fc.per_front != 0.0)
       work[s] += fc.per_front_entry * fd * fd + fc.per_front;
     split[s] = tiles_front(tiles_on, static_cast<int>(f), tile_min) ? kSplitTiles
-               : blas_parallel && f >= kTopBlasMinFront   ? kSplitBlas
-                                                          : 0;
+               : !blas_parallel || f < kMidBlasMinFront   ? std::uint8_t{0}
+               : f < kTopBlasMinFront                     ? kSplitMidBlas
+                                                          : kSplitBlas;
   }
   return TreeView{keep.postorder, parent, work, split};
 }
@@ -411,8 +412,12 @@ void phase_terms(const TreeView &t, const SubtreeSums &u, double target, int thr
       // BLAS calls on every thread) both count work / T. Pricing the
       // untiled ones as serial made cp_top grow with T as more of them moved
       // into the top part: c-big ipopt (pivot_u 1e-8, no tiles) then picked
-      // 4 threads at 8, factor 1.36x slower than at 8.
-      const double w = t.split[si] != 0 ? t.work[si] / threads : t.work[si];
+      // 4 threads at 8, factor 1.36x slower than at 8. Those of middle size
+      // stop speeding up at kMidBlasThreads.
+      const int by = t.split[si] == 0               ? 1
+                     : t.split[si] == kSplitMidBlas ? std::min(threads, kMidBlasThreads)
+                                                    : threads;
+      const double w = t.work[si] / by;
       const double path = w + below[si];
       if (p >= 0) {
         double &b = below[static_cast<std::size_t>(p)];

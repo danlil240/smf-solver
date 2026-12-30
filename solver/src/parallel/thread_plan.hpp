@@ -7,7 +7,8 @@
 // count comes from a cost model of those two phases: each takes at least
 // its work / T and its longest serial chain (a subtree in phase 1, the
 // heaviest top path in phase 2, where fronts run as tile tasks or untiled
-// fronts of kTopBlasMinFront rows and more count 1/T),
+// fronts of kTopBlasMinFront rows and more count 1/T, those from
+// kMidBlasMinFront rows 1/min(T, kMidBlasThreads)),
 // plus a cost per thread and per top-part front. Work is f^2 p per front,
 // the unit of Info::predicted_flops.
 
@@ -64,7 +65,7 @@ struct TreeView {                       // one entry per supernode
   std::span<const Int> postorder;
   std::span<const Int> parent;          // -1: root
   std::span<const double> work;         // f^2 p
-  std::span<const std::uint8_t> split;  // kSplitTiles / kSplitBlas, else 0
+  std::span<const std::uint8_t> split;  // kSplitTiles / kSplitBlas / kSplitMidBlas, else 0
 };
 
 // TreeView::split: the front runs as tile tasks at > 1 thread.
@@ -76,12 +77,22 @@ inline constexpr std::uint8_t kSplitTiles = 1;
 // (TopScheduler), all of them on the heaviest top path, where such fronts
 // follow one another near the root.
 inline constexpr std::uint8_t kSplitBlas = 2;
-// Untiled fronts from this many rows count as BLAS-parallel (kSplitBlas).
-// Smaller ones do not repay the threads: cops_elec_200 ipopt, one 600-row
-// root front, factors in 25 ms on 1 thread and 29 ms on 8 (12900K). From
-// 1024 rows: c-big, ncvxqp1/3, TSOPF_FS_b300_c2 ipopt move to 8 threads,
-// 0.91-0.98x wall at 8T; at 512 cops_elec_200 also moved, 1.17x.
+// Untiled fronts from this many rows count as BLAS-parallel (kSplitBlas):
+// c-big, ncvxqp1/3, TSOPF_FS_b300_c2 ipopt then run on 8 threads, 0.91-0.98x
+// wall at 8T. Smaller ones do not repay 8 threads: cops_elec_200 ipopt, one
+// 600-row root front, factors in 25 ms on 1 thread and 29 ms on 8 (12900K).
 inline constexpr int kTopBlasMinFront = 1024;
+// TreeView::split: the same for a front of kMidBlasMinFront to
+// kTopBlasMinFront - 1 rows, which speeds up on a few threads only: on the
+// heaviest top path it counts work / min(T, kMidBlasThreads). Counted as
+// serial, a chain of them keeps the plan at 1 or 2 threads
+// (pglib_opf_case4661_sdet, fronts of 628 to 688 rows: 13.5 ms per
+// factorization on 2 threads, 8.2 ms on 4); counted as work / T it goes to 8,
+// which are no faster (9.1 ms) and take twice as long as 4 when other
+// programs use the cores.
+inline constexpr std::uint8_t kSplitMidBlas = 3;
+inline constexpr int kMidBlasMinFront = 512;
+inline constexpr int kMidBlasThreads = 3;
 
 // What a front costs in the thread plan beyond its flops (f^2 p), in the same
 // work units: per_front_entry per front entry (f^2: assembly, extend-add) and
@@ -100,7 +111,7 @@ struct FrontCostModel {
 // threshold (top_tile_min_front). blas_parallel: a top
 // front's BLAS calls run on its share of the threads (plan_blas_parallel);
 // false (deterministic mode, sequential MKL, a BLAS without threads) marks
-// no front kSplitBlas, so untiled fronts are priced serial.
+// no front kSplitBlas or kSplitMidBlas, so untiled fronts are priced serial.
 // fc: work[s] = f^2 p + fc.per_front_entry f^2 + fc.per_front (the default:
 // f^2 p alone).
 TreeView tree_view(const AnalysisKeep &keep, bool tiles_on, bool blas_parallel,
@@ -222,8 +233,9 @@ struct ThreadPlan {
 // heaviest task, top_total the top part's work, split_work that of its
 // tile-split fronts (which stop speeding up past split_cap threads),
 // cp_top(T) the heaviest path through top nodes only (the work of split
-// fronts and of kSplitBlas fronts / T), top_fronts(T) the number of top nodes and split_fronts(T) of them
-// run as tile tasks.
+// fronts and of kSplitBlas fronts / T, of kSplitMidBlas fronts / min(T,
+// kMidBlasThreads)), top_fronts(T) the number of top nodes and
+// split_fronts(T) of them run as tile tasks.
 ThreadPlan plan_threads(const TreeView &t, int max_threads, const ThreadCosts &c);
 // The same with u = subtree_sums(t) (its scratch is used).
 ThreadPlan plan_threads(const TreeView &t, SubtreeSums &u, int max_threads, const ThreadCosts &c);
