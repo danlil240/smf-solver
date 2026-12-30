@@ -1391,6 +1391,9 @@ TEST(DelayedPivots, RoundoffPivotsWithoutContinueOnSingular) {
 // leaves 2^-10 of 2^40 in a_11, below the tolerance, and the 2x2 pivot of
 // columns 1 and 2 has a determinant of 1e-16 relative to its largest entry;
 // but eliminating that entry leaves 3e-3, far above the zero threshold.
+// Only the weak pivot in column 0 (growth 2^20) leads there, so the search for
+// a better one is off: with it, as at u = 1e-6 and above, column 1 comes first and
+// the 3e-15 left in column 0 counts as zero.
 TEST(DelayedPivots, RoundoffInsideRegularPivotIsNotFactoredAgain) {
     CscLower A;
     A.n = 3;
@@ -1405,6 +1408,7 @@ TEST(DelayedPivots, RoundoffInsideRegularPivotIsNotFactoredAgain) {
     ctrl.user_perm = order;
     ctrl.scaling = ScalingMethod::None;
     ctrl.pivot_u = 1e-8;
+    ctrl.pivot_search_growth = 0.0;
     ctrl.continue_on_singular = true;
     Solver solver;
     Info info;

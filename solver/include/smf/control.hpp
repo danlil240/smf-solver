@@ -407,6 +407,16 @@ struct Control {
 
     // Pivoting
     double         pivot_u       = 0.01;    // threshold pivoting parameter
+    // A pivot that passes the test on pivot_u is taken at once if it cannot
+    // put an entry above pivot_search_growth into L; otherwise the search goes
+    // on through the block (up to 32 more candidates) and takes the pivot of
+    // least growth. At pivot_u >= 1 / pivot_search_growth (the default 0.01)
+    // it changes nothing. At IPOPT's 1e-8 and 1e-6 the test on pivot_u alone
+    // admits growth up to 1 / pivot_u, and a factor with many such pivots can
+    // be too inaccurate for refinement. 0 = off. The tile kernel (top_tiles)
+    // and FrontKernel::Aptp do not use it: they take the largest entry of
+    // their block.
+    double         pivot_search_growth = 100.0;
     double         small_pivot   = 1e-20;   // zero-pivot threshold
     // Rounding errors are not pivots. Linearly dependent constraints that are
     // mixtures of others cancel to values around 1e-16, not to exact zeros,
@@ -828,7 +838,9 @@ struct Control {
     // factorization (FactorKeep::dinv), several right-hand sides of a serial
     // solve interleaved row by row, and every serial solve
     // of a factor of small fronts only (FactorKeep::solve_small_fronts) on
-    // those kernels, one right-hand side in place. Off: the front kernels of
+    // those kernels, one right-hand side in place. One right-hand side of any
+    // other indefinite factor takes the kernels of solve_kernels.hpp when the
+    // solve is serial. Off: the front kernels of
     // solve_forward / solve_backward as before. On the trajectory KKTs (949
     // fronts of 2-4 pivots) IPOPT's solve time drops 12 -> 4 ms.
     bool           small_solve_kernels           = true;

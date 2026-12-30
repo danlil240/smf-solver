@@ -42,14 +42,15 @@ double residual_ratio(const CscLower &A, const std::vector<double> &b, const std
     return norm(residual(A, b, x)) / (std::min(norm(x), 1e6 * norm(b)) + norm(b));
 }
 
-/// Every small pivot is taken: no threshold to speak of, no scaling, and an
-/// elimination in AMD's order.
+/// Every small pivot is taken: no threshold to speak of, no search for a better
+/// one, no scaling, and an elimination in AMD's order.
 Control careless() {
     Control c;
     c.matrix_type = MatrixType::RealSymmetricIndefinite;
     c.ordering = OrderingMethod::AMD;
     c.scaling = ScalingMethod::None;
     c.pivot_u = 1e-15;
+    c.pivot_search_growth = 0.0;
     c.small_pivot = 1e-20;
     c.num_threads = 1;
     return c;
@@ -100,6 +101,16 @@ TEST(IpmRefine, Defaults) {
     EXPECT_FALSE(ipopt_plugin_ipm_control().rescue_scaling);
     set_env("SMF_IPM_REFINE", "");
     set_env("SMF_IPM_RESCALE", "");
+}
+
+// The matching ordering after a cascade: on in the plugin only.
+TEST(IpmRefine, ReorderDefaults) {
+    set_env("SMF_IPM_REORDER", "");
+    EXPECT_FALSE(IpmControl{}.rescue_ordering);
+    EXPECT_TRUE(ipopt_plugin_ipm_control().rescue_ordering);
+    set_env("SMF_IPM_REORDER", "off");
+    EXPECT_FALSE(ipopt_plugin_ipm_control().rescue_ordering);
+    set_env("SMF_IPM_REORDER", "");
 }
 
 // Nothing refines the solves: the session does, from the first one on.

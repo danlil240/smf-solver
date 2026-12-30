@@ -4,6 +4,7 @@
 // pivot order.
 
 #include "../benchmarks/common/validation.hpp"
+#include "kkt_test_matrices.hpp"
 #include "smf/slack_elimination.hpp"
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
@@ -238,6 +239,42 @@ TEST(IpmSession, MatchesSolverOnReplay) {
     EXPECT_EQ(st.aborted, 0);
     EXPECT_EQ(st.reanalyses_tried, 0);
     EXPECT_EQ(st.static_pivots, 0);
+}
+
+// A caller that gathers its values into the session's own array gets the
+// factor that factor() makes from a copy.
+TEST(IpmSession, ValuesGatheredIntoTheSessionsBuffer) {
+    const CscLower A = opf_like_kkt(3000, 1200, 1);
+    const std::size_t nnz = A.values.size();
+    std::vector<int> from(nnz);  // the caller's order: backwards
+    for (std::size_t k = 0; k < nnz; ++k) from[k] = static_cast<int>(nnz - 1 - k);
+    for (const int threads : {1, 8}) {
+        SCOPED_TRACE("threads " + std::to_string(threads));
+        Control ctrl = ipopt_control();
+        ctrl.num_threads = threads;
+        ctrl.deterministic = threads > 1;
+        ctrl.parallel_value_prep_min_entries = 1000;
+        IpmSession own, copied;
+        ASSERT_EQ(own.analyse(A, {}, ctrl, features_off()), ErrorCode::Success);
+        ASSERT_EQ(copied.analyse(A, {}, ctrl, features_off()), ErrorCode::Success);
+        for (int step = 0; step < 3; ++step) {
+            std::vector<double> values(nnz), theirs(nnz);
+            for (std::size_t k = 0; k < nnz; ++k) {
+                values[k] = A.values[k] * (1.0 + 0.01 * step * static_cast<double>(k % 5));
+                theirs[nnz - 1 - k] = values[k];
+            }
+            const std::span<double> to = own.value_buffer();
+            ASSERT_EQ(to.size(), nnz);
+            own.gather_values(theirs.data(), from, to);
+            const IpmFactorStatus st = own.factor(to);
+            ASSERT_EQ(copied.factor(values), st);
+            ASSERT_EQ(own.inertia().negative, copied.inertia().negative);
+            std::vector<double> x = rhs(A.n), y = x;
+            ASSERT_EQ(own.solve(x.data(), static_cast<int>(A.n), 1), 0);
+            ASSERT_EQ(copied.solve(y.data(), static_cast<int>(A.n), 1), 0);
+            EXPECT_EQ(x, y);
+        }
+    }
 }
 
 TEST(IpmSession, NewPatternResets) {

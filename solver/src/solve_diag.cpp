@@ -61,7 +61,8 @@ inline void put_dinv_2x2(double *e, std::int8_t *kind, double d00, double d10, d
     e[1] = -(d10 / sc) / det_s / sc;
     e[2] = (d00 / sc) / det_s / sc;
   }
-  e[3] = e[4] = e[5] = 0.0;
+  e[3] = e[2];
+  e[4] = e[5] = 0.0;
   kind[0] = 2;
   kind[1] = 0;
 }
@@ -72,8 +73,7 @@ inline void put_dinv_2x2(double *e, std::int8_t *kind, double d00, double d10, d
 // diag_in_order: diag_entries holds this factorization's pivots in the order
 // of solve_steps (the serial engine). They carry the same D in one contiguous
 // list, so the factor, long out of the cache, is not read again.
-void build_inline_dinv(FactorKeep &fkeep, bool usable, const RangeRunner &run = {},
-                       bool diag_in_order = false) {
+void build_inline_dinv(FactorKeep &fkeep, bool usable, bool diag_in_order = false) {
   if (!usable || fkeep.is_posdef || !fkeep.inline_d || fkeep.solve_steps.empty() ||
       fkeep.use_banded_spd || fkeep.factor_values.empty()) {
     fkeep.dinv.clear();
@@ -84,7 +84,9 @@ void build_inline_dinv(FactorKeep &fkeep, bool usable, const RangeRunner &run = 
   const std::size_t ns = fkeep.solve_steps.size();
   const auto nvals = static_cast<LongInt>(fkeep.factor_values.size());
   LongInt total = 0;
-  for (const SolveStep &st : fkeep.solve_steps) {
+  fkeep.dinv_offset.resize(ns);
+  for (std::size_t k = 0; k < ns; ++k) {
+    const SolveStep &st = fkeep.solve_steps[k];
     if (st.p < 0 || st.f < st.p || st.factor_offset < 0 ||
         (st.p > 0 && st.factor_offset + static_cast<LongInt>(st.p) * st.f > nvals)) {
       fkeep.dinv.clear();
@@ -92,75 +94,61 @@ void build_inline_dinv(FactorKeep &fkeep, bool usable, const RangeRunner &run = 
       fkeep.dinv_offset.clear();
       return;
     }
+    fkeep.dinv_offset[k] = total;
     total += st.p;
   }
   // resize() keeps the capacity: same structure, no allocation.
   fkeep.dinv.resize(3 * static_cast<std::size_t>(total));
   fkeep.dinv_kind.resize(static_cast<std::size_t>(total));
-  fkeep.dinv_offset.resize(ns);
-  LongInt off = 0;
-  for (std::size_t k = 0; k < ns; ++k) {
-    fkeep.dinv_offset[k] = off;
-    off += fkeep.solve_steps[k].p;
-  }
   if (diag_in_order) {
-    LongInt covered = 0;
-    for (const DiagSolveEntry &e : fkeep.diag_entries) covered += e.tag == 2 ? 2 : 1;
-    if (covered == total) {
-      double *d = fkeep.dinv.data();
-      std::int8_t *kind = fkeep.dinv_kind.data();
-      for (const DiagSolveEntry &e : fkeep.diag_entries) {
-        if (e.tag != 2) {
-          put_dinv_1x1(d, kind, e.d00);
-          d += 3;
-          kind += 1;
-          continue;
-        }
-        if (e.d10 != 0.0) {
-          put_dinv_2x2(d, kind, e.d00, e.d10, e.d11);
-        } else {  // a zero (c, c + 1) slot reads as two 1x1 pivots
-          put_dinv_1x1(d, kind, e.d00);
-          put_dinv_1x1(d + 3, kind + 1, e.d11);
-        }
-        d += 6;
-        kind += 2;
+    double *const d = fkeep.dinv.data();
+    std::int8_t *const kind = fkeep.dinv_kind.data();
+    LongInt c = 0;  // columns covered so far
+    for (const DiagSolveEntry &e : fkeep.diag_entries) {
+      const LongInt w = e.tag == 2 ? 2 : 1;
+      if (c + w > total) {
+        c = total + 1;
+        break;
       }
-      return;
+      if (w == 2 && e.d10 != 0.0) {
+        put_dinv_2x2(d + 3 * c, kind + c, e.d00, e.d10, e.d11);
+      } else {
+        put_dinv_1x1(d + 3 * c, kind + c, e.d00);
+        // A 2x2 block with a zero (c, c + 1) slot reads as two 1x1 pivots.
+        if (w == 2) put_dinv_1x1(d + 3 * (c + 1), kind + c + 1, e.d11);
+      }
+      c += w;
     }
+    if (c == total) return;  // else the entries are not these steps' pivots
   }
-  const auto fill = [&fkeep](std::size_t k0, std::size_t k1) {
-    for (std::size_t k = k0; k < k1; ++k) {
-      const SolveStep &st = fkeep.solve_steps[k];
-      const LongInt off = fkeep.dinv_offset[k];
-      const int p = st.p;
-      const std::ptrdiff_t f = st.f;
-      const double *L = fkeep.factor_values.data() + st.factor_offset;
-      double *d = fkeep.dinv.data() + 3 * off;
-      std::int8_t *kind = fkeep.dinv_kind.data() + off;
-      for (int c = 0; c < p;) {
-        const double d00 = L[c * f + c];
-        if (c + 1 < p) {
-          const double d10 = L[(c + 1) * f + c];
-          if (d10 != 0.0) {
-            put_dinv_2x2(d + 3 * c, kind + c, d00, d10, L[(c + 1) * f + c + 1]);
-            c += 2;
-            continue;
-          }
-        }
-        put_dinv_1x1(d + 3 * c, kind + c, d00);
-        ++c;
-      }
-    }
-  };
-  if (run) run(ns, fill);
-  else fill(0, ns);
+  for (std::size_t k = 0; k < ns; ++k) {
+    const SolveStep &st = fkeep.solve_steps[k];
+    const LongInt off = fkeep.dinv_offset[k];
+    fill_front_dinv(fkeep.factor_values.data() + st.factor_offset, st.p, st.f, fkeep.dinv.data() + 3 * off,
+                    fkeep.dinv_kind.data() + off);
+  }
 }
 
 } // namespace
 
-void finish_solve_layout(FactorKeep &fkeep, bool small_solve_kernels, const RangeRunner &run,
-                         bool diag_in_order) {
-  build_inline_dinv(fkeep, small_solve_kernels, run, diag_in_order);
+void fill_front_dinv(const double *L, int p, std::ptrdiff_t f, double *d, std::int8_t *kind) {
+  for (int c = 0; c < p;) {
+    const double d00 = L[c * f + c];
+    if (c + 1 < p) {
+      const double d10 = L[(c + 1) * f + c];
+      if (d10 != 0.0) {
+        put_dinv_2x2(d + 3 * c, kind + c, d00, d10, L[(c + 1) * f + c + 1]);
+        c += 2;
+        continue;
+      }
+    }
+    put_dinv_1x1(d + 3 * c, kind + c, d00);
+    ++c;
+  }
+}
+
+void finish_solve_layout(FactorKeep &fkeep, bool small_solve_kernels, bool diag_in_order) {
+  build_inline_dinv(fkeep, small_solve_kernels, diag_in_order);
   // No step reaches kInvDiagMinPivots: none can have a cached L11^-1 either.
   fkeep.solve_small_fronts =
       small_solve_kernels && !fkeep.solve_steps.empty() &&
@@ -256,12 +244,25 @@ const std::vector<DiagSolveEntry> &FactorKeep::diag() const {
   if (!diag_merge.pending.load(std::memory_order_acquire)) return diag_entries;
   std::lock_guard<std::mutex> lk(*diag_merge.mu);
   if (diag_merge.pending.load(std::memory_order_relaxed)) {
+    // Each front's entries [b, e) in its part, by its place in the
+    // elimination order (b = e: none).
+    struct Chunk {
+      std::size_t part = 0, b = 0, e = 0;
+    };
+    std::vector<Chunk> chunks(diag_merge.post_pos->size());
     std::size_t total = 0;
-    for (const auto &c : diag_merge.chunks) total += c.e - c.b;
+    for (std::size_t t = 0; t < diag_merge.marks.size(); ++t) {
+      std::size_t b = 0;
+      for (const auto &[node, end] : diag_merge.marks[t]) {
+        chunks[(*diag_merge.post_pos)[static_cast<std::size_t>(node)]] = {t, b, end};
+        b = end;
+      }
+      total += b;
+    }
     diag_entries.clear();
     diag_entries.reserve(total);
-    for (const auto &c : diag_merge.chunks) {
-      const auto &d = diag_merge.parts[static_cast<std::size_t>(c.part)];
+    for (const Chunk &c : chunks) {
+      const auto &d = diag_merge.parts[c.part];
       diag_entries.insert(diag_entries.end(), d.begin() + static_cast<std::ptrdiff_t>(c.b),
                           d.begin() + static_cast<std::ptrdiff_t>(c.e));
     }

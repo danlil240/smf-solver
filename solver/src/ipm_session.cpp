@@ -5,6 +5,8 @@
 #include "smf/pivot_order.hpp"
 #include "smf/refinement.hpp"
 
+#include "parallel/par_for.hpp"
+
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -64,6 +66,7 @@ ErrorCode IpmSession::analyse(const CscLower& pattern, std::span<const double> v
   probation_delays_ = 0;
   revert_pending_ = false;
   reanalyse_stopped_ = false;
+  reset_ordering();
   entry_map_.clear();
   input_nnz_ = 0;
   reg_sign_.clear();
@@ -177,6 +180,7 @@ bool IpmSession::restart(const Control& ctrl) {
   probation_delays_ = 0;
   revert_pending_ = false;
   reanalyse_stopped_ = false;
+  reset_ordering();
   reg_sign_.clear();  // rows are classified again from the next values
   refine_values_generation_ = ~std::uint64_t{0};
   scalar_off_ = scalar_unusable_;
@@ -255,7 +259,17 @@ std::size_t IpmSession::memory_bytes() const {
   return b;
 }
 
+void IpmSession::gather_values(const double* values, std::span<const int> from, std::span<double> to) {
+  const int threads = ctrl_.parallel_value_prep && from.size() >= ctrl_.parallel_value_prep_min_entries
+                          ? info_.threads_used
+                          : 1;
+  parallel_ranges(nws_, threads, from.size(), 0, [&](int, std::size_t b, std::size_t e) {
+    for (std::size_t k = b; k < e; ++k) to[k] = values[static_cast<std::size_t>(from[k])];
+  });
+}
+
 void IpmSession::load_values(std::span<const double> values) {
+  if (values.data() == mat_.values.data()) return;  // value_buffer()
   if (entry_map_.empty()) {
     std::copy(values.begin(), values.end(), mat_.values.begin());
     return;
@@ -304,7 +318,10 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
     info_.status = ErrorCode::IllegalValue;
     return IpmFactorStatus::Error;
   }
+  const PoolHold hold = hold_threads();
   watch_factor();
+  const bool refused = !factor_solved_;
+  factor_solved_ = false;
   load_values(values);
 
   // This factor's own Control, kept for completing an abort in solve(): the
@@ -373,6 +390,10 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
   } else if (cascade_equilibrate_ && may_equilibrate()) {
     equilibrate(factor_ctrl_);
   }
+  if (ipm_.search_on_demand && caller_refines_ && !refused && !refine_raised_ &&
+      !(factor_ctrl_.pivot_u > refine_first_u_))
+    factor_ctrl_.pivot_search_growth = 0.0;
+  if (factor_ctrl_.pivot_search_growth > 0.0) ++stats_.searched;
 
   // Early abort: armed with an expectation (explicit, else learned) on an
   // indefinite matrix. Negative pivots only accumulate, so exceeding the
@@ -406,6 +427,7 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
     }
   }
   scalar_unconfirmed_ = false;
+  consider_ordering();
   if (result == IpmFactorStatus::WrongInertia) {
     ++stats_.aborted;
     stats_.flops_avoided += info_.aborted_flops_skipped;
@@ -562,7 +584,10 @@ bool IpmSession::scalar_solve(double* b, int nrhs) {
 
 IpmFactorStatus IpmSession::run_factor(int max_negative_pivots) {
   factor_ctrl_.max_negative_pivots = max_negative_pivots;
-  const FactorStatus fs = solver_.factor(*ak_, mat_, factor_ctrl_, info_, fk_, nws_);
+  // Every analysis of this session is one of mat_'s pattern: its values go
+  // in without comparing the patterns.
+  const FactorStatus fs =
+      solver_.factor(*ak_, std::span<const double>(mat_.values), factor_ctrl_, info_, fk_, nws_);
   factor_ctrl_.max_negative_pivots = -1;
   info_.factor_status = fs;
 
@@ -612,7 +637,7 @@ IpmFactorStatus IpmSession::run_factor(int max_negative_pivots) {
     if (info_.delayed_pivots > probation_delays_) {
       // Worse than the old analysis. fk_ points at the adopted analysis and
       // may still be solved with, so the switch back waits for factor().
-      ++stats_.reanalyses_reverted;
+      ++(ordering_probation_ ? stats_.orderings_reverted : stats_.reanalyses_reverted);
       revert_pending_ = true;
       reanalyse_stopped_ = true;
     } else {
@@ -661,6 +686,12 @@ void IpmSession::prepare_analysis() {
     prev_info_ = Info{};
     return;
   }
+  if (prepare_ordering()) {
+    reanalyse_armed_ = false;  // that order was the replaced analysis'
+    order_perm_.clear();
+    order_pairs_.clear();
+    return;
+  }
   if (!reanalyse_armed_) return;
   reanalyse_armed_ = false;
   last_attempt_ = stats_.factorizations + 1;
@@ -697,23 +728,89 @@ void IpmSession::prepare_analysis() {
     nak->cleaned.values = cur.cleaned.values;
   }
 
-  // Adopt. The old analysis stays alive for the probation (and fk_, the
-  // accepted factor, still points at it until run_factor replaces it).
   ainfo.analyse_seconds = secs;
+  ++stats_.reanalyses_adopted;
+  ordering_probation_ = false;
+  adopt_analysis(std::move(nak), ainfo, trigger_delays_);
+}
+
+void IpmSession::adopt_analysis(std::unique_ptr<AnalysisKeep> nak, const Info& ainfo, int delays) {
+  // The old analysis stays alive for the probation (and fk_, the accepted
+  // factor, still points at it until run_factor replaces it).
   assert(!prev_ak_);  // no probation is open here
   prev_ak_ = std::move(ak_);
   prev_info_ = info_;
   ak_ = std::move(nak);
   info_ = ainfo;
-  ++stats_.reanalyses_adopted;
   probation_ = true;
-  probation_delays_ = trigger_delays_;
+  probation_delays_ = delays;
+}
+
+void IpmSession::reset_ordering() {
+  ordering_armed_ = false;
+  ordering_probation_ = false;
+  ordering_delays_ = 0;
+  ordering_flops_ = 0.0;
+  work_flops_ = 0.0;
+  work_factors_ = 0;
+}
+
+void IpmSession::consider_ordering() {
+  if (!ipm_.rescue_ordering || reanalyse_stopped_ || !ak_ || !ak_->matching_rejected || ak_->slack) return;
+  if (ipm_.static_mode != StaticMode::Off ||
+      factor_ctrl_.matrix_type == MatrixType::RealSymmetricPositiveDefinite)
+    return;
+  // A finished factor, or one stopped at Control::cascade_stop_ratio (its
+  // work so far).
+  if (!solvable_ && info_.cascade_stop == 0) return;
+  work_flops_ += info_.actual_flops;
+  ++work_factors_;
+  if (probation_ || prev_ak_ || stats_.orderings_tried >= kOrderingTries) return;
+  if (free_serial_ != ak_->serial) {
+    free_serial_ = ak_->serial;
+    free_work_ = delay_free_front_work(*ak_);
+    free_flops_ = delay_free_kernel_flops(*ak_);
+  }
+  if (!(info_.front_work >= ipm_.rescue_ordering_work * free_work_)) return;
+  const double mean = work_flops_ / work_factors_;
+  if (mean < ipm_.rescue_ordering_mean * free_flops_) return;
+  if (ordering_flops_ > ipm_.rescue_ordering_flops * mean) return;
+  ordering_armed_ = true;
+  ordering_delays_ = info_.delayed_pivots;
+}
+
+bool IpmSession::prepare_ordering() {
+  if (!ordering_armed_) return false;
+  ordering_armed_ = false;
+  ++stats_.orderings_tried;
+  Control actrl = factor_ctrl_;
+  actrl.check_input = !ak_->input_clean;
+  actrl.ordering = OrderingMethod::Matching;
+  actrl.user_scale = nullptr;
+  Info ainfo;
+  const auto t0 = std::chrono::steady_clock::now();
+  std::unique_ptr<AnalysisKeep> nak = solver_.analyse(mat_, actrl, ainfo);
+  ainfo.analyse_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  stats_.reanalyse_seconds += ainfo.analyse_seconds;
+  if (!nak || ainfo.status != ErrorCode::Success ||
+      ainfo.ordering_used != static_cast<int>(OrderingMethod::Matching)) {
+    stats_.orderings_tried = kOrderingTries;  // no matching ordering for this pattern
+    return false;
+  }
+  ordering_flops_ = delay_free_kernel_flops(*nak);
+  if (ordering_flops_ > ipm_.rescue_ordering_flops * work_flops_ / work_factors_) return false;
+  ++stats_.orderings_adopted;
+  ordering_probation_ = true;
+  adopt_analysis(std::move(nak), ainfo, ordering_delays_);
+  return true;
 }
 
 void IpmSession::reset_refinement() {
   refine_active_ = ipm_.refine != IpmRefine::Off;
   stats_.refine_active = refine_active_;
-  refine_watching_ = ipm_.refine == IpmRefine::Auto;
+  refine_watching_ = ipm_.refine == IpmRefine::Auto || ipm_.search_on_demand;
+  caller_refines_ = false;
+  factor_solved_ = false;
   refine_raised_ = false;
   refine_raise_tried_ = false;
   refine_first_u_ = -1.0;
@@ -734,9 +831,12 @@ void IpmSession::watch_factor() {
       watch_run_ = std::min(watch_run_, 0) - 1;
     if (watch_run_ >= kRefineFollowed) {
       refine_watching_ = false;
-      refine_active_ = false;
-      refine_raised_ = false;
-      stats_.refine_active = false;
+      caller_refines_ = true;
+      if (ipm_.refine == IpmRefine::Auto) {
+        refine_active_ = false;
+        refine_raised_ = false;
+        stats_.refine_active = false;
+      }
     } else if (watch_run_ <= -kRefineUnfollowed) {
       refine_watching_ = false;
     }
@@ -755,6 +855,7 @@ bool IpmSession::follows_up(double bn) const {
 void IpmSession::raise_pivoting(Control& ctrl) const {
   if (ctrl.matrix_type == MatrixType::RealSymmetricPositiveDefinite) return;
   ctrl.pivot_u = std::max(ctrl.pivot_u, ipm_.refine_pivot_u);
+  ctrl.pivot_search_growth = ctrl_.pivot_search_growth;
   equilibrate(ctrl);
 }
 
@@ -873,6 +974,7 @@ int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
           pending_accept_ = false;
           if (ipm_.learn_inertia) expected_neg_ = info_.num_negative;
         }
+        factor_solved_ = true;
         return 0;
       }
       ++stats_.scalar_stalled;
@@ -923,14 +1025,15 @@ int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
   }
   const std::size_t len = static_cast<std::size_t>(n > 0 ? n : 0) * static_cast<std::size_t>(nrhs > 0 ? nrhs : 0);
   // Feature 5: refine the solve, unless it is the caller's own refinement.
-  bool refine_own = refine_active_ && job == SolveJob::Full && b != nullptr && n == mat_.n && nrhs > 0 &&
-                    !last_spd_ok_ && ipm_.static_mode == StaticMode::Off && !refine_solve;
-  const bool watch = refine_own && refine_watching_;
+  const bool plain = job == SolveJob::Full && b != nullptr && n == mat_.n && nrhs > 0 && !last_spd_ok_ &&
+                     ipm_.static_mode == StaticMode::Off && !refine_solve;
+  bool refine_own = refine_active_ && plain;
+  const bool watch = refine_watching_ && plain;
   if (watch) {
     const double bn = inf_norm(b, len);
     if (follows_up(bn)) {
       watch_followed_ = true;
-      refine_own = false;
+      if (ipm_.refine == IpmRefine::Auto) refine_own = false;
     }
     watch_b_ = bn;
   }
@@ -948,6 +1051,7 @@ int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
     watch_x_ = inf_norm(b, len);
     watch_solved_ = true;
   }
+  if (rc == 0) factor_solved_ = true;
   if (rc == 0 && pending_accept_) {
     ++stats_.accepted;
     pending_accept_ = false;

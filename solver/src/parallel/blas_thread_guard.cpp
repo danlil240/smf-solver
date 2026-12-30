@@ -361,16 +361,24 @@ bool blas_is_pinned_serial() noexcept
 BlasSerialPinScope::BlasSerialPinScope() noexcept
 {
 #if !SMF_BLAS_THREAD_LOCAL
+    // Inside another pin (a front's shared update inside a pool job, on
+    // several threads at once): only the count, without the lock. The pin
+    // that raises it from 0 has set BLAS to one thread before.
+    for (int d = g_serial_pin_depth.load(std::memory_order_acquire); d > 0;)
+        if (g_serial_pin_depth.compare_exchange_weak(d, d + 1, std::memory_order_acq_rel, std::memory_order_acquire))
+            return;
     std::lock_guard<std::mutex> lock(blas_guard_mutex());
-    if (g_serial_pin_depth.fetch_add(1, std::memory_order_acq_rel) == 0) {
-        g_serial_pin_saved = process_threads_enter(1);
-    }
+    if (g_serial_pin_depth.load(std::memory_order_acquire) == 0) g_serial_pin_saved = process_threads_enter(1);
+    g_serial_pin_depth.fetch_add(1, std::memory_order_acq_rel);
 #endif
 }
 
 BlasSerialPinScope::~BlasSerialPinScope() noexcept
 {
 #if !SMF_BLAS_THREAD_LOCAL
+    for (int d = g_serial_pin_depth.load(std::memory_order_acquire); d > 1;)
+        if (g_serial_pin_depth.compare_exchange_weak(d, d - 1, std::memory_order_acq_rel, std::memory_order_acquire))
+            return;
     std::lock_guard<std::mutex> lock(blas_guard_mutex());
     if (g_serial_pin_depth.fetch_sub(1, std::memory_order_acq_rel) == 1) {
         process_threads_leave(g_serial_pin_saved);

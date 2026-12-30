@@ -85,48 +85,148 @@ inline double sym_at(const double *F, std::size_t ld, int i, int j) noexcept {
                     : F[static_cast<std::size_t>(i) * ld + j];
 }
 
-// Threshold test of the 2x2 pivot (cand, r): a scaled determinant above
-// small_pivot and the growth bound u * max(|D^-1| * off-diagonal maxima) <=
-// |det|. m2 is the largest eligible entry of column cand other than r, off1
-// the largest entry of column r other than cand, and rows from ext0 on are
-// the non-eligible rows of column cand.
+// Largest |x[i]| of i in [0, n), 0 if there is none; NaNs are skipped.
+inline double abs_max(const double *x, int n) noexcept {
+#if defined(__AVX2__)
+    if (n >= 4) {
+        const __m256d sign = _mm256_set1_pd(-0.0);
+        __m256d v0 = _mm256_setzero_pd();
+        __m256d v1 = _mm256_setzero_pd();
+        int i = 0;
+        for (; i + 8 <= n; i += 8) {
+            v0 = _mm256_max_pd(_mm256_andnot_pd(sign, _mm256_loadu_pd(x + i)), v0);
+            v1 = _mm256_max_pd(_mm256_andnot_pd(sign, _mm256_loadu_pd(x + i + 4)), v1);
+        }
+        if (i + 4 <= n) v0 = _mm256_max_pd(_mm256_andnot_pd(sign, _mm256_loadu_pd(x + i)), v0);
+        // The last four, some of them a second time.
+        v1 = _mm256_max_pd(_mm256_andnot_pd(sign, _mm256_loadu_pd(x + n - 4)), v1);
+        v0 = _mm256_max_pd(v0, v1);
+        const __m128d h = _mm_max_pd(_mm256_castpd256_pd128(v0), _mm256_extractf128_pd(v0, 1));
+        return _mm_cvtsd_f64(_mm_max_sd(_mm_unpackhi_pd(h, h), h));
+    }
+#endif
+    double m = 0.0;
+    for (int i = 0; i < n; ++i) m = std::max(m, std::abs(x[i]));
+    return m;
+}
+
+#if defined(__AVX2__)
+// All ones in the elements [r & 3, 4): the rows of an aligned 4-row block
+// from row r on.
+inline __m256d rows_from(int r) noexcept {
+    alignas(32) static constexpr std::int64_t kMask[8] = {0, 0, 0, 0, -1, -1, -1, -1};
+    return _mm256_castsi256_pd(
+        _mm256_loadu_si256(reinterpret_cast<const __m256i *>(kMask + 4 - (r & 3))));
+}
+#endif
+
+// Largest |col[i]| of the rows [r0, f) of a front column. LD > 0: the
+// small-front layout, whose padding rows are zero.
+template <int LD>
+inline double col_abs_max(const double *col, int r0, int f) noexcept {
+#if defined(__AVX2__)
+    if constexpr (LD > 0) {
+        if (r0 >= f) return 0.0;
+        const __m256d sign = _mm256_set1_pd(-0.0);
+        int i = r0 & ~3;
+        __m256d v = _mm256_max_pd(
+            _mm256_and_pd(_mm256_andnot_pd(sign, _mm256_load_pd(col + i)), rows_from(r0)),
+            _mm256_setzero_pd());
+        for (i += 4; i < f; i += 4)
+            v = _mm256_max_pd(_mm256_andnot_pd(sign, _mm256_load_pd(col + i)), v);
+        const __m128d h = _mm_max_pd(_mm256_castpd256_pd128(v), _mm256_extractf128_pd(v, 1));
+        return _mm_cvtsd_f64(_mm_max_sd(_mm_unpackhi_pd(h, h), h));
+    }
+#endif
+    return abs_max(col + r0, f - r0);
+}
+
+// The largest entry seen, its first index, and the largest of the others.
+struct TopTwo {
+    double m1 = 0.0;
+    double m2 = 0.0;
+    int r = -1;
+    void add(double v, int i) noexcept {
+        const bool gt = v > m1;
+        const double second = v > m2 ? v : m2;
+        m2 = gt ? m1 : second;
+        r = gt ? i : r;
+        m1 = gt ? v : m1;
+    }
+    // |col[i]| of the rows [i0, i1).
+    void add_rows(const double *col, int i0, int i1) noexcept {
+        constexpr int kScalar = 12;
+        if (i1 - i0 <= kScalar) {
+            for (int i = i0; i < i1; ++i) add(std::abs(col[i]), i);
+            return;
+        }
+        const double top = abs_max(col + i0, i1 - i0);
+        if (!(top > m1)) {
+            m2 = std::max(m2, top);
+            return;
+        }
+        int i = i0;
+        while (std::abs(col[i]) != top) ++i;
+        m2 = std::max(m1, std::max(abs_max(col + i0, i - i0), abs_max(col + i + 1, i1 - i - 1)));
+        m1 = top;
+        r = i;
+    }
+};
+
+// A 2x2 pivot block scaled by its largest entry s: [a b; b c] and its
+// determinant, as the threshold test computes them and the inertia count and
+// the elimination use them again.
+struct ScaledBlock {
+    double s, a, b, c, det;
+};
+
+// Threshold test of the 2x2 pivot [d00 d10; d10 d11]: a scaled determinant
+// above small_pivot and the growth bound u * max(|D^-1| * off-diagonal
+// maxima) <= |det|. off0 and off1 are the largest entries of its two columns
+// outside the block.
 //
-// On success, *growth (if given) receives the pivot's growth bound
+// On success, `growth` receives the pivot's growth bound
 // max(bound0, bound1) / |det|: the largest entry it can put into L relative
 // to the off-diagonal entries, comparable to a 1x1's max|a(i, c)| / |a_cc|.
-bool two_by_two_ok(const double *F, std::size_t ld, int f, int cand, int r, const double *col,
-                   const double *col_r, double m2, double off1, int ext0,
-                   const LdltKernelParams &prm, double *growth = nullptr) noexcept {
-    const double d00 = col[cand];
-    const double d10 = sym_at(F, ld, r, cand);
-    const double d11 = col_r[r];
-    const double s2 = max3(std::abs(d00), std::abs(d10), std::abs(d11));
-    if (!(s2 >= prm.eff_small) || !is_finite_fast(s2)) return false;
-    const double a = d00 / s2;
-    const double b = d10 / s2;
-    const double c = d11 / s2;
-    const double det_s = a * c - b * b;
-    if (!(std::abs(det_s) > prm.small_pivot)) return false;
-
-    double off0 = m2;
-    for (int i = ext0; i < f; ++i) off0 = std::max(off0, std::abs(col[i]));
-    double g = 0.0;
+inline bool two_by_two_ok(double d00, double d10, double d11, double off0, double off1,
+                          const LdltKernelParams &prm, ScaledBlock &sb, double &growth) noexcept {
+    sb.s = max3(std::abs(d00), std::abs(d10), std::abs(d11));
+    if (!(sb.s >= prm.eff_small) || !is_finite_fast(sb.s)) return false;
+    sb.a = d00 / sb.s;
+    sb.b = d10 / sb.s;
+    sb.c = d11 / sb.s;
+    sb.det = sb.a * sb.c - sb.b * sb.b;
+    if (!(std::abs(sb.det) > prm.small_pivot)) return false;
+    growth = 0.0;
     if (off0 > 0.0 || off1 > 0.0) {
-        const double bound0 = (std::abs(c) * off0 + std::abs(b) * off1) / s2;
-        const double bound1 = (std::abs(b) * off0 + std::abs(a) * off1) / s2;
-        if (prm.u * std::max(bound0, bound1) > std::abs(det_s)) return false;
-        if (growth != nullptr) g = std::max(bound0, bound1) / std::abs(det_s);
+        const double bound0 = (std::abs(sb.c) * off0 + std::abs(sb.b) * off1) / sb.s;
+        const double bound1 = (std::abs(sb.b) * off0 + std::abs(sb.a) * off1) / sb.s;
+        const double bound = std::max(bound0, bound1);
+        if (prm.u * bound > std::abs(sb.det)) return false;
+        growth = bound / std::abs(sb.det);
     }
-    if (growth != nullptr) *growth = g;
     return true;
 }
 
+// Candidates that select_pivot still tries once it holds a pivot whose growth
+// is above prm.pivot_search_growth: a panel's width, and a bound on the work
+// where the candidates are all remaining columns of a front.
+constexpr int kPivotSearchTries = 32;
+
 // Threshold pivot selection over candidates [k, limit). Partners for the
 // secondary 1x1 / 2x2 tests must also lie in [k, limit) so that every column
-// touched by the chosen pivot is up to date.
+// touched by the chosen pivot is up to date. LD > 0: the small-front layout.
+// `sb` receives the scaled block of a 2x2 choice.
+//
+// The first pivot that passes the test on u is taken if its growth is at most
+// prm.pivot_search_growth. At a small u (IPOPT's 1e-8 and 1e-6) that test
+// admits growth up to 1/u, and a chain of such pivots leaves a factor too
+// inaccurate for refinement, so the search then goes on and takes the pivot
+// of least growth. A tiny column's 2x2 (below) is taken at once.
+template <int LD = 0>
 PivotChoice select_pivot(const double *F, std::size_t ld, int f, int k, int num_elig,
-                         int limit, const LdltKernelParams &prm) noexcept {
-    const std::size_t sf = ld;
+                         int limit, const LdltKernelParams &prm, ScaledBlock &sb) noexcept {
+    const std::size_t sf = LD > 0 ? static_cast<std::size_t>(LD) : ld;
     if (prm.posdef) {
         const double d = F[static_cast<std::size_t>(k) * sf + k];
         if (d > 0.0 && d <= std::numeric_limits<double>::max()) return {1, k, -1};
@@ -138,93 +238,61 @@ PivotChoice select_pivot(const double *F, std::size_t ld, int f, int k, int num_
         if (is_finite_fast(d) && std::abs(d) >= prm.min_abs_pivot) return {1, k, -1};
         return {};
     }
-    // Fast path for cand = k: contiguous column scan via branchless AVX2 max.
-    // Whenever |a(k,k)| satisfies both the threshold test and the non-weak 1x1
-    // guard over the full column [k+1, f), select_pivot is guaranteed to pick
-    // {1, k, -1} without needing m1/m2/r_best tracking.
+    const bool search = prm.pivot_search_growth > 0.0 && prm.u * prm.pivot_search_growth < 1.0;
+    PivotChoice best{};
+    ScaledBlock best_sb{};
+    double best_growth = std::numeric_limits<double>::infinity();
+    // Keeps the pivot of least growth; true if it can be taken at once.
+    const auto offer = [&](PivotChoice pc, double growth) noexcept {
+        if (growth < best_growth) {
+            best = pc;
+            best_growth = growth;
+            if (pc.kind == 2) best_sb = sb;
+        }
+        return growth <= prm.pivot_search_growth;
+    };
+    // Fast path for cand = k: whenever |a(k,k)| satisfies the threshold test,
+    // the non-weak 1x1 guard and the growth limit over the full column
+    // [k+1, f), select_pivot is guaranteed to pick {1, k, -1} without needing
+    // m1/m2/r_best tracking.
     if (k < limit) {
         const double *col0 = F + static_cast<std::size_t>(k) * sf;
         const double a0 = std::abs(col0[k]);
         if (a0 >= prm.eff_small) {
-            double colmax = 0.0;
-            int i = k + 1;
-#if defined(__AVX2__)
-            if (f - i >= 8) {
-                const __m256d sign_mask = _mm256_set1_pd(-0.0);
-                __m256d vmax0 = _mm256_setzero_pd();
-                __m256d vmax1 = _mm256_setzero_pd();
-                for (; i + 8 <= f; i += 8) {
-                    const __m256d v0 = _mm256_andnot_pd(sign_mask, _mm256_loadu_pd(col0 + i));
-                    const __m256d v1 = _mm256_andnot_pd(sign_mask, _mm256_loadu_pd(col0 + i + 4));
-                    vmax0 = _mm256_max_pd(v0, vmax0);
-                    vmax1 = _mm256_max_pd(v1, vmax1);
-                }
-                vmax0 = _mm256_max_pd(vmax1, vmax0);
-                const __m128d lo = _mm256_castpd256_pd128(vmax0);
-                const __m128d hi = _mm256_extractf128_pd(vmax0, 1);
-                const __m128d m2 = _mm_max_pd(hi, lo);
-                const __m128d m1 = _mm_max_sd(_mm_unpackhi_pd(m2, m2), m2);
-                colmax = _mm_cvtsd_f64(m1);
-            }
-#endif
-            for (; i < f; ++i) {
-                const double v = std::abs(col0[i]);
-                if (v > colmax) colmax = v;
-            }
-            if (!(prm.u * colmax > a0) && !(a0 < kWeakPivotRatio * colmax)) {
+            const double colmax = col_abs_max<LD>(col0, k + 1, f);
+            if (!(prm.u * colmax > a0) && !(a0 < kWeakPivotRatio * colmax) &&
+                (!search || colmax <= prm.pivot_search_growth * a0))
                 return {1, k, -1};
-            }
         }
     }
+    int tries = kPivotSearchTries;
     for (int cand = k; cand < limit; ++cand) {
+        if (best.kind != 0 && tries-- == 0) break;
         const double *col = F + static_cast<std::size_t>(cand) * sf;
         const double a_cand = std::abs(col[cand]);
 
         // One pass over the eligible rows of column cand: largest entry (the
         // 2x2 partner) and second largest (its off-diagonal bound).
-        double m1 = 0.0;
-        double m2 = 0.0;
-        int r_best = -1;
-        for (int i = k; i < cand; ++i) {
-            const double v = std::abs(F[static_cast<std::size_t>(i) * sf + cand]);
-            if (v > m1) {
-                m2 = m1;
-                m1 = v;
-                r_best = i;
-            } else if (v > m2) {
-                m2 = v;
-            }
-        }
-        for (int i = cand + 1; i < num_elig; ++i) {
-            const double v = std::abs(col[i]);
-            if (v > m1) {
-                m2 = m1;
-                m1 = v;
-                r_best = i;
-            } else if (v > m2) {
-                m2 = v;
-            }
-        }
+        TopTwo top;
+        for (int i = k; i < cand; ++i)
+            top.add(std::abs(F[static_cast<std::size_t>(i) * sf + cand]), i);
+        top.add_rows(col, cand + 1, num_elig);
+        const double m1 = top.m1;
+        const int r_best = top.r;
+        // The non-eligible rows, for the tests that need them.
         const int ext0 = std::max(num_elig, cand + 1);
+        double ext = -1.0;
 
-        // 1x1 on cand: a_cand >= u * max|a(i, cand)|. The remaining rows are
-        // only scanned when the diagonal can pass, and the scan stops at the
-        // first entry that makes the test fail. A weak 1x1 (below) is kept
-        // in hand while the 2x2 with the partner is tried.
+        // 1x1 on cand: a_cand >= u * max|a(i, cand)|. A weak 1x1 (below) is
+        // kept in hand while the 2x2 with the partner is tried.
         bool weak_1x1 = false;
         double weak_growth = 0.0;
         if (a_cand >= prm.eff_small && !(prm.u * m1 > a_cand)) {
-            bool ok = true;
-            double colmax = m1;
-            for (int i = ext0; i < f; ++i) {
-                const double v = std::abs(col[i]);
-                if (prm.u * v > a_cand) {
-                    ok = false;
-                    break;
-                }
-                colmax = std::max(colmax, v);
-            }
-            if (ok) {
+            ext = col_abs_max<LD>(col, ext0, f);
+            const double colmax = std::max(m1, ext);
+            if (!(prm.u * colmax > a_cand) && search) {
+                if (offer({1, cand, -1}, colmax / a_cand)) return best;
+            } else if (!(prm.u * colmax > a_cand)) {
                 if (!(a_cand < kWeakPivotRatio * colmax)) return {1, cand, -1};
                 weak_1x1 = true;
                 weak_growth = colmax / a_cand;
@@ -236,20 +304,21 @@ PivotChoice select_pivot(const double *F, std::size_t ld, int f, int k, int num_
             continue;
         }
 
-        // One pass over column r_best: max excluding r_best (1x1 test on the
-        // partner) and max excluding cand as well (2x2 bound).
+        if (ext < 0.0) ext = col_abs_max<LD>(col, ext0, f);
+        // The largest entry of column r_best outside the block: the 2x2
+        // bound. With the block's own off-diagonal, |a(cand, r_best)| = m1,
+        // it is the 1x1 bound of the partner.
         const double *col_r = F + static_cast<std::size_t>(r_best) * sf;
-        double om2 = 0.0;
         double off1 = 0.0;
         for (int i = k; i < r_best; ++i) {
-            const double v = std::abs(F[static_cast<std::size_t>(i) * sf + r_best]);
-            om2 = std::max(om2, v);
-            if (i != cand) off1 = std::max(off1, v);
+            if (i != cand)
+                off1 = std::max(off1, std::abs(F[static_cast<std::size_t>(i) * sf + r_best]));
         }
-        for (int i = r_best + 1; i < f; ++i) {
-            const double v = std::abs(col_r[i]);
-            om2 = std::max(om2, v);
-            if (i != cand) off1 = std::max(off1, v);
+        if (cand > r_best) {
+            off1 = std::max(off1, abs_max(col_r + r_best + 1, cand - r_best - 1));
+            off1 = std::max(off1, col_abs_max<LD>(col_r, cand + 1, f));
+        } else {
+            off1 = std::max(off1, col_abs_max<LD>(col_r, r_best + 1, f));
         }
         // The 2x2 (cand, r_best) is tried before a 1x1 on the partner, as in
         // MA27: at a tiny u (IPOPT's 1e-8) a near-null partner diagonal passes
@@ -261,17 +330,29 @@ PivotChoice select_pivot(const double *F, std::size_t ld, int f, int k, int num_
         // could not repair; MA27 pivots that column in a 2x2).
         double growth2 = 0.0;
         if (k + 1 < limit &&
-            two_by_two_ok(F, ld, f, cand, r_best, col, col_r, m2, off1, ext0, prm, &growth2) &&
-            (!weak_1x1 || growth2 < weak_growth))
-            return {2, cand, r_best};
+            two_by_two_ok(col[cand], sym_at(F, sf, r_best, cand), col_r[r_best],
+                          std::max(top.m2, ext), off1, prm, sb, growth2) &&
+            (!weak_1x1 || growth2 < weak_growth)) {
+            if (!search || offer({2, cand, r_best}, growth2)) return {2, cand, r_best};
+            // A column whose diagonal and squared entries are all below
+            // eff_small never becomes a 1x1 pivot: no elimination lifts its
+            // diagonal above that. Without this 2x2 it would be left over
+            // and count as a zero pivot of a regular matrix.
+            if (a_cand < prm.eff_small && m1 * m1 < prm.eff_small) {
+                const double colmax = std::max(m1, ext);
+                if (colmax * colmax < prm.eff_small) return {2, cand, r_best};
+            }
+        }
         if (weak_1x1) return {1, cand, -1};
 
+        const double om2 = std::max(off1, m1);
         const double a_r = std::abs(col_r[r_best]);
-        if (a_r >= prm.eff_small && (om2 == 0.0 || a_r >= prm.u * om2)) {
-            return {1, r_best, -1};
+        if (a_r >= prm.eff_small && a_r >= prm.u * om2) {
+            if (!search || offer({1, r_best, -1}, om2 / a_r)) return {1, r_best, -1};
         }
     }
-    return {};
+    if (best.kind == 2) sb = best_sb;
+    return best;
 }
 
 // Static pivoting, when no threshold pivot exists among [k, num_elig) (all
@@ -431,27 +512,22 @@ void eliminate_1x1(double *F, int f, int k, int ucol_end, double *W, int w_col) 
     for (; i < f; ++i) ck[i] *= inv_d;
 }
 
-// Inverse [i00 i10; i10 i11] of the 2x2 pivot [d00 d10; d10 d11], scaled by
-// its largest entry for stability.
-inline void inverse_2x2(double d00, double d10, double d11, double &i00, double &i10,
-                        double &i11) noexcept {
-    const double s = max3(std::abs(d00), std::abs(d10), std::abs(d11));
-    const double a = d00 / s;
-    const double b = d10 / s;
-    const double c = d11 / s;
-    const double inv = 1.0 / ((a * c - b * b) * s);
-    i00 = c * inv;
-    i10 = -b * inv;
-    i11 = a * inv;
+// Inverse [i00 i10; i10 i11] of a 2x2 pivot.
+inline void inverse_2x2(const ScaledBlock &sb, double &i00, double &i10, double &i11) noexcept {
+    const double inv = 1.0 / (sb.det * sb.s);
+    i00 = sb.c * inv;
+    i10 = -sb.b * inv;
+    i11 = sb.a * inv;
 }
 
 // Eliminate a 2x2 pivot at (k, k+1); same deferred-update contract as 1x1.
-void eliminate_2x2(double *F, int f, int k, int ucol_end, double *W, int w_col) noexcept {
+void eliminate_2x2(double *F, int f, int k, const ScaledBlock &sb, int ucol_end, double *W,
+                   int w_col) noexcept {
     const std::size_t sf = static_cast<std::size_t>(f);
     double *c0 = F + k * sf;
     double *c1 = F + (k + 1) * sf;
     double i00, i10, i11;
-    inverse_2x2(c0[k], c0[k + 1], c1[k + 1], i00, i10, i11);
+    inverse_2x2(sb, i00, i10, i11);
     if (W != nullptr) {
         double *w0 = W + static_cast<std::size_t>(w_col) * sf;
         double *w1 = w0 + sf;
@@ -555,24 +631,92 @@ void eliminate_2x2(double *F, int f, int k, int ucol_end, double *W, int w_col) 
 // eliminate_1x1 / eliminate_2x2 in the same order (multiply, then add or
 // subtract; no FMA), so the factor is the generic kernel's, bit for bit.
 
+// The pivots update the eligible columns [0, e) only and leave their unscaled
+// columns in W (leading dimension LD); trailing_update then takes them off
+// each column of the contribution block in one pass, pivot after pivot, which
+// are again the same operations in the same order.
+
+// Rows [r0, f) of the trailing columns [j, j + NC) in NR vectors a row block:
+// the pivots [c0, c1) with columns w0 + (c - c0) * wld (unscaled) and rows
+// l0 + c * ld of L.
 #if defined(__AVX2__)
-// c[i] *= s for rows [r0, fe): scalar up to the 4-row boundary, so that the
-// rows above r0 (the pivot block) are left alone.
-inline void small_scale(double *c, int r0, int fe, double s) noexcept {
-    int i = r0;
-    for (; (i & 3) != 0 && i < fe; ++i) c[i] *= s;
-    const __m256d vs = _mm256_set1_pd(s);
-    for (; i < fe; i += 4) _mm256_store_pd(c + i, _mm256_mul_pd(_mm256_load_pd(c + i), vs));
+template <int NC, int NR>
+inline void trailing_block(double *C, std::size_t ld, const double *w, std::size_t wld,
+                           const double *l, int c0, int c1, const int8_t *tags,
+                           const __m256d *keep = nullptr) noexcept {
+    __m256d x[NC][NR];
+    for (int t = 0; t < NC; ++t)
+        for (int r = 0; r < NR; ++r) x[t][r] = _mm256_loadu_pd(C + static_cast<std::size_t>(t) * ld + 4 * r);
+    int c = c0;
+    while (c < c1) {
+        if (tags[c] == 2) {
+            const double *w1 = w + wld;
+            const double *l1 = l + ld;
+            for (int t = 0; t < NC; ++t) {
+                const __m256d y0 = _mm256_broadcast_sd(l + t);
+                const __m256d y1 = _mm256_broadcast_sd(l1 + t);
+                for (int r = 0; r < NR; ++r)
+                    x[t][r] = _mm256_sub_pd(
+                        x[t][r], _mm256_add_pd(_mm256_mul_pd(_mm256_loadu_pd(w + 4 * r), y0),
+                                               _mm256_mul_pd(_mm256_loadu_pd(w1 + 4 * r), y1)));
+            }
+            w = w1 + wld;
+            l = l1 + ld;
+            c += 2;
+        } else {
+            for (int t = 0; t < NC; ++t) {
+                const __m256d y = _mm256_broadcast_sd(l + t);
+                for (int r = 0; r < NR; ++r)
+                    x[t][r] = _mm256_sub_pd(x[t][r], _mm256_mul_pd(_mm256_loadu_pd(w + 4 * r), y));
+            }
+            w += wld;
+            l += ld;
+            ++c;
+        }
+    }
+    for (int t = 0; t < NC; ++t)
+        for (int r = 0; r < NR; ++r) {
+            double *to = C + static_cast<std::size_t>(t) * ld + 4 * r;
+            if (keep != nullptr) x[t][r] = _mm256_blendv_pd(_mm256_loadu_pd(to), x[t][r], keep[t]);
+            _mm256_storeu_pd(to, x[t][r]);
+        }
+}
+
+// Small-front layout: columns [j, j + NC) of one aligned group of four.
+template <int LD, int NC>
+inline void small_trailing_cols(double *F, int fe, int j, int p, const double *W,
+                                const int8_t *tags) noexcept {
+    int i = j & ~3;
+    for (; i + 8 <= fe; i += 8)
+        trailing_block<NC, 2>(F + j * LD + i, LD, W + i, LD, F + j, 0, p, tags);
+    if (i < fe) trailing_block<NC, 1>(F + j * LD + i, LD, W + i, LD, F + j, 0, p, tags);
+}
+
+template <int LD>
+inline void small_trailing_update(double *F, int f, int e, int p, const double *W,
+                                  const int8_t *tags) noexcept {
+    if (p == 0) return;
+    const int fe = (f + 3) & ~3;
+    for (int j = e; j < f;) {
+        const int nc = std::min(4 - (j & 3), f - j);
+        switch (nc) {
+        case 1: small_trailing_cols<LD, 1>(F, fe, j, p, W, tags); break;
+        case 2: small_trailing_cols<LD, 2>(F, fe, j, p, W, tags); break;
+        case 3: small_trailing_cols<LD, 3>(F, fe, j, p, W, tags); break;
+        default: small_trailing_cols<LD, 4>(F, fe, j, p, W, tags); break;
+        }
+        j += nc;
+    }
 }
 #endif
 
 template <int LD>
-void small_eliminate_1x1(double *F, int f, int k) noexcept {
+void small_eliminate_1x1(double *F, int f, int k, int e, [[maybe_unused]] double *W) noexcept {
     double *ck = F + k * LD;
     const double inv_d = 1.0 / ck[k];
 #if defined(__AVX2__)
     const int fe = (f + 3) & ~3;
-    for (int j = k + 1; j < f; ++j) {
+    for (int j = k + 1; j < e; ++j) {
         const double lj = ck[j] * inv_d;
         if (lj == 0.0) continue;
         double *cj = F + j * LD;
@@ -582,8 +726,22 @@ void small_eliminate_1x1(double *F, int f, int k) noexcept {
             _mm256_store_pd(cj + i, _mm256_sub_pd(_mm256_load_pd(cj + i), prod));
         }
     }
-    small_scale(ck, k + 1, fe, inv_d);
+    // Scale the rows below the pivot, and keep them unscaled in W.
+    double *w = W + k * LD;
+    const __m256d vs = _mm256_set1_pd(inv_d);
+    int i = (k + 1) & ~3;
+    if (i < fe) {
+        const __m256d v = _mm256_load_pd(ck + i);
+        _mm256_store_pd(w + i, v);
+        _mm256_store_pd(ck + i, _mm256_blendv_pd(v, _mm256_mul_pd(v, vs), rows_from(k + 1)));
+    }
+    for (i += 4; i < fe; i += 4) {
+        const __m256d v = _mm256_load_pd(ck + i);
+        _mm256_store_pd(w + i, v);
+        _mm256_store_pd(ck + i, _mm256_mul_pd(v, vs));
+    }
 #else
+    (void)e;
     for (int j = k + 1; j < f; ++j) {
         const double lj = ck[j] * inv_d;
         if (lj == 0.0) continue;
@@ -595,14 +753,15 @@ void small_eliminate_1x1(double *F, int f, int k) noexcept {
 }
 
 template <int LD>
-void small_eliminate_2x2(double *F, int f, int k) noexcept {
+void small_eliminate_2x2(double *F, int f, int k, const ScaledBlock &sb, int e,
+                         [[maybe_unused]] double *W) noexcept {
     double *c0 = F + k * LD;
     double *c1 = c0 + LD;
     double i00, i10, i11;
-    inverse_2x2(c0[k], c0[k + 1], c1[k + 1], i00, i10, i11);
+    inverse_2x2(sb, i00, i10, i11);
 #if defined(__AVX2__)
     const int fe = (f + 3) & ~3;
-    for (int j = k + 2; j < f; ++j) {
+    for (int j = k + 2; j < e; ++j) {
         const double a0 = c0[j];
         const double a1 = c1[j];
         const double l0 = i00 * a0 + i10 * a1;
@@ -617,23 +776,26 @@ void small_eliminate_2x2(double *F, int f, int k) noexcept {
             _mm256_store_pd(cj + i, _mm256_sub_pd(_mm256_load_pd(cj + i), t));
         }
     }
-    int i = k + 2;
-    for (; (i & 3) != 0 && i < fe; ++i) {
-        const double a0 = c0[i];
-        const double a1 = c1[i];
-        c0[i] = i00 * a0 + i10 * a1;
-        c1[i] = i10 * a0 + i11 * a1;
-    }
+    double *w0 = W + k * LD;
+    double *w1 = w0 + LD;
     const __m256d w00 = _mm256_set1_pd(i00);
     const __m256d w10 = _mm256_set1_pd(i10);
     const __m256d w11 = _mm256_set1_pd(i11);
-    for (; i < fe; i += 4) {
+    __m256d below = rows_from(k + 2);
+    const __m256d all = _mm256_castsi256_pd(_mm256_set1_epi64x(-1));
+    for (int i = (k + 2) & ~3; i < fe; i += 4) {
         const __m256d a0 = _mm256_load_pd(c0 + i);
         const __m256d a1 = _mm256_load_pd(c1 + i);
-        _mm256_store_pd(c0 + i, _mm256_add_pd(_mm256_mul_pd(w00, a0), _mm256_mul_pd(w10, a1)));
-        _mm256_store_pd(c1 + i, _mm256_add_pd(_mm256_mul_pd(w10, a0), _mm256_mul_pd(w11, a1)));
+        _mm256_store_pd(w0 + i, a0);
+        _mm256_store_pd(w1 + i, a1);
+        const __m256d l0 = _mm256_add_pd(_mm256_mul_pd(w00, a0), _mm256_mul_pd(w10, a1));
+        const __m256d l1 = _mm256_add_pd(_mm256_mul_pd(w10, a0), _mm256_mul_pd(w11, a1));
+        _mm256_store_pd(c0 + i, _mm256_blendv_pd(a0, l0, below));
+        _mm256_store_pd(c1 + i, _mm256_blendv_pd(a1, l1, below));
+        below = all;
     }
 #else
+    (void)e;
     for (int j = k + 2; j < f; ++j) {
         const double a0 = c0[j];
         const double a1 = c1[j];
@@ -652,6 +814,83 @@ void small_eliminate_2x2(double *F, int f, int k) noexcept {
 #endif
 }
 
+// Unblocked fronts of the plain layout (leading dimension f): the unscaled
+// columns of the pivots whose update of the trailing columns [e, f) is still
+// due. Held in rows [base, f), whole vectors that end with the front's last
+// row; up to three rows above e come along and are not used.
+class TrailingPivots {
+  public:
+    TrailingPivots(int f, int e, int first) noexcept
+        : f_(f), e_(e), rows_((f - e + 3) & ~3), base_(f - rows_), first_(first), next_(first),
+          room_(rows_ > 0 ? kDoubles / rows_ : 0) {}
+
+#if defined(__AVX2__)
+    static constexpr bool kOn = true;
+#else
+    static constexpr bool kOn = false;
+#endif
+    bool on() const noexcept { return kOn && rows_ > 0; }
+
+    // Before the elimination scales columns [k, k + kind).
+    void save(const double *F, int k, int kind) noexcept {
+        for (int c = k; c < k + kind; ++c) {
+            double *w = w_ + static_cast<std::size_t>(c - first_) * static_cast<std::size_t>(rows_);
+            const double *col = F + static_cast<std::size_t>(c) * static_cast<std::size_t>(f_);
+            int i = base_;
+            for (; i < 0; ++i) *w++ = 0.0;
+            std::memcpy(w, col + i, static_cast<std::size_t>(f_ - i) * sizeof(double));
+        }
+        next_ = k + kind;
+    }
+    bool full() const noexcept { return next_ - first_ + 2 > room_; }
+
+    void flush(double *F, const int8_t *tags) noexcept;
+
+  private:
+    // Enough for every pivot of a front below the default blocked_min_front.
+    static constexpr int kDoubles = 2560;
+    int f_, e_, rows_, base_, first_, next_, room_;
+    alignas(32) double w_[kDoubles];
+};
+
+#if defined(__AVX2__)
+template <int NC>
+inline void trailing_cols(double *F, std::size_t sf, int f, int j, const double *W, int base,
+                          std::size_t wld, int c0, int c1, const int8_t *tags) noexcept {
+    double *C = F + static_cast<std::size_t>(j) * sf;
+    const double *l = F + static_cast<std::size_t>(c0) * sf + j;
+    int i = f - ((f - j + 3) & ~3);
+    // Row blocks that reach above a column's diagonal: those entries stay.
+    for (; i < j + NC - 1 && i < f; i += 4) {
+        __m256d keep[NC];
+        const __m256d row = _mm256_add_pd(_mm256_set1_pd(i), _mm256_set_pd(3.0, 2.0, 1.0, 0.0));
+        for (int t = 0; t < NC; ++t) keep[t] = _mm256_cmp_pd(row, _mm256_set1_pd(j + t), _CMP_GE_OQ);
+        trailing_block<NC, 1>(C + i, sf, W + (i - base), wld, l, c0, c1, tags, keep);
+    }
+    for (; i + 8 <= f; i += 8)
+        trailing_block<NC, 2>(C + i, sf, W + (i - base), wld, l, c0, c1, tags);
+    if (i < f) trailing_block<NC, 1>(C + i, sf, W + (i - base), wld, l, c0, c1, tags);
+}
+#endif
+
+void TrailingPivots::flush([[maybe_unused]] double *F, [[maybe_unused]] const int8_t *tags) noexcept {
+#if defined(__AVX2__)
+    if (next_ > first_) {
+        const std::size_t sf = static_cast<std::size_t>(f_);
+        const std::size_t wld = static_cast<std::size_t>(rows_);
+        int j = e_;
+        for (; j + 4 <= f_; j += 4) trailing_cols<4>(F, sf, f_, j, w_, base_, wld, first_, next_, tags);
+        switch (f_ - j) {
+        case 1: trailing_cols<1>(F, sf, f_, j, w_, base_, wld, first_, next_, tags); break;
+        case 2: trailing_cols<2>(F, sf, f_, j, w_, base_, wld, first_, next_, tags); break;
+        case 3: trailing_cols<3>(F, sf, f_, j, w_, base_, wld, first_, next_, tags); break;
+        default: break;
+        }
+    }
+#endif
+    first_ = next_;
+}
+
 inline void inertia_1x1(double d, double small, InertiaCounts &out) noexcept {
     if (!is_finite_fast(d) || std::abs(d) < small) ++out.zero;
     else if (d > 0.0) ++out.positive;
@@ -662,19 +901,25 @@ inline void inertia_1x1(double d, double small, InertiaCounts &out) noexcept {
 // tag / inertia, and eliminate it. `as_zero` (a 1x1 static pivot, see
 // static_counts_as_zero) counts it as a zero eigenvalue.
 // LD > 0: the small-front layout (leading dimension LD, microkernels).
+// `sb`: the scaled block of a 2x2 choice (select_pivot). `trail`: takes the
+// unscaled pivot columns of an unblocked front for the trailing columns.
 template <int LD = 0>
-void apply_pivot(const PivotChoice &pc, double *F, int f, int &k, Int *rows,
+void apply_pivot(const PivotChoice &pc, const ScaledBlock &sb, double *F, int f, int &k, Int *rows,
                  int8_t *tags, double *W, int w_cols, int ucol_end,
                  const LdltKernelParams &prm, LdltKernelResult &res,
-                 bool as_zero = false) noexcept {
+                 bool as_zero = false, TrailingPivots *trail = nullptr) noexcept {
     const std::size_t sf = LD > 0 ? static_cast<std::size_t>(LD) : static_cast<std::size_t>(f);
     if (pc.kind == 1) {
-        sym_swap(F, sf, f, k, pc.a, rows, W, w_cols);
+        sym_swap(F, sf, f, k, pc.a, rows, LD > 0 ? nullptr : W, LD > 0 ? 0 : w_cols);
         if (as_zero) ++res.inertia.zero;
         else inertia_1x1(F[k * sf + k], prm.eff_small, res.inertia);
         tags[k] = 1;
-        if constexpr (LD > 0) small_eliminate_1x1<LD>(F, f, k);
-        else eliminate_1x1(F, f, k, ucol_end, W, w_cols);
+        if constexpr (LD > 0) {
+            small_eliminate_1x1<LD>(F, f, k, ucol_end, W);
+        } else {
+            if (trail != nullptr) trail->save(F, k, 1);
+            eliminate_1x1(F, f, k, ucol_end, W, w_cols);
+        }
         const double rem = static_cast<double>(f - (k + 1));
         res.flops += rem + rem * (rem + 1.0);
         ++k;
@@ -682,16 +927,28 @@ void apply_pivot(const PivotChoice &pc, double *F, int f, int &k, Int *rows,
     }
     int partner = pc.b;
     if (pc.a != k) {
-        sym_swap(F, sf, f, k, pc.a, rows, W, w_cols);
+        sym_swap(F, sf, f, k, pc.a, rows, LD > 0 ? nullptr : W, LD > 0 ? 0 : w_cols);
         if (partner == k) partner = pc.a;
     }
-    if (partner != k + 1) sym_swap(F, sf, f, k + 1, partner, rows, W, w_cols);
-    add_inertia_2x2(F[k * sf + k], F[k * sf + k + 1], F[(k + 1) * sf + k + 1],
-                    prm.small_pivot, res.inertia);
+    if (partner != k + 1)
+        sym_swap(F, sf, f, k + 1, partner, rows, LD > 0 ? nullptr : W, LD > 0 ? 0 : w_cols);
+    // add_inertia_2x2 of an accepted block: |det| > small_pivot, d10 != 0.
+    if (sb.det < 0.0) {
+        ++res.inertia.positive;
+        ++res.inertia.negative;
+    } else if (sb.a + sb.c > 0.0) {
+        res.inertia.positive += 2;
+    } else {
+        res.inertia.negative += 2;
+    }
     tags[k] = 2;
     tags[k + 1] = -1;
-    if constexpr (LD > 0) small_eliminate_2x2<LD>(F, f, k);
-    else eliminate_2x2(F, f, k, ucol_end, W, w_cols);
+    if constexpr (LD > 0) {
+        small_eliminate_2x2<LD>(F, f, k, sb, ucol_end, W);
+    } else {
+        if (trail != nullptr) trail->save(F, k, 2);
+        eliminate_2x2(F, f, k, sb, ucol_end, W, w_cols);
+    }
     const double rem = static_cast<double>(f - (k + 2));
     res.flops += 6.0 * rem + 2.0 * rem * (rem + 1.0);
     k += 2;
@@ -938,8 +1195,10 @@ LdltKernelResult small_front_factor(double *F, int f, int num_elig, Int *rows,
                                     const LdltKernelParams &prm, int8_t *tags) noexcept {
     LdltKernelResult res;
     int k = 0;
+    alignas(32) double W[LD * LD];
+    ScaledBlock sb{};
     while (k < num_elig) {
-        PivotChoice pc = select_pivot(F, LD, f, k, num_elig, num_elig, prm);
+        PivotChoice pc = select_pivot<LD>(F, LD, f, k, num_elig, num_elig, prm, sb);
         bool as_zero = false;
         if (pc.kind == 0) {
             if (!(prm.static_pivot > 0.0)) break;
@@ -947,8 +1206,11 @@ LdltKernelResult small_front_factor(double *F, int f, int num_elig, Int *rows,
             pc = force_static_pivot(F, LD, f, k, num_elig, prm, res, raised);
             as_zero = static_counts_as_zero(raised, prm);
         }
-        apply_pivot<LD>(pc, F, f, k, rows, tags, nullptr, 0, f, prm, res, as_zero);
+        apply_pivot<LD>(pc, sb, F, f, k, rows, tags, W, 0, num_elig, prm, res, as_zero);
     }
+#if defined(__AVX2__)
+    small_trailing_update<LD>(F, f, num_elig, k, W, tags);
+#endif
     res.num_accepted = k;
     return res;
 }
@@ -992,12 +1254,17 @@ LdltKernelResult ldlt_factor_front(double *F, int f, int num_elig, Int *rows,
                                    std::size_t work_cap) {
     LdltKernelResult res;
     int k = first;
+    ScaledBlock sb{};
 
     if (f - first < prm.blocked_min_front || prm.nb <= 1) {
-        // Unblocked right-looking: every pivot updates the full trailing
-        // triangle. No BLAS calls; fronts this small live in L1/L2.
+        // Unblocked right-looking: every pivot updates the eligible columns,
+        // and the trailing columns take all pivots in one pass. No BLAS calls;
+        // fronts this small live in L1/L2.
+        TrailingPivots trail(f, num_elig, first);
+        TrailingPivots *const tp = trail.on() ? &trail : nullptr;
+        const int ucol_end = tp != nullptr ? num_elig : f;
         while (k < num_elig) {
-            PivotChoice pc = select_pivot(F, static_cast<std::size_t>(f), f, k, num_elig, num_elig, prm);
+            PivotChoice pc = select_pivot(F, static_cast<std::size_t>(f), f, k, num_elig, num_elig, prm, sb);
             bool as_zero = false;
             if (pc.kind == 0) {
                 if (!(prm.static_pivot > 0.0)) break;
@@ -1005,8 +1272,10 @@ LdltKernelResult ldlt_factor_front(double *F, int f, int num_elig, Int *rows,
                 pc = force_static_pivot(F, static_cast<std::size_t>(f), f, k, num_elig, prm, res, raised);
                 as_zero = static_counts_as_zero(raised, prm);
             }
-            apply_pivot(pc, F, f, k, rows, tags, nullptr, 0, f, prm, res, as_zero);
+            apply_pivot(pc, sb, F, f, k, rows, tags, nullptr, 0, ucol_end, prm, res, as_zero, tp);
+            if (tp != nullptr && tp->full()) tp->flush(F, tags);
         }
+        if (tp != nullptr) tp->flush(F, tags);
         res.num_accepted = k;
         return res;
     }
@@ -1053,12 +1322,12 @@ LdltKernelResult ldlt_factor_front(double *F, int f, int num_elig, Int *rows,
             const int pl = std::min(live, ps + prm.nb);
             bool stalled = false;
             while (k < pl) {
-                const PivotChoice pc = select_pivot(F, sf, f, k, num_elig, pl, prm);
+                const PivotChoice pc = select_pivot(F, sf, f, k, num_elig, pl, prm, sb);
                 if (pc.kind == 0) {
                     stalled = true;
                     break;
                 }
-                apply_pivot(pc, F, f, k, rows, tags, W, k - ps, pl, prm, res);
+                apply_pivot(pc, sb, F, f, k, rows, tags, W, k - ps, pl, prm, res);
             }
             lap(PhaseSum::TopPanel);
             deferred_update(F, f, ps, k, pl, num_elig, W);
@@ -1120,12 +1389,12 @@ LdltKernelResult ldlt_factor_front(double *F, int f, int num_elig, Int *rows,
         const int pl = std::min(num_elig, ps + prm.nb);
         bool stalled = false;
         while (k < pl) {
-            const PivotChoice pc = select_pivot(F, static_cast<std::size_t>(f), f, k, num_elig, pl, prm);
+            const PivotChoice pc = select_pivot(F, static_cast<std::size_t>(f), f, k, num_elig, pl, prm, sb);
             if (pc.kind == 0) {
                 stalled = true;
                 break;
             }
-            apply_pivot(pc, F, f, k, rows, tags, W, k - ps, pl, prm, res);
+            apply_pivot(pc, sb, F, f, k, rows, tags, W, k - ps, pl, prm, res);
         }
         lap(PhaseSum::TopPanel);
         deferred_update(F, f, ps, k, pl, num_elig, W);
@@ -1135,7 +1404,7 @@ LdltKernelResult ldlt_factor_front(double *F, int f, int num_elig, Int *rows,
             // The whole trailing matrix is current now: search every
             // remaining eligible column (handles cross-panel 2x2 pivots).
             const int ss = k;
-            PivotChoice pc = select_pivot(F, static_cast<std::size_t>(f), f, k, num_elig, num_elig, prm);
+            PivotChoice pc = select_pivot(F, static_cast<std::size_t>(f), f, k, num_elig, num_elig, prm, sb);
             bool as_zero = false;
             if (pc.kind == 0) {
                 if (!(prm.static_pivot > 0.0)) break;
@@ -1143,7 +1412,7 @@ LdltKernelResult ldlt_factor_front(double *F, int f, int num_elig, Int *rows,
                 pc = force_static_pivot(F, static_cast<std::size_t>(f), f, k, num_elig, prm, res, raised);
                 as_zero = static_counts_as_zero(raised, prm);
             }
-            apply_pivot(pc, F, f, k, rows, tags, W, 0, ss, prm, res, as_zero);
+            apply_pivot(pc, sb, F, f, k, rows, tags, W, 0, ss, prm, res, as_zero);
             lap(PhaseSum::TopPanel);
             deferred_update(F, f, ss, k, k, num_elig, W);
             lap(PhaseSum::TopDefer);

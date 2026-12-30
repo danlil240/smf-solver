@@ -1,10 +1,13 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 #if defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
@@ -27,6 +30,20 @@ inline void solve_pool_relax() {
 #endif
 }
 
+/// Step i of a wait that another running thread ends within microseconds. A
+/// yield now and then lets that thread run when it shares this one's core.
+inline void solve_pool_relax(unsigned i) {
+    if ((i & 1023u) == 0) std::this_thread::yield();
+    else solve_pool_relax();
+}
+
+/// How long a thread of a running factorization polls for work before it
+/// sleeps, with `threads` of them: 2 ms, which bridges the serial parts and
+/// the fronts that need no help (waking a thread takes tens of microseconds
+/// for the waker as well), or 50 us when they are more than the cores this
+/// process may use, where a polling thread takes the time of a working one.
+std::chrono::microseconds pool_spin(int threads);
+
 /// Persistent worker threads for the parallel triangular solves. A solve
 /// takes milliseconds, so starting threads per call (tens of microseconds
 /// each on Windows) would eat the gain; workers spin briefly after a job
@@ -39,7 +56,7 @@ public:
     SolvePool(const SolvePool &) = delete;
     SolvePool &operator=(const SolvePool &) = delete;
 
-    int size() const { return static_cast<int>(workers_.size()) + 1; }
+    int size() const { return extra_ + 1; }  // not workers_: a worker may ask while the last ones start
 
     /// Worker threads created by every SolvePool in the process so far
     /// (tests use the difference to check that a pool is reused).
@@ -52,19 +69,54 @@ public:
     /// fn sets itself (the factorization's jobs, whose threads wait inside fn).
     void run(const std::function<void(int)> &fn, bool workers_count_blas = true);
 
+    /// Between hold() and release() the workers poll for the next job for
+    /// pool_spin() instead of 50 us; hold() wakes the ones that sleep. For a
+    /// caller with several jobs in a row and serial work in between. Counted.
+    /// Called, as run(), by one thread at a time.
+    void hold();
+    void release() { held_.fetch_sub(1, std::memory_order_relaxed); }
+
 private:
+    /// A worker's way out of its sleep, on its own cache line.
+    struct alignas(64) Sleeper {
+        std::atomic<bool> asleep{false};  // cleared by who wakes it
+        std::mutex mtx;
+        std::condition_variable wake;
+    };
+    void wake(int tid);  // that worker, if there is one and it sleeps
+    void wait_for_job(int tid, unsigned &signal_seen, unsigned &job_seen);
     void worker(int tid);
     void stop_workers();
 
     std::vector<std::thread> workers_;
+    int extra_ = 0;  // workers
+    std::unique_ptr<Sleeper[]> sleepers_;  // per worker
     std::mutex mtx_;
-    std::condition_variable wake_;
     std::condition_variable done_;
     const std::function<void(int)> *job_ = nullptr;
     bool job_counts_blas_ = true;
-    std::atomic<unsigned> generation_{0};
-    std::atomic<int> pending_{0};
-    bool stop_ = false;
+    std::atomic<unsigned> job_at_{0};  // the signal that brings job_
+    std::atomic<int> held_{0};
+    alignas(64) std::atomic<unsigned> signal_{0};
+    alignas(64) std::atomic<int> pending_{0};
+    std::atomic<bool> stop_{false};
+};
+
+/// Holds a pool (null, or without workers: nothing) while it lives.
+class PoolHold {
+public:
+    explicit PoolHold(std::shared_ptr<SolvePool> pool) : pool_(std::move(pool)) {
+        if (pool_ && pool_->size() > 1) pool_->hold();
+        else pool_.reset();
+    }
+    ~PoolHold() {
+        if (pool_) pool_->release();
+    }
+    PoolHold(const PoolHold &) = delete;
+    PoolHold &operator=(const PoolHold &) = delete;
+
+private:
+    std::shared_ptr<SolvePool> pool_;
 };
 
 /// Runs `count` DAG nodes on the pool, starting from `ready`:

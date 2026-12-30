@@ -325,6 +325,15 @@ if(WIN32)
 endif()
 add_test(NAME TreeParallel COMMAND test_tree_parallel)
 
+# The solve kernels of one front, against plain loops.
+add_executable(test_solve_kernels test_solve_kernels.cpp)
+target_include_directories(test_solve_kernels PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(test_solve_kernels PRIVATE smf GTest::gtest_main)
+if(WIN32)
+    target_link_libraries(test_solve_kernels PRIVATE psapi)
+endif()
+add_test(NAME SolveKernels COMMAND test_solve_kernels)
+
 # Top-part scheduler of the subtree-parallel factorization (src/parallel).
 add_executable(test_top_scheduler test_top_scheduler.cpp)
 target_include_directories(test_top_scheduler PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
@@ -422,6 +431,10 @@ add_test(NAME IpmScalar COMMAND test_ipm_scalar)
 add_executable(test_ipm_refine test_ipm_refine.cpp)
 target_link_libraries(test_ipm_refine PRIVATE smf GTest::gtest_main)
 add_test(NAME IpmRefine COMMAND test_ipm_refine)
+
+add_executable(test_pivot_search test_pivot_search.cpp)
+target_link_libraries(test_pivot_search PRIVATE smf GTest::gtest_main)
+add_test(NAME PivotSearch COMMAND test_pivot_search)
 set_tests_properties(IpmScalar PROPERTIES TIMEOUT 60)
 
 # --- Benchmark adapters tests ---

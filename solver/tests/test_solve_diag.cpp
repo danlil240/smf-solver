@@ -89,8 +89,9 @@ TEST(SolveDiag, BlockD2x2) {
 }
 
 // Control::parallel_dinv: the solve's D^-1 table (FactorKeep::dinv,
-// dinv_kind, dinv_offset) is built over ranges of solve steps on the
-// factorization's pool; it is bit-for-bit the serial build. Deterministic mode
+// dinv_kind, dinv_offset) is filled front by front as the factorization's
+// threads finish them; every step's entries are bit for bit those of the
+// serial build, which may keep them at other offsets. Deterministic mode
 // makes the two factorizations identical, so the tables can be compared.
 #include "kkt_test_matrices.hpp"
 #include "smf/solver.hpp"
@@ -105,7 +106,6 @@ TEST(SolveDiag, ParallelDinvEqualsSerialBuild) {
     for (const CscLower &A : mats) {
         std::vector<double> dinv[2], x[2];
         std::vector<std::int8_t> kind[2];
-        std::vector<LongInt> off[2];
         for (int v = 0; v < 2; ++v) {
             Control c;
             c.matrix_type = MatrixType::RealSymmetricIndefinite;
@@ -123,14 +123,19 @@ TEST(SolveDiag, ParallelDinvEqualsSerialBuild) {
             ASSERT_TRUE(st == FactorStatus::Success || st == FactorStatus::Singular);
             ASSERT_GT(info.threads_used, 1) << "premise: tree-parallel";
             ASSERT_FALSE(fk.dinv_offset.empty()) << "premise: a D^-1 table";
-            dinv[v] = fk.dinv;
-            kind[v] = fk.dinv_kind;
-            off[v] = fk.dinv_offset;
+            ASSERT_EQ(fk.dinv_offset.size(), fk.solve_steps.size());
+            for (std::size_t k = 0; k < fk.solve_steps.size(); ++k) {
+                const auto at = static_cast<std::size_t>(fk.dinv_offset[k]);
+                const auto p = static_cast<std::size_t>(fk.solve_steps[k].p);
+                ASSERT_LE(at + p, fk.dinv_kind.size());
+                dinv[v].insert(dinv[v].end(), fk.dinv.begin() + 3 * at, fk.dinv.begin() + 3 * (at + p));
+                kind[v].insert(kind[v].end(), fk.dinv_kind.begin() + at, fk.dinv_kind.begin() + at + p);
+            }
             x[v].assign(static_cast<std::size_t>(A.n), 1.0);
             SolveWorkspace sws;
             ASSERT_EQ(s.solve(fk, c, info, x[v].data(), static_cast<int>(A.n), 1, sws), 0);
         }
-        EXPECT_EQ(off[0], off[1]);
+        EXPECT_EQ(dinv[0].size(), 3 * static_cast<std::size_t>(A.n));
         EXPECT_EQ(kind[0], kind[1]);
         ASSERT_EQ(dinv[0].size(), dinv[1].size());
         EXPECT_EQ(std::memcmp(dinv[0].data(), dinv[1].data(), dinv[0].size() * 8), 0);
