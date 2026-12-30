@@ -1545,7 +1545,7 @@ int solve_core(const FactorKeep &fkeep, const Control &ctrl, Info &info,
     std::atomic<ErrorCode> status{ErrorCode::Success};
     {
       BlasSerialGuard serial_blas;  // the caller is thread 0
-      pool.run([&](int tid) {
+      run_may_throw(pool, [&](int tid) {
         if (tid >= workers) return;
         SolveWorkspace &own = ws.column_ws[static_cast<std::size_t>(tid)];
         for (int k; (k = next.fetch_add(1, std::memory_order_relaxed)) < blocks;) {

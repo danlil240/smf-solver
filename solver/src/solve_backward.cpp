@@ -517,7 +517,7 @@ void solve_backward(const FactorKeep &fkeep, double *x, int n, int nrhs,
           }
         }
       };
-      pool.run(subtrees);
+      run_may_throw(pool, subtrees);
     } else {
       // Reverse-postorder: roots first, then toward leaves
       for (int pos = ns - 1; pos >= 0; --pos) {

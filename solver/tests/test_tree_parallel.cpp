@@ -24,6 +24,7 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <new>
 #include <random>
 #include <string>
 #include <thread>
@@ -722,6 +723,40 @@ TEST(TreeParallel, PoolFollowsThreadCount) {
         EXPECT_LT(smf::bench::validate(A, b, x, 1).eta_inf, 1e-12) << threads << " threads";
     }
     EXPECT_EQ(started, 3 + 7 + 3);
+}
+
+// An exception thrown on any thread leaves run_may_throw() on the calling
+// thread, once every call has ended, and the pool runs the next job. In
+// run_dag() the nodes behind the one that threw never become ready: the
+// threads that wait for them leave too.
+TEST(TreeParallel, ExceptionLeavesThePool) {
+    constexpr int threads = 4, nodes = 40;
+    SolvePool pool(threads);
+    for (int r = 0; r < 50; ++r) {
+        std::atomic<int> calls{0};
+        EXPECT_THROW(run_may_throw(pool, [&](int tid) {
+            ++calls;
+            if (tid == r % threads) throw std::bad_alloc();
+        }), std::bad_alloc);
+        EXPECT_EQ(calls.load(), threads);
+
+        // A chain of nodes, which stops in the middle.
+        std::atomic<int> ran{0};
+        EXPECT_THROW(run_dag(pool, nodes, {0}, [&](int i, int, const auto &release) {
+            ++ran;
+            if (i == nodes / 2) throw std::bad_alloc();
+            if (i + 1 < nodes) release(i + 1);
+            return -1;
+        }), std::bad_alloc);
+        EXPECT_EQ(ran.load(), nodes / 2 + 1);
+
+        ran = 0;
+        run_dag(pool, nodes, {0}, [&](int i, int, const auto &) {
+            ++ran;
+            return i + 1 < nodes ? i + 1 : -1;
+        });
+        EXPECT_EQ(ran.load(), nodes);
+    }
 }
 
 // Two workspaces factoring at once, each with its own pool, do not interfere.
