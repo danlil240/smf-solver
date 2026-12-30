@@ -8,6 +8,7 @@
 #include "parallel/chunk_arena.hpp"
 #include "parallel/tile_tasks.hpp"
 #include "parallel/thread_plan.hpp"
+#include "four_doubles.hpp"
 #include "front_assembly.hpp"
 #include "small_front_maps.hpp"
 #include "phase_trace.hpp"
@@ -32,10 +33,6 @@
 #include <utility>
 #include <span>
 #include <vector>
-
-#if defined(__AVX2__)
-#include <immintrin.h>
-#endif
 
 namespace smf {
 
@@ -513,8 +510,8 @@ constexpr double kWorkCanary = -1.2345678901234567e-300;
 // memmove call per column costs more than the copy.
 inline void copy_short(const double *src, double *dst, std::size_t n) noexcept {
   std::size_t i = 0;
-#if defined(__AVX2__)
-  for (; i + 4 <= n; i += 4) _mm256_storeu_pd(dst + i, _mm256_loadu_pd(src + i));
+#if SMF_FOUR_DOUBLES
+  for (; i + 4 <= n; i += 4) four::storeu(dst + i, four::loadu(src + i));
 #endif
   for (; i < n; ++i) dst[i] = src[i];
 }
@@ -534,6 +531,11 @@ inline void copy_ids(const Int *src, Int *dst, std::size_t n) noexcept {
   for (; i + 8 <= n; i += 8)
     _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + i),
                         _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + i)));
+#elif SMF_FOUR_DOUBLES
+  static_assert(sizeof(Int) == 4);
+  for (; i + 4 <= n; i += 4)
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + i),
+                     _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i)));
 #endif
   for (; i < n; ++i) dst[i] = src[i];
 }
@@ -620,7 +622,7 @@ bool store_small_pivots(const FactorContext &cx, FrontPass &P, Int s, const doub
   DiagSolveEntry *de = diag.data() + diag0;
   bool finite = true;
   double d10 = 0.0;
-#if defined(__AVX2__)
+#if SMF_FOUR_DOUBLES
   alignas(32) static constexpr long long kKeepFrom[4][4] = {
       {-1, -1, -1, -1}, {0, -1, -1, -1}, {0, 0, -1, -1}, {0, 0, 0, -1}};
 #endif
@@ -634,18 +636,16 @@ bool store_small_pivots(const FactorContext &cx, FrontPass &P, Int s, const doub
       std::fill_n(dst, uf, 0.0);
       continue;
     }
-#if defined(__AVX2__)
+#if SMF_FOUR_DOUBLES
     // Whole vectors: up to 3 doubles past the column's end, which the next
     // column's store overwrites (or, after the last one, the front's dead
     // trailing block). The last column of a square L has no room there.
     if (uc + 1 < uf) {
       const std::size_t r0 = uc & ~std::size_t{3};
       std::size_t r = 0;
-      for (; r < r0; r += 4) _mm256_storeu_pd(dst + r, _mm256_setzero_pd());
-      const __m256d from_diagonal =
-          _mm256_castsi256_pd(_mm256_load_si256(reinterpret_cast<const __m256i *>(kKeepFrom[uc & 3])));
-      _mm256_storeu_pd(dst + r, _mm256_and_pd(from_diagonal, _mm256_load_pd(src + r)));
-      for (r += 4; r < uf; r += 4) _mm256_storeu_pd(dst + r, _mm256_load_pd(src + r));
+      for (; r < r0; r += 4) four::storeu(dst + r, four::zeros());
+      four::storeu(dst + r, four::masked(kKeepFrom[uc & 3], four::load(src + r)));
+      for (r += 4; r < uf; r += 4) four::storeu(dst + r, four::load(src + r));
     } else {
       std::fill_n(dst, uc, 0.0);
       dst[uc] = src[uc];
@@ -811,13 +811,12 @@ ErrorCode process_small_mapped_front(const FactorContext &cx, FrontPass &P, int 
   double *const Fa = P.sbuf[sb].v;
   const std::size_t lda = static_cast<std::size_t>(small_front_ld(f));
   const std::size_t fe = (sf + 3) & ~std::size_t{3};
-#if defined(__AVX2__)
-  const __m256d zero = _mm256_setzero_pd();
+#if SMF_FOUR_DOUBLES
   if (lda <= 8) {
-    for (std::size_t r = 0; r < sf * lda; r += 4) _mm256_store_pd(Fa + r, zero);
+    for (std::size_t r = 0; r < sf * lda; r += 4) four::store(Fa + r, four::zeros());
   } else {
     for (std::size_t j = 0; j < sf; ++j)
-      for (std::size_t r = j & ~std::size_t{3}; r < fe; r += 4) _mm256_store_pd(Fa + j * lda + r, zero);
+      for (std::size_t r = j & ~std::size_t{3}; r < fe; r += 4) four::store(Fa + j * lda + r, four::zeros());
   }
 #else
   for (std::size_t j = 0; j < sf; ++j) std::fill_n(Fa + j * lda + j, fe - j, 0.0);
@@ -1193,12 +1192,11 @@ ErrorCode process_front(const FactorContext &cx, FrontPass &P, int me, Int s, bo
       // The small-front layout: rows [f, fe) zero, and the rows above the
       // diagonal its kernels write (down to the 4-row boundary) finite.
       const std::size_t fe = (sf + 3) & ~std::size_t{3};
-#if defined(__AVX2__)
+#if SMF_FOUR_DOUBLES
       // fe - r0 is a multiple of 4: whole vectors, no call per column.
-      const __m256d zero = _mm256_setzero_pd();
       for (std::size_t j = 0; j < sf; ++j) {
         double *const col = Fa + j * lda;
-        for (std::size_t r = j & ~std::size_t{3}; r < fe; r += 4) _mm256_storeu_pd(col + r, zero);
+        for (std::size_t r = j & ~std::size_t{3}; r < fe; r += 4) four::storeu(col + r, four::zeros());
       }
 #else
       for (std::size_t j = 0; j < sf; ++j) {
