@@ -371,6 +371,7 @@ jobs:
 
       # On Intel every library of smf holds two builds, and macOS loads the one for the
       # processor: x86_64h (AVX2 and FMA, since Haswell) or x86_64 (older Macs, Rosetta).
+      # So the x86_64 build needs no AVX2 kernels to choose at run time (SMF_KERNEL_DISPATCH).
       - name: Build & delocate-repair macOS wheel with OpenBLAS
         if: matrix.blas == 'openblas'
         shell: bash -el {0}
@@ -378,7 +379,7 @@ jobs:
           python -m pip install --upgrade pip scikit-build-core delocate
           deps="${RUNNER_TEMP}/deps"
           bash packaging/python/build_deps.sh "${deps}"
-          export CMAKE_ARGS="-DSMF_MARCH=none -DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET} '-DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch == 'x86_64' && 'x86_64;x86_64h' || 'arm64' }}' -DCMAKE_FIND_FRAMEWORK=LAST -DBLA_VENDOR=OpenBLAS '-DCMAKE_PREFIX_PATH=${deps};${CONDA_PREFIX}' '-DCMAKE_INSTALL_RPATH=${deps}/lib;${CONDA_PREFIX}/lib' '-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp -I${CONDA_PREFIX}/include' -DOpenMP_CXX_LIB_NAMES=omp -DOpenMP_omp_LIBRARY=${CONDA_PREFIX}/lib/libomp.dylib"
+          export CMAKE_ARGS="-DSMF_MARCH=none -DSMF_KERNEL_DISPATCH=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET} '-DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch == 'x86_64' && 'x86_64;x86_64h' || 'arm64' }}' -DCMAKE_FIND_FRAMEWORK=LAST -DBLA_VENDOR=OpenBLAS '-DCMAKE_PREFIX_PATH=${deps};${CONDA_PREFIX}' '-DCMAKE_INSTALL_RPATH=${deps}/lib;${CONDA_PREFIX}/lib' '-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp -I${CONDA_PREFIX}/include' -DOpenMP_CXX_LIB_NAMES=omp -DOpenMP_omp_LIBRARY=${CONDA_PREFIX}/lib/libomp.dylib"
           python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w wheelhouse_raw/
           DYLD_FALLBACK_LIBRARY_PATH="${deps}/lib:${CONDA_PREFIX}/lib" delocate-wheel -w dist/ -v wheelhouse_raw/*.whl
           delocate-listdeps --depending dist/*.whl
