@@ -453,6 +453,29 @@ TEST(LdltDense, UnblockedFrontsReconstruct) {
     EXPECT_GT(continued, 50);
 }
 
+// Column 0 is regular but tiny: its diagonal is below eff_small (1e-20) and no
+// elimination can lift it above, so only a 2x2 pivot can take it. That pair
+// has a growth of 5e3, and its partner alone is a 1x1 of growth 8. The pair is
+// taken all the same: column 0 alone would be left over as a zero pivot
+// (kineticBatchReactor_3: one false zero, reported to IPOPT as singular).
+TEST(LdltDense, TinyColumnKeepsItsPartner) {
+    constexpr int f = 4;
+    std::vector<double> A(f * f, 0.0);
+    const auto at = [&](int i, int j) -> double & { return A[static_cast<std::size_t>(j) * f + i]; };
+    at(0, 0) = -8e-24;
+    at(1, 0) = 5e-21;
+    at(1, 1) = -1.3e-4;
+    at(2, 1) = 1e-3;
+    at(2, 2) = 25.0;
+    at(3, 3) = -5.0;
+    for (double growth : {0.0, 100.0}) {
+        SCOPED_TRACE("search growth " + std::to_string(growth));
+        const std::vector<int8_t> t = weak_front_tags(A, 1e-8, growth);  // checks that all 4 are taken
+        EXPECT_EQ(t[0], 2);
+        EXPECT_EQ(t[1], -1);
+    }
+}
+
 // The blocked kernel's first pass on a KKT-like front whose leading eligible
 // columns have no pivot of their own, like the delayed columns a front
 // receives: m constraint columns c (zero diagonal) coupled only to variable
