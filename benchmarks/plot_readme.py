@@ -160,6 +160,59 @@ def share(ratios, factor, total):
     return sum(r <= factor for r in ratios) / total
 
 
+def slowdowns(table, threads, min_unknowns=0):
+    """Each rival's time / smf's time with the same number of threads: geometric mean where both are accurate, count."""
+    ratios = {s: [] for s in SOLVERS if s != "smf" and not (threads > 1 and s in ("ma27", "ma57"))}  # these have none
+    for r in csv.DictReader(open(table, encoding="utf-8")):
+        for s in ratios:
+            try:
+                ratio = float(r[f"{s}_{threads}t"]) / float(r[f"smf_{threads}t"])
+            except ValueError:
+                continue  # one of the two gave no accurate answer
+            if int(r["n"]) >= min_unknowns:
+                ratios[s].append(ratio)
+    return {s: (geomean(v), len(v)) for s, v in ratios.items()}
+
+
+def factor(v):
+    return f"{v:.0f}" if v >= 9.95 else f"{v:.1f}"
+
+
+def draw_solvers(table, theme, path):
+    times = {threads: {s: v for s, (v, _) in slowdowns(table, threads).items()} for threads in (1, 8)}
+    every = [v for by_solver in times.values() for v in by_solver.values()]
+    large = [v for threads in (1, 8) for v, _ in slowdowns(table, threads, 10000).values()]
+    names = ["smf", *sorted(times[1], key=times[1].get)]
+    c = Chart(theme, 418, 14, 14, 92, 84, (0, len(names)), (0, 1.09 * max(every)))
+    c.ax.set_bar_mode("overlay")
+    for threads, shift, alpha in ((1, -0.205, 0.5), (8, 0.205, 1)):
+        for i, s in enumerate(names):
+            v = 1 if s == "smf" else times[threads].get(s)
+            if v is None:
+                continue
+            x = i + 0.5 + (shift if s == "smf" or s in times[8] else 0)
+            c.ax.bar([x], [v], width=0.37, fill_alpha=alpha, edge_width=0, corner_radius=3).set_color(
+                *c.color("smf" if s == "smf" else "rival"))
+            c.text(c.x(x), c.y(v) - 12, "1×" if s == "smf" else f"{factor(v)}×", "ink", 15, "center", True)
+            c.text(c.x(x), c.bottom + 11, f"{threads} thread{'s' * (threads > 1)}", size=10.5, ha="center")
+    c.line([0, len(names)], [0, 0], "axis", 1.5)
+    for i, s in enumerate(names):
+        c.text(c.x(i + 0.5), c.bottom + 31, SOLVERS[s], "ink", 15, "center", True)
+    c.text(14, 18, f"Other solvers take {factor(min(every))} to {factor(max(every))} times as long as smf on average",
+           "ink", 18, bold=True)
+    c.text(14, 41, "Time to analyse, factorize and solve, relative to smf with the same number of threads. All 699 "
+           "matrices of", size=12.5)
+    c.text(14, 59, "the benchmark, Core i9-12900K. Lower is better.", size=12.5)
+    c.text(14, 388, "Geometric means over the systems that both solve accurately. MA57 and MA27 have no threads of "
+           "their own.", size=11.5)
+    c.text(14, 405, f"On matrices with 10,000 or more unknowns: {factor(min(large))} to {factor(max(large))} times.",
+           size=11.5)
+    c.ax.set_xticks([])
+    c.ax.set_yticks([])
+    c.ax.set(tick_length=0)
+    c.save(path)
+
+
 # Where each rival's name sits on its curve: time factor per thread count. Chosen by eye for these times; look at the
 # charts again when the times change.
 LABEL_AT = {1: {"ma57": 1.5, "ma97": 3, "ma27": 2.5, "mumps": 3.3, "pardiso": 4.7, "ssids": 8.5},
@@ -220,8 +273,13 @@ def main():
         print(f"{threads} thread(s), {total} systems: fastest / within 2x / within 5x / accurate")
         for s in SOLVERS:
             print(f"  {SOLVERS[s]:8s}" + "".join(f"{share(ratios[s], f, total):8.1%}" for f in (1, 2, 5, math.inf)))
+    for threads in (1, 8):
+        for n in (0, 10000):
+            print(f"time / smf's, {threads} thread(s), {n} or more unknowns: " + ", ".join(
+                f"{SOLVERS[s]} {v:.2f} ({k})" for s, (v, k) in slowdowns(args.broad, threads, n).items()))
     args.out.mkdir(parents=True, exist_ok=True)
     for theme in THEMES:
+        draw_solvers(args.broad, theme, args.out / f"solver-times-{theme}.svg")
         draw_ipopt(data, theme, args.out / f"ipopt-speedup-{theme}.svg")
         for threads in (1, 8):
             draw_profile(args.broad, threads, theme, args.out / f"solver-profile-{threads}t-{theme}.svg")

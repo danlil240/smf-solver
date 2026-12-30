@@ -6,6 +6,26 @@ smf is also faster than the best of the seven others picked afterwards for each 
 
 These are times of the development version of 30 December (`f5e2a1b`), which is not in a release yet. The code this page showed first, measured on 28 December and close to release 0.3.6, took 1.02 times as long at 1 thread and 1.04 times at 8. A version from before that (`c1b1a50`) took 1.24 and 1.30 times as long, mostly because its analysis took longer.
 
+## Average times
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/solver-times-dark.svg">
+  <img alt="Average time of six solvers relative to smf with the same number of threads" src="../images/solver-times-light.svg">
+</picture>
+
+Each solver's time divided by smf's time with the same number of threads, geometric mean over the systems that both solve accurately (their number in brackets):
+
+| | 1 thread | 8 threads | 1 thread, 10,000 or more unknowns | 8 threads, 10,000 or more unknowns |
+|---|---:|---:|---:|---:|
+| MA57 | 1.46 (1,127) | | 1.83 (459) | |
+| MA97 | 1.65 (1,107) | 2.08 (1,118) | 1.79 (435) | 2.51 (444) |
+| MA27 | 2.13 (1,087) | | 3.83 (403) | |
+| MUMPS | 3.38 (1,142) | 7.25 (1,143) | 4.23 (472) | 5.49 (476) |
+| MKL PARDISO | 3.79 (1,036) | 3.80 (1,029) | 3.57 (393) | 2.88 (397) |
+| SSIDS | 8.90 (1,169) | 10.97 (1,169) | 4.21 (484) | 5.33 (484) |
+
+MA57 and MA27 have no threads of their own, so they have no 8-thread number. On small systems the times are mostly overhead, which is large for SSIDS, and for MUMPS with 8 threads. The right half of the table leaves those systems out. A system that one of the two solvers fails on does not count here; the tables below show how often that happens.
+
 ## 1 thread
 
 <picture>
