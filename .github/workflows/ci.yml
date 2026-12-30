@@ -255,6 +255,58 @@ jobs:
           OPENBLAS_CORETYPE: Haswell
         run: ctest --test-dir build --output-on-failure --timeout 180 -j 4
 
+  # The build of the conda-forge and Julia packages: for every x86-64 processor, with the AVX2 kernels chosen at run time.
+  linux-baseline:
+    name: Linux (GCC, x86-64 baseline, kernels chosen at run time)
+    # Not the 26.04 image: its packages are for x86-64-v3. The build there had
+    # AVX2 without asking for it, and could not run on the processor below.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build libopenblas-dev libsuitesparse-dev qemu-user
+
+      - name: Configure & build
+        run: |
+          cmake -S solver -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSMF_USE_MKL=OFF \
+            -DSMF_MARCH=none \
+            -DSMF_BUILD_C_API=ON \
+            -DSMF_BUILD_MA97_PLUGIN=ON \
+            -DSMF_BUILD_TESTS=ON \
+            -DSMF_BUILD_BENCHMARKS=OFF
+          cmake --build build -j
+
+      - name: Run C++ test suite (AVX2 kernels)
+        run: |
+          ctest --test-dir build --output-on-failure --timeout 180 -j 4
+          # With one set of kernels in the library its test is skipped, and passes.
+          if "$(find build -name test_kernel_isa -type f -perm -u+x)" | grep "one version only"; then
+            exit 1
+          fi
+
+      - name: Run C++ test suite (baseline kernels)
+        env:
+          SMF_KERNEL_ISA: baseline
+        run: ctest --test-dir build --output-on-failure --timeout 180 -j 4
+
+      # An instruction that such a processor does not have ends the test.
+      - name: Factor and solve on an emulated processor without AVX
+        env:
+          QEMU_CPU: Nehalem
+          OPENBLAS_NUM_THREADS: 1
+        run: |
+          qemu-x86_64 /bin/true  # the system itself runs there
+          for t in test_kernel_isa test_ldlt_dense test_repeated_factor test_factor_values_reuse test_ipm_session; do
+            echo "== $t"
+            timeout 600 qemu-x86_64 "$(find build -name $t -type f -perm -u+x)"
+          done
+
   windows-msvc:
     name: Windows (MSVC, conda-forge OpenBLAS)
     runs-on: windows-latest

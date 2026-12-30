@@ -96,34 +96,38 @@ struct FactorKeep {
   FactorStatus status = FactorStatus::Success; ///< completion status of factorization
   // [s][k] = pivot type for fully-summed column k of supernode s:
   //  1 = 1×1 accepted, 2 = first of 2×2, -1 = second of 2×2, 0 = delayed
+  // Empty after the lean multifrontal engine: its D is in the factor's
+  // diagonal slots (inline_d) and in diag().
   std::vector<std::vector<int8_t>> pivot_types; ///< [s][k] = pivot type per supernode column
+  /// Columns of L stored for each supernode of an indefinite factor (the p of
+  /// its solve step; 0 when it delayed all of them).
+  std::vector<Int> front_pivots;
   /// Flattened D blocks for solve_diag, in elimination order. Read it through
   /// diag(): with Control::lazy_diag_entries a tree-parallel factorization
   /// leaves the entries in its threads' lists (diag_merge) and diag() merges
   /// them on first use.
   mutable std::vector<DiagSolveEntry> diag_entries;
-  /// The pending merge of diag(): each thread's entries (parts) and, in
-  /// elimination order, the [b, e) range of a part that holds each front's.
+  /// The pending merge of diag(): each thread's entries (parts), its fronts
+  /// in the order it ran them with the end of each one's entries in the part
+  /// (marks), and every front's place in the elimination order (post_pos).
   struct DiagMerge {
-    struct Chunk {
-      int part = 0;
-      std::size_t b = 0, e = 0;
-    };
     std::vector<std::vector<DiagSolveEntry>> parts;
-    std::vector<Chunk> chunks;
+    std::vector<std::vector<std::pair<Int, std::size_t>>> marks;
+    std::shared_ptr<const std::vector<std::size_t>> post_pos;
     std::atomic<bool> pending{false};
     std::unique_ptr<std::mutex> mu = std::make_unique<std::mutex>();
     DiagMerge() = default;
-    DiagMerge(const DiagMerge &o) : parts(o.parts), chunks(o.chunks), pending(o.pending.load()) {}
+    DiagMerge(const DiagMerge &o) : parts(o.parts), marks(o.marks), post_pos(o.post_pos), pending(o.pending.load()) {}
     DiagMerge(DiagMerge &&o) noexcept
-        : parts(std::move(o.parts)), chunks(std::move(o.chunks)), pending(o.pending.load()),
-          mu(std::make_unique<std::mutex>()) {
+        : parts(std::move(o.parts)), marks(std::move(o.marks)), post_pos(std::move(o.post_pos)),
+          pending(o.pending.load()), mu(std::make_unique<std::mutex>()) {
       o.pending.store(false);
     }
     DiagMerge &operator=(const DiagMerge &o) {
       if (this != &o) {
         parts = o.parts;
-        chunks = o.chunks;
+        marks = o.marks;
+        post_pos = o.post_pos;
         pending.store(o.pending.load());
       }
       return *this;
@@ -131,16 +135,14 @@ struct FactorKeep {
     DiagMerge &operator=(DiagMerge &&o) noexcept {
       if (this != &o) {
         parts = std::move(o.parts);
-        chunks = std::move(o.chunks);
+        marks = std::move(o.marks);
+        post_pos = std::move(o.post_pos);
         pending.store(o.pending.load());
         o.pending.store(false);
       }
       return *this;
     }
-    void reset() noexcept {
-      pending.store(false);
-      chunks.clear();
-    }
+    void reset() noexcept { pending.store(false); }
   };
   mutable DiagMerge diag_merge;
   /// diag_entries, merged first when a merge is pending (thread-safe).
@@ -153,14 +155,19 @@ struct FactorKeep {
   // the tree. solve_top_rows lists the top part's pivot rows and
   // solve_top_slot maps a row to its index there (-1 for subtree rows).
   // solve_top_parent[i] is the top step (relative to solve_top_begin) of
-  // top step i's parent front, -1 at a root.
+  // top step i's parent front, -1 at a root, and solve_subtree_parent[i] that
+  // of subtree i's root. solve_subtree_thread[i]: the factorization's thread
+  // that has subtree i in its cache. solve_max_front: rows of the largest front.
   std::vector<std::pair<LongInt, LongInt>> solve_subtrees;
+  std::vector<Int> solve_subtree_parent;
+  std::vector<int> solve_subtree_thread;
+  int solve_max_front = 0;
   LongInt solve_top_begin = 0;
   std::vector<Int> solve_top_rows;
   std::vector<Int> solve_top_slot;
   std::vector<Int> solve_top_parent;
   /// AnalysisKeep::serial of the analysis whose per-analysis setup (perm,
-  /// iperm, pivot_types sized per supernode) this FactorKeep holds from its
+  /// iperm, front_pivots sized per supernode) this FactorKeep holds from its
   /// last lean indefinite factorization; 0 after any other outcome. A
   /// refactorization of the same analysis skips re-initialising it.
   std::uint64_t setup_analysis = 0;
@@ -193,7 +200,7 @@ struct FactorKeep {
   // 3 * dinv_offset[k]): a 1x1 pivot [1/d, 0, 0] (0 for a zero or
   // non-finite d); the first pivot of a 2x2 block [e00, e10, e11] of the
   // block's inverse (all zero for a singular block), its second pivot
-  // unused. dinv_kind: 1, 2 (first of a 2x2), 0 (second of a 2x2). Empty:
+  // [e11, 0, 0]. dinv_kind: 1, 2 (first of a 2x2), 0 (second of a 2x2). Empty:
   // apply D from the factor's diagonal slots (apply_inline_d).
   std::vector<double> dinv;
   std::vector<std::int8_t> dinv_kind;

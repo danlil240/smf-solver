@@ -184,6 +184,13 @@ private:
     int prev_counted_;
 };
 
+/// Accounting only: from pause on, what this thread's guards count stays out of
+/// blas_threads_active(), until resume. In between, its count must come back to
+/// what it was. A pool worker sets its guards up and takes them down this way:
+/// it may start or end while other threads use all the threads there are.
+void blas_pause_counting() noexcept;
+void blas_resume_counting() noexcept;
+
 /// BLAS threads in use, as set by the live guards: each thread inside a
 /// guard counts the count its innermost guard asked for (a thread outside
 /// every guard counts 0). Process-wide, for tests and diagnostics.

@@ -440,10 +440,16 @@ static std::string analyse_options(const ma97_control_d* ctrl, int base, const s
 // column-major order); every factorization appends its values, in that same
 // order, to <dir>/kkt_s<id>.vals as raw doubles. SMF_KKT_DUMP_MAX (default
 // 200) caps the factorizations recorded per analysis.
-static void dump_kkt(SmfAkeep* ak)
+static const char* kkt_dump_dir()
 {
     static const char* dir = std::getenv("SMF_KKT_DUMP_DIR");
-    if (dir == nullptr || *dir == '\0')
+    return dir != nullptr && *dir != '\0' ? dir : nullptr;
+}
+
+static void dump_kkt(SmfAkeep* ak)
+{
+    const char* const dir = kkt_dump_dir();
+    if (dir == nullptr)
         return;
     static std::atomic<int> next_id{0};
     static const int max_dumps = std::getenv("SMF_KKT_DUMP_MAX") ? std::atoi(std::getenv("SMF_KKT_DUMP_MAX")) : 200;
@@ -586,6 +592,7 @@ static std::string analyse_options(const ma97_control_d* ctrl, int base, const s
     smf::append_option(s, ipm.refine);
     smf::append_option(s, ipm.rescue_scaling);
     smf::append_option(s, ipm.search_on_demand);
+    smf::append_option(s, ipm.rescue_ordering);
     return s;
 }
 
@@ -849,8 +856,21 @@ extern "C"
         bool computed_scaling = scaling_call.computed;
         const bool reuse_scaling = scaling_call.reuse;
 
-        fill_values(ak, val);
-        dump_kkt(ak);
+        const smf::PoolHold hold = ak->session->hold_threads();
+        // Straight into the session's own array. The first factorization's
+        // values are read here too (the key below), as are dumped ones.
+        std::span<double> own;
+        if (!first_factor && kkt_dump_dir() == nullptr)
+            own = ak->session->value_buffer();
+        if (own.size() != ak->mat.values.size())
+        {
+            fill_values(ak, val);
+            dump_kkt(ak);
+            own = ak->mat.values;
+        }
+        else
+            ak->session->gather_values(val, ak->sort_perm, own);
+        const std::span<const double> values = own;
 
         // The analysis cache: the first factorization completes the key (a
         // deferred analysis runs with its Control, and reads which diagonal
@@ -893,7 +913,7 @@ extern "C"
         const int reverted_before = session.stats().reanalyses_reverted;
         const smf::BlasThreadGuard blas(ak->ctrl.num_threads);
         const auto t_factor = std::chrono::steady_clock::now();
-        smf::IpmFactorStatus status = session.factor(ak->mat.values);
+        smf::IpmFactorStatus status = session.factor(values);
         // A reused scale that makes the factor singular is presumed stale: one
         // computed at a blown-up iterate (entries ~1e23 on cops_chain_800)
         // shrinks pivots of later, nonsingular KKT matrices below `small`.
@@ -913,7 +933,7 @@ extern "C"
             smf::Control ffc = fresh;
             ffc.slack_elimination = smf::SlackElimination::Off;
             session.set_control(ffc);
-            const smf::IpmFactorStatus retried = session.factor(ak->mat.values);
+            const smf::IpmFactorStatus retried = session.factor(values);
             if (retried == smf::IpmFactorStatus::Ok || retried == smf::IpmFactorStatus::Singular)
             {
                 status = retried;
@@ -924,7 +944,7 @@ extern "C"
             {
                 session.set_control(ak->ctrl);
                 session.set_user_scale(scale);
-                status = session.factor(ak->mat.values);
+                status = session.factor(values);
             }
         }
         const bool aborted = status == smf::IpmFactorStatus::WrongInertia;
@@ -988,14 +1008,16 @@ extern "C"
         // ra=tried/adopted/reverted: the session's re-analysis counts, tried
         // and adopted including this factorization, reverted as of its start,
         // so adopted > reverted exactly when it ran on a re-analysed order
-        // (a probation factor that is then reverted included).
+        // (a probation factor that is then reverted included). ro: the same for
+        // the matching ordering (IpmControl::rescue_ordering), reverts as of
+        // its end.
         if (g_stats.trace)
         {
             const smf::IpmStats& ist = session.stats();
             std::fprintf(stderr,
                          "[smf_ma97] factor %ld: corr=%d delays=%d static=%d pos=%d neg=%d zero=%d L=%lld t=%.6f "
                          "scaling=%d scale=%s u=%.1e ordering=%d(req %d) nemin=%d two=%d abort=%d flops=%.6e "
-                         "skipped=%.6e work=%.2f(prev %.2f) ra=%d/%d/%d\n",
+                         "skipped=%.6e work=%.2f(prev %.2f) ra=%d/%d/%d ro=%d/%d/%d\n",
                          state.last_factor_id, state.last_call_was_factor ? 1 : 0, si.delayed_pivots,
                          si.static_pivots, num_pos, num_neg,
                          num_zero, static_cast<long long>(si.actual_factor_entries),
@@ -1008,7 +1030,8 @@ extern "C"
                          si.two_by_two_pivots,
                          aborted ? 1 : 0, si.actual_flops, aborted ? si.aborted_flops_skipped : 0.0,
                          state.cascade.last_work_ratio, work_ratio_before,
-                         ist.reanalyses_tried, ist.reanalyses_adopted, reverted_before);
+                         ist.reanalyses_tried, ist.reanalyses_adopted, reverted_before,
+                         ist.orderings_tried, ist.orderings_adopted, ist.orderings_reverted);
         }
         state.last_call_was_factor = true;
 

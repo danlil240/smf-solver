@@ -677,6 +677,34 @@ TEST(ThreadPlan, UntiledBlasFrontsShareThePath) {
     }
 }
 
+// Untiled fronts of middle size share the path up to kMidBlasThreads: a chain
+// of them over two light subtrees takes 4 threads of 8 (the candidates are
+// powers of two), where fronts priced as serial leave it at 1 and fronts
+// priced as work / T take all 8.
+TEST(ThreadPlan, MiddleUntiledFrontsShareThePathUpToTheirCap) {
+    int picked[3] = {};
+    const std::uint8_t kinds[] = {std::uint8_t{0}, kSplitMidBlas, kSplitBlas};
+    for (int i = 0; i < 3; ++i) {
+        Synth t;
+        Int top = -1;
+        for (int k = 0; k < 6; ++k) top = t.add_kind(top, 1.5e10, kinds[i]);
+        binary(t, top, 5, 3e7, 1e4);
+        binary(t, top, 5, 3e7, 1e4);
+        const TreeView v = t.view();
+        for (const auto &k : factor_plan_terms(v, 8)) {
+            if (k.threads == 1) continue;
+            EXPECT_EQ(k.split_top_fronts, 0u) << "T " << k.threads;
+            const int by = i == 0 ? 1 : i == 1 ? std::min(k.threads, kMidBlasThreads) : k.threads;
+            EXPECT_GE(k.cp_top, 9e10 / by * (1.0 - 1e-12)) << "kind " << i << ", T " << k.threads;
+            EXPECT_LE(k.cp_top, 9e10 / by + 1e8) << "kind " << i << ", T " << k.threads;
+        }
+        picked[i] = plan_threads(v, 8, ThreadCosts{}).threads;
+    }
+    EXPECT_EQ(picked[0], 1);
+    EXPECT_EQ(picked[1], 4);
+    EXPECT_EQ(picked[2], 8);
+}
+
 // A root-heavy indefinite matrix: 64 independent 2D Laplacian blocks (20 x
 // 20 grid each), every block coupled to a dense 1100 x 1100 block that the
 // ordering puts last, so the tree is many light subtrees under one root
@@ -774,6 +802,42 @@ TEST(ThreadPlan, BlasPricingFollowsBlasThreads)
         }
         const int want = blas_threads ? blas_pick : serial_pick;
         EXPECT_EQ(i.threads_used, want) << "deterministic " << det;
+    }
+}
+
+// The marks of untiled fronts by their rows (here realized sizes, one for
+// every front): none below kMidBlasMinFront, one with a cap below
+// kTopBlasMinFront, and no such mark without BLAS threads (deterministic
+// mode) or on tiled fronts.
+TEST(ThreadPlan, UntiledFrontsAreMarkedBySize) {
+    const CscLower A = laplacian_2d(30);
+    Control ctrl;
+    ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+    Solver solver;
+    Info info;
+    auto ak = solver.analyse(A, ctrl, info);
+    ASSERT_NE(ak.get(), nullptr);
+    std::vector<Int> parent;
+    std::vector<double> work;
+    std::vector<std::uint8_t> split;
+    const std::size_t ns = ak->supernodes.size();
+    const std::pair<Int, std::uint8_t> want[] = {{kMidBlasMinFront - 1, std::uint8_t{0}},
+                                                 {kMidBlasMinFront, kSplitMidBlas},
+                                                 {kTopBlasMinFront - 1, kSplitMidBlas},
+                                                 {kTopBlasMinFront, kSplitBlas}};
+    for (const auto &[rows, kind] : want) {
+        const std::vector<Int> r(ns, rows), p(ns, 8);
+        FrontCostModel fc;
+        fc.realized_rows = r;
+        fc.realized_pivots = p;
+        const auto all = [&](bool tiles_on, bool blas_parallel, std::uint8_t mark) {
+            tree_view(*ak, tiles_on, blas_parallel, parent, work, split, 256, fc);
+            return split.size() == ns &&
+                   std::all_of(split.begin(), split.end(), [&](std::uint8_t x) { return x == mark; });
+        };
+        EXPECT_TRUE(all(false, true, kind)) << rows << " rows";
+        EXPECT_TRUE(all(false, false, std::uint8_t{0})) << rows << " rows, BLAS on one thread";
+        EXPECT_TRUE(all(true, true, kSplitTiles)) << rows << " rows, tiled";
     }
 }
 

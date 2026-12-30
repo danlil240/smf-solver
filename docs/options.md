@@ -22,7 +22,7 @@ How to turn it on:
 | IPOPT plugin | environment `SMF_PIVOTING=static`, read once per process (`threshold` or unset: the default) |
 | Benchmark harness | `SMF_PIVOTING=static` (or `SMF_BENCH_PIVOTING`) on every track |
 
-The library itself reads no environment variables. Only the plugin and the harness do. Fast-mode benchmark results are reported apart from the headline numbers.
+Apart from switches for tests and traces, the library itself reads one environment variable, `SMF_KERNEL_ISA` ([building.md](building.md)). The others are for the plugin and the harness. Fast-mode benchmark results are reported apart from the headline numbers.
 
 ## Accuracy check of full solves
 
@@ -66,7 +66,9 @@ Use it together with `SMF_SLACK_ELIM=auto`. On 27 held-out runs of five robotics
 
 `IpmControl::rescue_scaling` (C++; on in the IPOPT plugin unless `SMF_IPM_RESCALE=off`, off in the library) gives a caller that raises `pivot_u` above the first value of a history the equilibration scaling too, and tries a factorization stopped by `cascade_stop_ratio` once more with it. It does not depend on `refine`.
 
-`IpmControl::search_on_demand` (C++; on in the IPOPT plugin unless `SMF_PIVOT_SEARCH=always`, off in the library) keeps the search for better pivots (`pivot_search_growth`) to the factorizations that the caller does not check itself: the first ones, until the caller is seen to refine its solves, the one after a factor the caller did not solve with, and all later ones once it raised `pivot_u`. In the IPOPT plugin, `SMF_PIVOT_SEARCH=always` searches in every factorization and `SMF_PIVOT_SEARCH=off` in none (`pivot_search_growth = 0`). More in the [IPOPT guide](ipopt.md#weak-pivots).
+`IpmControl::search_on_demand` (C++; on in the IPOPT plugin unless `SMF_PIVOT_SEARCH=always`, off in the library) keeps the search for better pivots (`pivot_search_growth`) to the factorizations that the caller does not check itself: the first ones, until the caller is seen to refine its solves, the one after a factor the caller did not solve with, all later ones once it raised `pivot_u`, and all on an ordering that `rescue_ordering` adopted. In the IPOPT plugin, `SMF_PIVOT_SEARCH=always` searches in every factorization and `SMF_PIVOT_SEARCH=off` in none (`pivot_search_growth = 0`). More in the [IPOPT guide](ipopt.md#weak-pivots).
+
+`IpmControl::rescue_ordering` (C++; on in the IPOPT plugin unless `SMF_IPM_REORDER=off`, off in the library) lets an `IpmSession` replace the ordering when delayed pivots make it dear. The analysis picks between the fill-reducing and the matching ordering by predicted flops, and a prediction does not see delays. Once a factorization does `rescue_ordering_work` (4) times the predicted work and the average so far is `rescue_ordering_mean` (2) times the predicted flops, the next one is analysed with the matching ordering, which is adopted if its flops are at most `rescue_ordering_flops` (0.8) of that average. If its first factor delays more pivots than before, the old ordering comes back.
 
 ## Analysis cache for repeated solves
 

@@ -561,6 +561,40 @@ TEST(ScaleOnDelay, WorkLimitOnParallelSubtrees) {
     }
 }
 
+// The threads add their work to the shared total in batches. The total still
+// decides exactly: a limit equal to the work lets the factorization finish,
+// one less stops it, at every thread count.
+TEST(ScaleOnDelay, WorkLimitIsExactOnThreads) {
+    const CscLower A = kkt(100, 200, 4.1, 0.0);
+    for (const int threads : {2, 4, 8}) {
+        Control ctrl = base_control();
+        ctrl.scale_on_delay_ratio = -1.0;
+        ctrl.num_threads = threads;
+        ctrl.auto_threads = false;  // small test trees
+        Solver s;
+        Info ia;
+        auto ak = s.analyse(A, ctrl, ia);
+        ASSERT_NE(ak.get(), nullptr);
+        NumericWorkspace ws;
+        FactorKeep f_ref;
+        Info i_ref;
+        ASSERT_EQ(factor_indef(*ak, A, ctrl, i_ref, f_ref, ws), FactorStatus::Success);
+        ASSERT_GT(i_ref.parallel_subtrees, 1) << "premise: the subtree engine ran";
+        const double work = i_ref.front_work;
+        for (int repeat = 0; repeat < 5; ++repeat) {
+            FactorKeep f_at, f_below;
+            Info i_at, i_below;
+            ASSERT_EQ(factor_indef(*ak, A, ctrl, i_at, f_at, ws, work), FactorStatus::Success) << threads;
+            EXPECT_EQ(i_at.front_work, work);
+            EXPECT_EQ(factor_indef(*ak, A, ctrl, i_below, f_below, ws, work - 1.0),
+                      FactorStatus::MaxPivotDelays)
+                << threads;
+            EXPECT_GT(i_below.front_work, work - 1.0);
+            EXPECT_TRUE(f_below.factor_values.empty());
+        }
+    }
+}
+
 // Deterministic mode: the trigger decision, and the solution, are the same
 // at every thread count, the subtree engine running at 2 and 4.
 TEST(ScaleOnDelay, DeterministicAcrossThreadCounts) {

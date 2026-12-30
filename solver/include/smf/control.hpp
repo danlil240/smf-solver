@@ -660,7 +660,8 @@ struct Control {
     // subtrees (the larger of the heaviest subtree and their work / T), then
     // the top part (the larger of its heaviest path, fronts run as tile
     // tasks and untiled fronts of 1024 rows and more (their BLAS on the
-    // threads) counting 1/T, and its work, whose tile-split share speeds up to
+    // threads) counting 1/T, untiled ones from 512 rows 1/min(T, 3), and its
+    // work, whose tile-split share speeds up to
     // thread_split_scaling_cap threads only), plus thread_cost_per_thread per
     // thread, thread_cost_per_top_front per top-part front and
     // thread_cost_per_split_front_thread per split front and thread;
@@ -838,7 +839,9 @@ struct Control {
     // factorization (FactorKeep::dinv), several right-hand sides of a serial
     // solve interleaved row by row, and every serial solve
     // of a factor of small fronts only (FactorKeep::solve_small_fronts) on
-    // those kernels, one right-hand side in place. Off: the front kernels of
+    // those kernels, one right-hand side in place. One right-hand side of any
+    // other indefinite factor takes the kernels of solve_kernels.hpp, on one
+    // thread or as one task graph (parallel/tree_solve.hpp). Off: the front kernels of
     // solve_forward / solve_backward as before. On the trajectory KKTs (949
     // fronts of 2-4 pivots) IPOPT's solve time drops 12 -> 4 ms.
     bool           small_solve_kernels           = true;

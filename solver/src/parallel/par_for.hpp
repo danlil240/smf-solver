@@ -17,23 +17,28 @@
 
 namespace smf {
 
-// fn(tid, begin, end) over [0, n) in `threads` contiguous ranges (range t is
-// [n t / threads, n (t + 1) / threads)) on ws's pool. threads <= 1 or n <
-// min_n: fn(0, 0, n) on the caller.
-template <class F>
-void parallel_ranges(NumericWorkspace &ws, int threads, std::size_t n, std::size_t min_n, F &&fn) {
-  if (threads <= 1 || n < min_n || n < static_cast<std::size_t>(threads)) {
-    fn(0, std::size_t{0}, n);
-    return;
-  }
-  const std::size_t T = static_cast<std::size_t>(threads);
+// fn(tid, begin, end) over [0, n) in one contiguous range per thread of the
+// pool: range t of T is [n t / T, n (t + 1) / T).
+template <class F> void parallel_ranges(SolvePool &pool, std::size_t n, F &&fn) {
+  const std::size_t T = static_cast<std::size_t>(pool.size());
   const auto job_fn = [&](int tid) {
     const std::size_t t = static_cast<std::size_t>(tid);
     fn(tid, n * t / T, n * (t + 1) / T);
   };
   BlasIdleScope idle;
   const std::function<void(int)> job(std::cref(job_fn));
-  ws.ensure_pool(threads).run(job, /*workers_count_blas=*/false);
+  pool.run(job, /*workers_count_blas=*/false);
+}
+
+// The same on ws's pool with `threads` threads, which it may have to start
+// (std::system_error when the system refuses one). threads <= 1 or n < min_n:
+// fn(0, 0, n) on the caller.
+template <class F>
+void parallel_ranges(NumericWorkspace &ws, int threads, std::size_t n, std::size_t min_n, F &&fn) {
+  if (threads <= 1 || n < min_n || n < static_cast<std::size_t>(threads))
+    fn(0, std::size_t{0}, n);
+  else
+    parallel_ranges(ws.ensure_pool(threads), n, fn);
 }
 
 // Column boundaries splitting a CSC pattern's columns into `parts` ranges of
