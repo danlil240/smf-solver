@@ -10,6 +10,19 @@ These are prebuilt wheels of [smf](https://github.com/danlil240/smf-solver), a C
 pip install smf-solver
 ```
 
+There are wheels for these systems, and pip picks the one that fits:
+
+| System | Wheel | BLAS |
+|---|---|---|
+| Linux x86-64 and ARM, glibc 2.27 or later | `manylinux_2_27`, `manylinux_2_28` | OpenBLAS |
+| Linux x86-64 and ARM, glibc 2.17 to 2.26 | `manylinux2014` | OpenBLAS |
+| macOS 14 or later, Apple silicon | `macosx_14_0_arm64` | Accelerate |
+| macOS 11 to 13, Apple silicon | `macosx_11_0_arm64` | OpenBLAS |
+| macOS 11 or later, Intel | `macosx_11_0_x86_64` | OpenBLAS |
+| Windows x86-64 | `win_amd64` | OpenBLAS |
+
+The Linux wheels for x86-64 need a processor with AVX2 and FMA (Intel since Haswell, 2013; AMD since Excavator, 2015).
+
 ## Usage with `CasADi`
 
 With stock PyPI `casadi` wheels (uses `libsmf_ma97` via IPOPT's `hsllib` loader — no HSL license required):

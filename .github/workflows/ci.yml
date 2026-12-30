@@ -244,6 +244,7 @@ jobs:
             -DSMF_BUILD_C_API=ON \
             -DSMF_BUILD_MA97_PLUGIN=ON \
             -DSMF_BUILD_TESTS=ON \
+            -DSMF_BUILD_BATCH=ON \
             -DSMF_BUILD_BENCHMARKS=OFF
           cmake --build build -j
 

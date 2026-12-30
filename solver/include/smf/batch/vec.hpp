@@ -7,9 +7,9 @@
 // depend on how many lanes there are. sin, cos, tan, atan, atan2, exp and log run in all lanes at once; the others call
 // the C++ library once per lane.
 
-#include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <type_traits>
 
@@ -159,6 +159,13 @@ namespace detail {
 inline constexpr std::uint64_t kMantissaBits = 0x000FFFFFFFFFFFFFull, kOneBits = 0x3FF0000000000000ull;
 inline constexpr std::uint64_t kTwo52Bits = 0x4330000000000000ull; // 2^52: a small whole number can be or-ed into it
 inline constexpr double kTwo52 = 4503599627370496.0, kShift = 6755399441055744.0 /* 1.5 * 2^52 */;
+/// std::bit_cast, which libstdc++ has only since GCC 11.
+template <class To, class From> SMF_BATCH_INLINE To bit_cast(const From &from) {
+    static_assert(sizeof(To) == sizeof(From));
+    To to;
+    std::memcpy(&to, &from, sizeof(To));
+    return to;
+}
 } // namespace detail
 
 template <> struct Mask<1> {
@@ -202,14 +209,14 @@ template <> struct Vec<1> {
     friend SMF_BATCH_INLINE Vec copysign(Vec x, Vec y) { return std::copysign(x.a, y.a); }
     friend SMF_BATCH_INLINE Vec select(Mask<1> m, Vec x, Vec y) { return m.a ? x : y; }
     friend SMF_BATCH_INLINE Vec mantissa(Vec x) {
-        return std::bit_cast<double>((std::bit_cast<std::uint64_t>(x.a) & detail::kMantissaBits) | detail::kOneBits);
+        return detail::bit_cast<double>((detail::bit_cast<std::uint64_t>(x.a) & detail::kMantissaBits) | detail::kOneBits);
     }
     friend SMF_BATCH_INLINE Vec exponent(Vec x) {
-        return std::bit_cast<double>((std::bit_cast<std::uint64_t>(x.a) >> 52) | detail::kTwo52Bits) -
+        return detail::bit_cast<double>((detail::bit_cast<std::uint64_t>(x.a) >> 52) | detail::kTwo52Bits) -
                (detail::kTwo52 + 1023.0);
     }
     friend SMF_BATCH_INLINE Vec exp2_int(Vec n) {
-        return std::bit_cast<double>(std::bit_cast<std::uint64_t>(n.a + (detail::kTwo52 + 1023.0)) << 52);
+        return detail::bit_cast<double>(detail::bit_cast<std::uint64_t>(n.a + (detail::kTwo52 + 1023.0)) << 52);
     }
 };
 

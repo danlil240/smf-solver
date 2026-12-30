@@ -35,7 +35,7 @@ How much you gain depends on your problem: the more of IPOPT's time goes into fa
 
 ## Installing
 
-- **CasADi:** as above. Wheels cover Linux (x86-64 and ARM), macOS 14 or later on Apple silicon, and Windows, for Python 3.9 and later.
+- **CasADi:** as above. Wheels cover Linux (x86-64 and ARM, glibc 2.17 or later), macOS 11 or later (Apple silicon and Intel), and Windows, for Python 3.9 and later.
 - **cyipopt:** install cyipopt from conda-forge and `smf-solver` with pip in the same environment, then pass each item of `smf_solver.ipopt_options(native=False)` to `add_option`. See [`packaging/python/`](packaging/python/).
 - **Julia (`JuMP` / `Ipopt.jl`, Julia ≥ 1.11, 18 platforms):**
 
