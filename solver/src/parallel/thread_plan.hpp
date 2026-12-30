@@ -79,17 +79,19 @@ inline constexpr std::uint8_t kSplitTiles = 1;
 inline constexpr std::uint8_t kSplitBlas = 2;
 // Untiled fronts from this many rows count as BLAS-parallel (kSplitBlas):
 // c-big, ncvxqp1/3, TSOPF_FS_b300_c2 ipopt then run on 8 threads, 0.91-0.98x
-// wall at 8T. Smaller ones do not repay 8 threads: cops_elec_200 ipopt, one
-// 600-row root front, factors in 25 ms on 1 thread and 29 ms on 8 (12900K).
+// wall at 8T. Smaller ones: kSplitMidBlas.
 inline constexpr int kTopBlasMinFront = 1024;
 // TreeView::split: the same for a front of kMidBlasMinFront to
 // kTopBlasMinFront - 1 rows, which speeds up on a few threads only: on the
 // heaviest top path it counts work / min(T, kMidBlasThreads). Counted as
-// serial, a chain of them keeps the plan at 1 or 2 threads
-// (pglib_opf_case4661_sdet, fronts of 628 to 688 rows: 13.5 ms per
-// factorization on 2 threads, 8.2 ms on 4); counted as work / T it goes to 8,
-// which are no faster (9.1 ms) and take twice as long as 4 when other
-// programs use the cores.
+// serial, a chain of them keeps the plan at 1 or 2 threads; counted as
+// work / T it goes to 8. With 8 threads allowed, pglib_opf_case4661_sdet
+// (fronts of 628 to 688 rows) factors in 0.60-0.64x the time with 4 planned
+// instead of 2; 8 planned are no faster than 4, and took twice as long next to
+// a second run on the same cores. One such front alone at the root gains
+// little: cops_elec_200 ipopt (600 rows) takes 4.9 ms with one thread allowed,
+// and with 8 allowed 2.5 ms with one tree thread planned (its panel updates
+// then run on a team of the 8, Control::front_team_min_work), 2.4 ms with 4.
 inline constexpr std::uint8_t kSplitMidBlas = 3;
 inline constexpr int kMidBlasMinFront = 512;
 inline constexpr int kMidBlasThreads = 3;
