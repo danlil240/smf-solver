@@ -91,6 +91,7 @@ private:
     static constexpr double kEpsilon = std::numeric_limits<double>::epsilon(), kTiny = 1e-300;
     static constexpr double kAcceptable = 1e-6;
     static constexpr int kAcceptableCount = 15;
+    static constexpr int kCopies = 4; ///< of one problem in a race, with the first. Own value
 
     // ---------------------------------------------------------------- state
     enum class Phase {
@@ -216,6 +217,7 @@ private:
     Work *work_ = nullptr;
     std::vector<char> solved_;
     std::vector<int> starts_, tries_, again_;
+    std::vector<int> copies_; ///< since the last try began
 
     // ---------------------------------------------------------------- access
     static SMF_BATCH_INLINE T get(const Array &a, int k) { return T::load(a.data() + static_cast<std::size_t>(k) * W); }

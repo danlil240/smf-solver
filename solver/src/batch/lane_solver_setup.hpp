@@ -66,6 +66,7 @@ template <int W> void LaneSolver<W>::run(Work &todo) {
     solved_.assign(problems, 0);
     tries_.assign(problems, 0);
     starts_.assign(problems, 0);
+    copies_.assign(problems, 0);
     again_.clear();
     for (Lane &l : lanes_) l = Lane();
     for (int w = 0; w < std::min(W, todo.lanes_per_worker); ++w) take(w);
@@ -108,9 +109,11 @@ template <int W> void LaneSolver<W>::take(int w) {
     if (problem < 0) return;
     start(w, problem);
     ++tries_[static_cast<std::size_t>(problem)];
+    copies_[static_cast<std::size_t>(problem)] = 1;
 }
 
-/// Idle lane w joins the problem that has used the most iterations, if that is more than usual.
+/// Idle lane w joins the problem that has used the most iterations, if that is more than usual. Copies that have failed
+/// count too: on a problem without a solution, new ones would replace them forever.
 template <int W> void LaneSolver<W>::race(int w) {
     const long solved = work_->solved.load(std::memory_order_relaxed);
     if (solved < 4) return;
@@ -119,15 +122,15 @@ template <int W> void LaneSolver<W>::race(int w) {
     int best = -1, most = 0;
     for (const Lane &l : lanes_) {
         if (l.phase == Phase::Empty || l.cancelled) continue;
-        const auto copies = std::count_if(
-            lanes_, lanes_ + W, [&](const Lane &o) { return o.phase != Phase::Empty && o.problem == l.problem; });
-        if (copies < 4 && l.result.iterations > 2.0 * usual && l.result.iterations > most) {
+        if (copies_[static_cast<std::size_t>(l.problem)] < kCopies && l.result.iterations > 2.0 * usual &&
+            l.result.iterations > most) {
             most = l.result.iterations;
             best = l.problem;
         }
     }
     if (best < 0) return;
     start(w, best);
+    ++copies_[static_cast<std::size_t>(best)];
     ++stats.races;
 }
 
