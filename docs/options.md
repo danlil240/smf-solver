@@ -66,7 +66,7 @@ Use it together with `SMF_SLACK_ELIM=auto`. On 27 held-out runs of five robotics
 
 `IpmControl::rescue_scaling` (C++; on in the IPOPT plugin unless `SMF_IPM_RESCALE=off`, off in the library) gives a caller that raises `pivot_u` above the first value of a history the equilibration scaling too, and tries a factorization stopped by `cascade_stop_ratio` once more with it. It does not depend on `refine`.
 
-`IpmControl::search_on_demand` (C++; on in the IPOPT plugin unless `SMF_PIVOT_SEARCH=always`, off in the library) keeps the search for better pivots (`pivot_search_growth`) to the factorizations that the caller does not check itself: the first ones, until the caller is seen to refine its solves, the one after a factor the caller did not solve with, and all later ones once it raised `pivot_u`.
+`IpmControl::search_on_demand` (C++; on in the IPOPT plugin unless `SMF_PIVOT_SEARCH=always`, off in the library) keeps the search for better pivots (`pivot_search_growth`) to the factorizations that the caller does not check itself: the first ones, until the caller is seen to refine its solves, the one after a factor the caller did not solve with, and all later ones once it raised `pivot_u`. In the IPOPT plugin, `SMF_PIVOT_SEARCH=always` searches in every factorization and `SMF_PIVOT_SEARCH=off` in none (`pivot_search_growth = 0`). More in the [IPOPT guide](ipopt.md#weak-pivots).
 
 ## Analysis cache for repeated solves
 
