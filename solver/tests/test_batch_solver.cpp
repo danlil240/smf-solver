@@ -469,6 +469,27 @@ TEST(BatchSolver, Trajectories) {
     EXPECT_LE(t.evaluate + t.assemble + t.factor + t.solve + t.line_search + t.other, 1.01 * t.seconds);
 }
 
+TEST(BatchSolver, RacesForAProblemWithoutASolutionEnd) {
+    // The last vehicle would have to go faster than it can. Its copies in idle lanes fail as well, one after the other.
+    std::vector<Data> d = vehicles(24);
+    for (std::vector<double> *end : {&d.back().x_lower, &d.back().x_upper}) (*end)[5 * kSteps] = 13.0;
+    for (const int lanes : {2, 4, 8})
+        for (const int attempts : {1, 2}) {
+            SCOPED_TRACE(std::to_string(lanes) + " lanes, " + std::to_string(attempts) + " attempts");
+            Options o;
+            o.lanes = lanes;
+            o.attempts = attempts;
+            o.max_seconds = 10.0; // so that a race without end fails here and does not hang
+            BatchSolver solver(vehicle(), d[0], o);
+            const std::vector<Result> r = solver.solve(problems(d));
+            for (std::size_t i = 0; i + 1 < d.size(); ++i) EXPECT_TRUE(r[i].ok());
+            EXPECT_EQ(std::string(to_string(r.back().status)), std::string(to_string(Status::Infeasible)));
+            EXPECT_GT(solver.stats().races, 0);
+            EXPECT_LE(solver.stats().races, 3 * attempts); // no other vehicle is slow
+            EXPECT_LE(r.back().starts, 4 * attempts);
+        }
+}
+
 TEST(BatchSolver, ResultsDoNotDependOnTheBatch) {
     const std::vector<Data> d = vehicles(30);
     Options o;
