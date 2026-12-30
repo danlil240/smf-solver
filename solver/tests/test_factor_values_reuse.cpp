@@ -150,6 +150,21 @@ void run_sequence(Control ctrl, const char *name) {
         // for them, not all.
         EXPECT_GT(r1.mapped_fronts, 0);
         EXPECT_GT(r2.mapped_fronts, r1.mapped_fronts);
+        // At 1 thread every small front takes them, those that received
+        // delayed columns (more rows than the analysis gave them) included.
+        int small = 0, delayed_into = 0;
+        for (std::size_t sn = 0; sn < r1.nodes.size(); ++sn) {
+            const std::size_t rows = r1.nodes[sn].rows.size();
+            if (r1.nodes[sn].pivots == 0 || rows > 32) continue;
+            ++small;
+            delayed_into += rows > ak->front_rows(static_cast<Int>(sn)).size();
+        }
+        std::printf("[FactorValuesReuse] %s: V1 %d mapped fronts, %d small ones with pivots, %d with delayed columns\n",
+                    name, r1.mapped_fronts, small, delayed_into);
+        EXPECT_GT(delayed_into, 0) << "premise: delayed columns reach small fronts";
+        if (ctrl.num_threads == 1) {
+            EXPECT_GE(r1.mapped_fronts, small);
+        }
     }
     // Whatever a front leaves unwritten keeps the poison; none of it may be
     // read before it is written.
