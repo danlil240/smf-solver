@@ -715,6 +715,19 @@ void factor_and_check(IpmSession &s, const CscLower &A) {
     EXPECT_LE(omega_of(A, x), 1e-8);
 }
 
+// As IPOPT does it: a solve, and one more for the residual.
+void solve_and_refine(IpmSession &s, const CscLower &A) {
+    std::vector<double> r = rhs_ones(A), x = r;
+    ASSERT_EQ(s.solve(x.data(), static_cast<int>(A.n), 1), 0);
+    for (Int j = 0; j < A.n; ++j)
+        for (Int q = A.col_ptr[j]; q < A.col_ptr[j + 1]; ++q) {
+            const Int i = A.row_idx[q];
+            r[static_cast<std::size_t>(i)] -= A.values[q] * x[static_cast<std::size_t>(j)];
+            if (i != j) r[static_cast<std::size_t>(j)] -= A.values[q] * x[static_cast<std::size_t>(i)];
+        }
+    ASSERT_EQ(s.solve(r.data(), static_cast<int>(A.n), 1), 0);
+}
+
 // A cascade on the kept ordering: the next factorization has the matching
 // ordering, and so have all later ones.
 TEST(RescueOrdering, ACascadeGetsTheMatchingOrdering) {
@@ -756,6 +769,75 @@ TEST(RescueOrdering, ACascadeGetsTheMatchingOrdering) {
     factor_and_check(s, A);
     EXPECT_EQ(s.analysis_keep(), adopted);
     EXPECT_EQ(s.stats().orderings_tried, 0);
+}
+
+// The adopted ordering has each state next to its constraint, and IPOPT's
+// threshold takes the state's diagonal, 4e4 times smaller, alone. The search
+// for better pivots stays on there although the caller refines its solves.
+TEST(RescueOrdering, TheAdoptedOrderingKeepsThePivotSearch) {
+    const CscLower A = control_kkt(80, 4.1, 1e-9), B = control_kkt(80, 4.1, 1e-4);
+    Control c = session_control();
+    c.pivot_u = 1e-8;
+    Control never = c;
+    never.pivot_search_growth = 0.0;
+    IpmControl on_demand = reordering();
+    on_demand.search_on_demand = true;
+    IpmSession s, always, off;
+    ASSERT_EQ(s.analyse(A, {}, c, on_demand), ErrorCode::Success);
+    ASSERT_EQ(always.analyse(A, {}, c, reordering()), ErrorCode::Success);
+    ASSERT_EQ(off.analyse(A, {}, never, on_demand), ErrorCode::Success);
+    const auto run = [&](int k, const CscLower &K) {
+        for (IpmSession *t : {&s, &always, &off}) {
+            ASSERT_EQ(t->factor(K.values), IpmFactorStatus::Ok);
+            EXPECT_EQ(t->info().num_negative, K.n / 2);
+            solve_and_refine(*t, K);
+        }
+        EXPECT_EQ(s.stats().searched, k);
+        EXPECT_EQ(off.stats().searched, 0); // switched off stays off
+        const std::vector<double> with = factor_by_steps(always.factor_keep());
+        EXPECT_EQ(factor_by_steps(s.factor_keep()), with) << k;
+        if (&K == &B) {
+            EXPECT_NE(factor_by_steps(off.factor_keep()), with) << k; // there are weak pivots
+        }
+    };
+    run(1, A);
+    for (int k = 2; k <= 8; ++k) run(k, B);
+    for (IpmSession *t : {&s, &always, &off}) {
+        ASSERT_EQ(t->stats().orderings_adopted, 1);
+        ASSERT_EQ(t->stats().orderings_reverted, 0);
+        ASSERT_EQ(t->info().ordering_used, static_cast<int>(OrderingMethod::Matching));
+    }
+    // A new history on this analysis, as from the plugin's cache.
+    for (IpmSession *t : {&s, &always, &off}) ASSERT_TRUE(t->restart(t == &off ? never : c));
+    for (int k = 1; k <= 6; ++k) run(k, B);
+    // A new analysis, and nothing is delayed: only the first factorizations
+    // search.
+    const CscLower easy = easy_control_kkt(A);
+    ASSERT_EQ(s.analyse(easy, {}, c, on_demand), ErrorCode::Success);
+    for (int k = 0; k < 6; ++k) {
+        ASSERT_EQ(s.factor(easy.values), IpmFactorStatus::Ok);
+        solve_and_refine(s, easy);
+    }
+    EXPECT_EQ(s.stats().orderings_tried, 0);
+    EXPECT_EQ(s.stats().searched, 2);
+}
+
+// The matching ordering from the start: nothing was adopted, the search ends.
+TEST(RescueOrdering, TheAnalysisOwnMatchingOrderingDoesNotKeepThePivotSearch) {
+    const CscLower B = control_kkt(80, 4.1, 1e-4);
+    Control c = session_control();
+    c.pivot_u = 1e-8;
+    c.ordering = OrderingMethod::Matching;
+    IpmControl ipm = reordering();
+    ipm.search_on_demand = true;
+    IpmSession s;
+    ASSERT_EQ(s.analyse(B, {}, c, ipm), ErrorCode::Success);
+    for (int k = 0; k < 6; ++k) {
+        ASSERT_EQ(s.factor(B.values), IpmFactorStatus::Ok);
+        ASSERT_EQ(s.info().ordering_used, static_cast<int>(OrderingMethod::Matching));
+        solve_and_refine(s, B);
+    }
+    EXPECT_EQ(s.stats().searched, 2);
 }
 
 // Dearer than what was done so far: the kept ordering stays, and the same
@@ -802,7 +884,8 @@ TEST(RescueOrdering, AShortCascadeChangesNothing) {
     EXPECT_EQ(s.stats().orderings_tried, 0);
 }
 
-// The adopted ordering delays more than the one it replaced did: back, for good.
+// The adopted ordering delays more than the one it replaced did: back, for
+// good, and the pivot search with it to the factorizations that need it.
 TEST(RescueOrdering, RevertsWhenDelaysGrow) {
     // Without scaling this delays on any ordering; with a dominant diagonal
     // nothing does.
@@ -817,12 +900,14 @@ TEST(RescueOrdering, RevertsWhenDelaysGrow) {
     ipm.rescue_ordering_work = 0.0;
     ipm.rescue_ordering_mean = 0.0;
     ipm.rescue_ordering_flops = kInf;
+    ipm.search_on_demand = true;
     IpmSession s;
     ASSERT_EQ(s.analyse(A, A.values, session_control(), ipm), ErrorCode::Success);
     ASSERT_TRUE(s.analysis_keep()->matching_rejected);
     ASSERT_EQ(s.factor(easy.values), IpmFactorStatus::Ok);
     const AnalysisKeep *kept = s.analysis_keep();
     ASSERT_EQ(s.info().delayed_pivots, 0);
+    solve_and_refine(s, easy);
 
     ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
     EXPECT_EQ(s.info().num_negative, m);
@@ -833,15 +918,16 @@ TEST(RescueOrdering, RevertsWhenDelaysGrow) {
     EXPECT_EQ(s.stats().orderings_adopted, 1);
     EXPECT_EQ(s.stats().orderings_reverted, 1);
     // The factor that was judged still solves.
-    std::vector<double> x = rhs_ones(A);
-    EXPECT_EQ(s.solve(x.data(), static_cast<int>(A.n), 1), 0);
+    solve_and_refine(s, A);
 
     for (const CscLower *B : std::initializer_list<const CscLower *>{&easy, &A, &easy}) {
         ASSERT_EQ(s.factor(B->values), IpmFactorStatus::Ok);
         EXPECT_EQ(s.info().num_negative, m);
         EXPECT_EQ(s.analysis_keep(), kept);
         EXPECT_EQ(s.factor_keep().analysis, kept);
+        solve_and_refine(s, *B);
     }
+    EXPECT_EQ(s.stats().searched, 2);
     EXPECT_EQ(s.stats().orderings_tried, 1);
     EXPECT_EQ(s.stats().orderings_reverted, 1);
     EXPECT_EQ(s.stats().reanalyses_reverted, 0);
