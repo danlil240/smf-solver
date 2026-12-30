@@ -85,7 +85,8 @@ TEST(SolveKernels, ForwardMatchesPlainLoops) {
         want[r] -= static_cast<long double>(entry(F, i, j)) * want[c];
         size[r] += std::abs(entry(F, i, j)) * size[c];
       }
-    std::vector<double> w(static_cast<std::size_t>(F.f) + solve_kernels::kPad);
+    // What an earlier solve left in the scratch does not matter.
+    std::vector<double> w(static_cast<std::size_t>(F.f) + solve_kernels::kPad, std::nan(""));
     const std::vector<double> before = x;
     solve_kernels::forward(F.L.get(), F.p, F.f, F.rows.get(), x.data(), w.data(), solve_kernels::InPlace{x.data()});
     const std::set<Int> own(F.rows.get(), F.rows.get() + F.f);
@@ -120,7 +121,8 @@ TEST(SolveKernels, BackwardMatchesPlainLoops) {
         want[row(j)] -= static_cast<long double>(entry(F, i, j)) * want[row(i)];
         size[row(j)] += std::abs(entry(F, i, j)) * size[row(i)];
       }
-    std::vector<double> w(static_cast<std::size_t>(F.f) + solve_kernels::kPad);
+    // What an earlier solve left in the scratch does not matter.
+    std::vector<double> w(static_cast<std::size_t>(F.f) + solve_kernels::kPad, std::nan(""));
     const std::vector<double> before = x;
     solve_kernels::backward(F.L.get(), F.p, F.f, F.rows.get(), F.dinv.data(), x.data(), w.data(), solve_kernels::InPlace{x.data()});
     const std::set<Int> pivots(F.rows.get(), F.rows.get() + F.p);
