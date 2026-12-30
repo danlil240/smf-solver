@@ -167,7 +167,10 @@ TopScheduler::Task TopScheduler::acquire(int tid) {
     }
     if ((t.job = join_offer(tid)) != nullptr) return t;
     solve_pool_relax();
-    if ((i & 63u) != 0 || std::chrono::steady_clock::now() - since <= spin) continue;
+    if ((i & 63u) != 0) continue;
+    // The thread that runs the next front may be waiting for this core.
+    std::this_thread::yield();
+    if (std::chrono::steady_clock::now() - since <= spin) continue;
     std::unique_lock<std::mutex> lk(mtx_);
     // Counted before the last look at the offers, which a front opens before
     // it reads the count: one of the two sees the other. Every other producer

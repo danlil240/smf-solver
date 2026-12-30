@@ -9,7 +9,9 @@
 namespace smf {
 
 namespace {
-// Poll this long before a worker or the caller blocks.
+// Poll this long before a worker or the caller blocks: between the jobs of a
+// held pool and in a factorization, and otherwise.
+constexpr auto kHeldSpin = std::chrono::microseconds(2000);
 constexpr auto kSpin = std::chrono::microseconds(50);
 
 inline void cpu_relax() { solve_pool_relax(); }
@@ -30,19 +32,23 @@ inline void run_share(const std::function<void(int)> &job, int tid) noexcept {
     }
 }
 
-// Spins until ready() or limit() elapses; true when ready() held.
+// Polls until ready() or limit() elapses; true when ready() held. Gives its core
+// away now and then: a thread with nothing to do must not keep the one that all
+// wait for, or another program, off it.
 template <class Pred, class Limit> bool spin_until(Pred ready, Limit limit) {
     const auto t0 = std::chrono::steady_clock::now();
     for (unsigned i = 1;; ++i) {
         if (ready()) return true;
         cpu_relax();
-        if ((i & 255u) == 0 && std::chrono::steady_clock::now() - t0 > limit()) return ready();
+        if ((i & 255u) != 0) continue;
+        std::this_thread::yield();
+        if (std::chrono::steady_clock::now() - t0 > limit()) return ready();
     }
 }
 } // namespace
 
 std::chrono::microseconds pool_spin(int threads) {
-    return threads <= physical_core_count() ? std::chrono::microseconds(2000) : kSpin;
+    return threads <= physical_core_count() ? kHeldSpin : kSpin;
 }
 
 // Waking a sleeping thread costs the waking one a system call of several
