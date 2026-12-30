@@ -14,6 +14,7 @@
 #include "smf/solve_pool.hpp"
 #include "smf/solver.hpp"
 #include "smf/workspace.hpp"
+#include "parallel/tree_solve.hpp"
 #include "solve_kernels.hpp"
 #include <algorithm>
 #include <atomic>
@@ -1675,6 +1676,11 @@ int solve_core(const FactorKeep &fkeep, const Control &ctrl, Info &info,
   case SolveJob::Full: {
     // The threads that this factor's layout has work for.
     const int team = std::min(threads, fkeep.solve_threads);
+    if (ctrl.small_solve_kernels && team > 1 && tree_solve_supported(fkeep, n)) {
+      for (int r = 0; r < nrhs; ++r)
+        tree_solve(fkeep, b + static_cast<std::ptrdiff_t>(r) * ldb, n, team, ws);
+      break;
+    }
     // Serial solves of several right-hand sides, and any serial solve of a
     // factor of small fronts only (one right-hand side there runs in place,
     // without gathering each front): interleaved, each factor entry loaded

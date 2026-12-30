@@ -155,6 +155,7 @@ struct TreeParallelBuffers {
     // topological order). Filled for the first tree-parallel factorization.
     bool places_ok = false;
     std::vector<std::size_t> task_step;  // per task: the fronts of the tasks before it
+    std::vector<Int> task_parent;        // per task: its root's parent as a top step, from top_begin on (-1: none)
     std::vector<LongInt> task_col;       // per task: their columns
     LongInt task_cols = 0;               // the columns of all tasks' fronts,
     LongInt all_cols = 0;                // and of all fronts
@@ -2214,6 +2215,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         places.all_cols += width(static_cast<Int>(si));
       }
       const std::size_t nt = places.top_nodes.size();
+      places.task_parent.clear();
       places.top_parent.assign(nt, -1);
       places.top_step.assign(nt, 0);
       places.step_parent.assign(nt, -1);
@@ -2228,6 +2230,12 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         if (l >= 0)
           places.step_parent[places.top_step[i] - places.top_begin] =
               static_cast<Int>(places.top_step[static_cast<std::size_t>(l)] - places.top_begin);
+      }
+      for (const auto &task : subtrees) {
+        const Int par = keep.supernodes[static_cast<std::size_t>(keep.postorder[task.second])].parent;
+        const Int l = par < 0 ? Int{-1} : local[static_cast<std::size_t>(par)];
+        places.task_parent.push_back(
+            l < 0 ? Int{-1} : static_cast<Int>(places.top_step[static_cast<std::size_t>(l)] - places.top_begin));
       }
       places.places_ok = true;
     }
@@ -2727,8 +2735,15 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
         std::sort(by_entries.begin(), by_entries.end(), [&](std::size_t a, std::size_t b) {
           return task_entries[a] > task_entries[b] || (task_entries[a] == task_entries[b] && a < b);
         });
+        fkeep.solve_subtree_parent.clear();
+        fkeep.solve_subtree_thread.clear();
+        fkeep.solve_max_front = st.max_front;
         for (const std::size_t i : by_entries) {
           const auto first = static_cast<LongInt>(places.task_step[i]);
+          fkeep.solve_subtree_parent.push_back(places.task_parent[i]);
+          // front_pass: 1 + the pass that factored the front.
+          fkeep.solve_subtree_thread.push_back(
+              front_pass[static_cast<std::size_t>(keep.postorder[subtrees[i].second])] - 1);
           fkeep.solve_subtrees.emplace_back(
               first, first + static_cast<LongInt>(subtrees[i].second - subtrees[i].first + 1));
         }

@@ -16,6 +16,22 @@ namespace smf {
 
 class SolvePool;
 
+/// An array of zeros whose memory is only taken where it is written to.
+class ZeroedArray {
+public:
+    /// `n` entries: zeros at the first call and after a change of n, then as
+    /// the caller left them.
+    double *zeros(std::size_t n);
+    double *data() const { return data_.get(); }
+
+private:
+    struct Free {
+        void operator()(double *p) const noexcept;
+    };
+    std::unique_ptr<double[], Free> data_;
+    std::size_t n_ = 0;
+};
+
 struct SolveWorkspace {
     std::vector<double> tmp;
     std::vector<double> slack_r;  ///< slack-pair elimination: the reduced right-hand sides
@@ -38,9 +54,15 @@ struct SolveWorkspace {
         std::vector<double> loc;
         std::vector<double> ext;
         std::vector<double> top;
+        ZeroedArray updates;  ///< tree_solve: all zero between solves
     };
     std::shared_ptr<SolvePool> pool;
     std::vector<ThreadScratch> threads;
+    /// The factorization's threads, when its workspace is at hand
+    /// (IpmSession): tree_solve runs on them, if they are enough, instead of
+    /// on a pool of its own. They are still awake after a factorization, and
+    /// their caches hold the parts of the factor they made.
+    std::shared_ptr<SolvePool> factor_pool;
     /// Many right-hand sides split over threads: each thread solves its
     /// columns in a workspace of its own, on `pool`, or on `column_pool` when
     /// `pool` has another size.

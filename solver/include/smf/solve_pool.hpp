@@ -37,6 +37,13 @@ inline void solve_pool_relax(unsigned i) {
     else solve_pool_relax();
 }
 
+/// Look i (from 1) of a thread that has nothing to do and polls for work. It
+/// gives its core away now and then, for a thread it waits for may need it.
+inline void solve_pool_idle(unsigned i) {
+    if ((i & 255u) == 0) std::this_thread::yield();
+    else solve_pool_relax();
+}
+
 /// How long a thread of a running factorization polls for work before it
 /// sleeps, with `threads` of them: 500 us, which bridges the serial parts and
 /// the fronts that need no help (waking a thread takes tens of microseconds
@@ -73,6 +80,20 @@ public:
     /// fn sets itself (the factorization's jobs, whose threads wait inside fn).
     void run(const std::function<void(int)> &fn, bool workers_count_blas = true);
 
+    /// Runs fn(0) on the calling thread and, as long as that takes, fn(t) on
+    /// worker t for t = 1 .. team - 1; returns when no call runs any more. For
+    /// a job whose threads share out its work as they come: fn(0) returns when
+    /// all of it is done, fn(t) as soon as it finds nothing to do, and worker t
+    /// then waits as between two jobs. call_workers() makes them call fn again.
+    /// So the caller waits for threads that have work, never for one that wakes
+    /// up late or that gave its core away while it had nothing to do. fn must
+    /// not call BLAS.
+    void run_open(const std::function<void(int)> &fn, int team);
+
+    /// In a job of run_open(), from any of its threads: there is more work.
+    /// What this thread wrote before is visible to the calls that follow.
+    void call_workers();
+
     /// Between hold() and release() the workers poll for the next job for
     /// pool_spin() instead of 50 us; hold() wakes the ones that sleep. For a
     /// caller with several jobs in a row and serial work in between. Counted.
@@ -100,6 +121,7 @@ private:
     Worker &state(int tid) { return state_[static_cast<std::size_t>(tid - 1)]; }
     void wake(int tid);  // that worker, if there is one and it sleeps
     bool take(int tid, bool by_worker);
+    bool put_back(int tid);  // after a call of an open job; false: its caller waits for it
     bool wait_for_share(int tid, unsigned &signal_seen);  // false: stop
     void open_shares(const std::function<void(int)> &fn, bool workers_count_blas, int workers);
     void wait_for_workers();
@@ -117,6 +139,8 @@ private:
     bool job_counts_blas_ = true;
     unsigned job_number_ = 0;
     std::atomic<int> held_{0};
+    std::atomic<bool> open_{false};  // the job is one of run_open() whose fn(0) still runs
+    std::atomic<int> called_{0};     // the last signal is for workers 1 .. called_
     alignas(64) std::atomic<unsigned> signal_{0};
     alignas(64) std::atomic<int> pending_{0};  // shares of the workers not finished
     std::atomic<bool> stop_{false};
@@ -162,8 +186,7 @@ void run_dag(SolvePool &pool, int count, std::vector<int> ready, Process process
         for (unsigned idle = 0;;) {
             if (nready.load(std::memory_order_acquire) == 0) {
                 if (remaining.load(std::memory_order_acquire) == 0) return;
-                if ((++idle & 255u) == 0) std::this_thread::yield();
-                else solve_pool_relax();
+                solve_pool_idle(++idle);
                 continue;
             }
             int i = -1;

@@ -3,6 +3,7 @@
 #include "smf/blas_thread_guard.hpp"
 #include "smf/threading.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <exception>
 #include <system_error>
@@ -59,6 +60,7 @@ std::chrono::microseconds pool_spin(int threads) {
 // for a hold(): its caller wakes the first worker only.
 void SolvePool::hold() {
     held_.fetch_add(1, std::memory_order_relaxed);
+    called_.store(extra_, std::memory_order_relaxed);
     signal_.fetch_add(1, std::memory_order_seq_cst);
     wake(1);
 }
@@ -113,8 +115,8 @@ bool SolvePool::wait_for_share(int tid, unsigned &signal_seen) {
             me.asleep.store(false, std::memory_order_relaxed);
         }
         signal_seen = signal_.load(std::memory_order_seq_cst);
-        wake(2 * tid);
-        wake(2 * tid + 1);
+        const int called = called_.load(std::memory_order_relaxed);
+        for (int t = 2 * tid; t <= 2 * tid + 1 && t <= called; ++t) wake(t);
         if (stop_.load(std::memory_order_acquire)) return false;
         if (take(tid, true)) return true;
     }
@@ -179,9 +181,50 @@ void SolvePool::open_shares(const std::function<void(int)> &fn, bool workers_cou
     pending_.store(workers, std::memory_order_relaxed);
     ++job_number_;
     for (int t = 1; t <= workers; ++t) state(t).share.store(2 * job_number_ + 1, std::memory_order_release);
+    called_.store(workers, std::memory_order_relaxed);
     signal_.fetch_add(1, std::memory_order_seq_cst);
     // The caller helps to wake them: whoever comes to a sleeper first wakes it.
     for (int t = 1; t <= workers; ++t) wake(t);
+}
+
+void SolvePool::run_open(const std::function<void(int)> &fn, int team) {
+    const int workers = std::min(team - 1, extra_);
+    if (workers <= 0) {
+        fn(0);
+        return;
+    }
+    // A worker waits a few microseconds for the next call, not for the next job.
+    held_.fetch_add(1, std::memory_order_relaxed);
+    open_.store(true, std::memory_order_relaxed);
+    open_shares(fn, /*workers_count_blas=*/false, workers);
+    run_share(fn, 0);
+    // The shares nobody has now are this thread's: no call starts any more. A
+    // worker that puts one back at this moment sees open_ (see put_back) or
+    // this look sees its share: one of the two counts it.
+    open_.store(false, std::memory_order_seq_cst);
+    for (int t = 1; t <= workers; ++t)
+        if ((state(t).share.load(std::memory_order_seq_cst) & 1u) != 0 && take(t, false))
+            pending_.fetch_sub(1, std::memory_order_relaxed);
+    wait_for_workers();
+    held_.fetch_sub(1, std::memory_order_relaxed);
+}
+
+void SolvePool::call_workers() {
+    const int workers = called_.load(std::memory_order_relaxed);
+    signal_.fetch_add(1, std::memory_order_seq_cst);
+    for (int t = 1; t <= workers; ++t) wake(t);
+}
+
+// Opens worker tid's share again. True: that is all, a call or the end of the
+// job takes it. False: the job was ending and this thread has it still.
+bool SolvePool::put_back(int tid) {
+    if (!open_.load(std::memory_order_relaxed)) return false;
+    std::atomic<unsigned> &share = state(tid).share;
+    unsigned open = share.load(std::memory_order_relaxed) + 1;
+    share.store(open, std::memory_order_seq_cst);
+    if (open_.load(std::memory_order_seq_cst)) return true;
+    // The number is this job's: a later job's share is never taken here.
+    return !share.compare_exchange_strong(open, open - 1, std::memory_order_acq_rel, std::memory_order_relaxed);
 }
 
 // Until every share a worker has taken is finished. Only the caller waits here,
@@ -208,6 +251,7 @@ void SolvePool::worker(int tid) {
 #endif
     unsigned signal_seen = 0;
     const auto finish = [&] {
+        if (put_back(tid)) return;
         if (pending_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
             std::lock_guard<std::mutex> lk(mtx_);
             done_.notify_one();

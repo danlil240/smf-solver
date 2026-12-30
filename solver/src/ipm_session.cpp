@@ -595,6 +595,7 @@ IpmFactorStatus IpmSession::run_factor(int max_negative_pivots) {
       solver_.factor(*ak_, std::span<const double>(mat_.values), factor_ctrl_, info_, fk_, nws_);
   factor_ctrl_.max_negative_pivots = -1;
   info_.factor_status = fs;
+  sws_.factor_pool = nws_.pool;
 
   IpmFactorStatus result = IpmFactorStatus::Error;
   switch (fs) {

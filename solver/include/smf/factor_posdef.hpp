@@ -155,8 +155,13 @@ struct FactorKeep {
   // the tree. solve_top_rows lists the top part's pivot rows and
   // solve_top_slot maps a row to its index there (-1 for subtree rows).
   // solve_top_parent[i] is the top step (relative to solve_top_begin) of
-  // top step i's parent front, -1 at a root.
+  // top step i's parent front, -1 at a root, and solve_subtree_parent[i] that
+  // of subtree i's root. solve_subtree_thread[i]: the factorization's thread
+  // that has subtree i in its cache. solve_max_front: rows of the largest front.
   std::vector<std::pair<LongInt, LongInt>> solve_subtrees;
+  std::vector<Int> solve_subtree_parent;
+  std::vector<int> solve_subtree_thread;
+  int solve_max_front = 0;
   LongInt solve_top_begin = 0;
   std::vector<Int> solve_top_rows;
   std::vector<Int> solve_top_slot;

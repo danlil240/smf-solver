@@ -334,6 +334,18 @@ if(WIN32)
 endif()
 add_test(NAME SolveKernels COMMAND test_solve_kernels)
 
+# The threaded solve of one right-hand side.
+add_executable(test_tree_solve
+    test_tree_solve.cpp
+    ../benchmarks/common/validation.cpp
+)
+target_include_directories(test_tree_solve PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(test_tree_solve PRIVATE smf GTest::gtest_main)
+if(WIN32)
+    target_link_libraries(test_tree_solve PRIVATE psapi)
+endif()
+add_test(NAME TreeSolve COMMAND test_tree_solve)
+
 # Top-part scheduler of the subtree-parallel factorization (src/parallel).
 add_executable(test_top_scheduler test_top_scheduler.cpp)
 target_include_directories(test_top_scheduler PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
