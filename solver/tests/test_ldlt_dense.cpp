@@ -383,20 +383,25 @@ TEST(LdltDense, WeakPivotIsTakenWhenNothingIsBetter) {
 
 // P A P^T = L D L^T + S entry by entry, for fronts above the small-front size on
 // the unblocked path: its trailing columns take every pivot of the call in one
-// pass. Also with columns eliminated by an earlier call (`first`), and with more
-// pivots than that pass has room for at once (f > 96, blocked path off).
+// pass. Also with columns eliminated by an earlier call (`first`), with more
+// pivots than that pass has room for at once (f > 96, blocked path off), and
+// with fronts so large that it has no room for a 2x2 pivot (nb = 1).
 TEST(LdltDense, UnblockedFrontsReconstruct) {
     std::mt19937 rng(20261230);
     int two_by_twos = 0, delays = 0, continued = 0;
-    for (int t = 0; t < 240; ++t) {
-        const int f = t % 4 == 3 ? 97 + static_cast<int>(rng() % 60) : 33 + static_cast<int>(rng() % 63);
-        const int e = 1 + static_cast<int>(rng() % f);
+    for (int t = 0; t < 248; ++t) {
+        const bool large = t >= 240;
+        const int f = large        ? (t % 2 == 0 ? 2600 : 1400)
+                      : t % 4 == 3 ? 97 + static_cast<int>(rng() % 60)
+                                   : 33 + static_cast<int>(rng() % 63);
+        const int e = large ? 4 : 1 + static_cast<int>(rng() % f);
         const std::vector<double> A = small_random_front(f, t % 5, rng);
         const std::size_t sf = static_cast<std::size_t>(f);
         LdltKernelParams prm;
         prm.u = t % 2 == 0 ? 0.01 : 0.1;
         prm.posdef = t % 5 == 4;
         prm.blocked_min_front = 1000;
+        if (large) prm.nb = 1;
         SCOPED_TRACE("front " + std::to_string(t) + " f=" + std::to_string(f) + " elig=" + std::to_string(e));
 
         std::vector<double> F = A;
