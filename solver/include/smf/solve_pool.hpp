@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -71,6 +72,7 @@ public:
     /// thread while it runs fn (BlasSerialGuard accounting), unless
     /// `workers_count_blas` is false: then it counts none beyond the guards
     /// fn sets itself (the factorization's jobs, whose threads wait inside fn).
+    /// An exception that leaves fn ends the process: see run_may_throw().
     void run(const std::function<void(int)> &fn, bool workers_count_blas = true);
 
     /// Between hold() and release() the workers poll for the next job for
@@ -139,6 +141,24 @@ private:
     std::shared_ptr<SolvePool> pool_;
 };
 
+/// pool.run(fn) for a job that may throw, e.g. std::bad_alloc from its scratch
+/// memory: the first exception leaves on the calling thread, once every call
+/// has ended. Only for jobs whose threads do not wait for each other: they
+/// would wait forever for the one that threw.
+template <class Fn>
+void run_may_throw(SolvePool &pool, const Fn &fn) {
+    std::exception_ptr error;
+    std::atomic<bool> thrown{false};
+    pool.run([&](int tid) {
+        try {
+            fn(tid);
+        } catch (...) {
+            if (!thrown.exchange(true)) error = std::current_exception();
+        }
+    });
+    if (error) std::rethrow_exception(error);
+}
+
 /// Runs `count` DAG nodes on the pool, starting from `ready`:
 /// process(i, tid, release) handles node i, calls release(j) for successors
 /// it makes ready, and returns one more ready successor to run next on the
@@ -146,6 +166,8 @@ private:
 /// core's cache and keeps tiny fronts off the shared queue. Idle threads
 /// poll (a solve's DAG is a few hundred fronts over milliseconds), and give
 /// their core away now and then, for the thread they wait for may need it.
+/// When process throws, no thread takes another node, and the exception leaves
+/// run_dag().
 template <class Process>
 void run_dag(SolvePool &pool, int count, std::vector<int> ready, Process process) {
     std::mutex mtx;
@@ -153,13 +175,14 @@ void run_dag(SolvePool &pool, int count, std::vector<int> ready, Process process
     // Idle threads poll this count, not the mutex, so they do not contend
     // with the threads releasing work.
     std::atomic<int> nready{static_cast<int>(ready.size())};
-    pool.run([&](int tid) {
+    std::atomic<bool> stop{false};
+    run_may_throw(pool, [&](int tid) {
         const auto release = [&](int j) {
             std::lock_guard<std::mutex> lk(mtx);
             ready.push_back(j);
             nready.fetch_add(1, std::memory_order_release);
         };
-        for (unsigned idle = 0;;) {
+        for (unsigned idle = 0; !stop.load(std::memory_order_relaxed);) {
             if (nready.load(std::memory_order_acquire) == 0) {
                 if (remaining.load(std::memory_order_acquire) == 0) return;
                 if ((++idle & 255u) == 0) std::this_thread::yield();
@@ -175,10 +198,15 @@ void run_dag(SolvePool &pool, int count, std::vector<int> ready, Process process
                     nready.fetch_sub(1, std::memory_order_relaxed);
                 }
             }
-            while (i >= 0) {
-                const int next = process(i, tid, release);
-                remaining.fetch_sub(1, std::memory_order_acq_rel);
-                i = next;
+            try {
+                while (i >= 0) {
+                    const int next = process(i, tid, release);
+                    remaining.fetch_sub(1, std::memory_order_acq_rel);
+                    i = next;
+                }
+            } catch (...) {
+                stop.store(true, std::memory_order_relaxed);
+                throw;
             }
         }
     });

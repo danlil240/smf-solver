@@ -26,6 +26,7 @@ std::atomic<bool> g_test_refuse_threads{false};
 // escapes a job cannot propagate: the other threads still run the job on the
 // caller's stack (and wait on its mutexes), which unwinding would destroy.
 // Fail fast, as an exception escaping a plain std::thread did before the pool.
+// run_may_throw() catches the exceptions of a job whose threads are independent.
 inline void run_share(const std::function<void(int)> &job, int tid) noexcept {
     try {
         job(tid);
