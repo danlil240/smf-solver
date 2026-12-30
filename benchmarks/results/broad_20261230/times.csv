@@ -176,7 +176,7 @@ blockqp1,hard,60012,340022,indefinite,recommended,16.68,1177,20.81,27.35,84.77,1
 bloweya,SuiteSparse,30004,80005,indefinite,ipopt,11.93,54.38,7.659,9.879,28.86,54,40.27,,11.51,54.38,7.659,11.56,23.81,57,38.16,
 bloweya,SuiteSparse,30004,80005,indefinite,recommended,8.517,timeout,inaccurate,memory,inaccurate,inaccurate,inaccurate,,8.026,timeout,inaccurate,memory,inaccurate,inaccurate,inaccurate,
 bloweybl,SuiteSparse,30003,70001,indefinite,ipopt,inaccurate,inaccurate,inaccurate,memory,inaccurate,inaccurate,inaccurate,,inaccurate,inaccurate,inaccurate,memory,inaccurate,inaccurate,inaccurate,
-bloweybl,SuiteSparse,30003,70001,indefinite,recommended,timeout,timeout,inaccurate,memory,inaccurate,inaccurate,inaccurate,,timeout,timeout,inaccurate,memory,inaccurate,inaccurate,inaccurate,
+bloweybl,SuiteSparse,30003,70001,indefinite,recommended,inaccurate,timeout,inaccurate,memory,inaccurate,inaccurate,inaccurate,,inaccurate,timeout,inaccurate,memory,inaccurate,inaccurate,inaccurate,
 bloweybq,SuiteSparse,10001,39996,spd,recommended,1.825,1.646,2.33,2.848,5.762,10.58,15.29,1.505,1.612,1.646,2.33,2.812,4.051,15.94,16.95,1.523
 bmwcra_1,hard,148770,5396386,spd,recommended,1719,2.34e+04,2447,2036,2712,2454,2396,2863,412.1,2.34e+04,2447,1092,833.1,1135,1215,1150
 bodyy4,SuiteSparse,17546,69742,spd,recommended,10.85,17.13,55.69,15.67,36.37,52.69,57.35,19.28,7.897,17.13,55.69,12.35,16.43,52.01,53.35,26.77
@@ -374,7 +374,7 @@ dermatology_5NN,SuiteSparse,366,1220,indefinite,recommended,0.2422,0.2368,0.3503
 dixmaanl,SuiteSparse,60000,179999,indefinite,ipopt,13.84,13.99,14.75,20.26,63.89,99.27,91.97,,13.4,13.99,14.75,21.18,38.51,88.02,87.17,
 dixmaanl,SuiteSparse,60000,179999,indefinite,recommended,11.67,11.96,15.64,17.86,60.09,91.82,88.14,,10.95,11.96,15.64,18.63,41.06,83.7,82.99,
 dtoc,SuiteSparse,24993,34986,indefinite,ipopt,inaccurate,timeout,inaccurate,inaccurate,inaccurate,inaccurate,inaccurate,,inaccurate,timeout,inaccurate,inaccurate,inaccurate,inaccurate,inaccurate,
-dtoc,SuiteSparse,24993,34986,indefinite,recommended,timeout,timeout,inaccurate,inaccurate,inaccurate,inaccurate,inaccurate,,timeout,timeout,inaccurate,inaccurate,inaccurate,inaccurate,inaccurate,
+dtoc,SuiteSparse,24993,34986,indefinite,recommended,inaccurate,timeout,inaccurate,inaccurate,inaccurate,inaccurate,inaccurate,,inaccurate,timeout,inaccurate,inaccurate,inaccurate,inaccurate,inaccurate,
 dynamicSoaringProblem_1,SuiteSparse,647,2865,indefinite,ipopt,0.356,0.5293,0.3407,0.4688,1.211,1.141,6.667,,0.3803,0.5293,0.3407,0.4781,1.281,5.115,10.39,
 dynamicSoaringProblem_1,SuiteSparse,647,2865,indefinite,recommended,0.368,0.5105,0.447,0.4715,1.189,1.155,6.688,,0.3316,0.5105,0.447,0.5099,1.163,3.467,7.953,
 dynamicSoaringProblem_2,SuiteSparse,1591,8241,indefinite,ipopt,1.183,1.695,1.241,1.409,4.533,2.542,8.677,,1.163,1.695,1.241,1.414,4.039,3.889,8.721,
