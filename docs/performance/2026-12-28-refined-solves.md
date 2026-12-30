@@ -16,6 +16,10 @@ iteration rose by 3 to 7% on climb and solar problems, 16 to 21% on a point-mass
 2,000 points and 1.6 to 2.1 times on the flip at 5,000 points. There the iterations fell, but the median CPU time over
 144 starts was 22% higher than with 0.3.5. The 16 starts below were too few to see that.
 
+The scaling rules stay on because they remove most of the slow factorizations on the flip, and on 53 PGLib and
+Mittelmann models they change the total time by 0.2% at most. One of these models, `NARX_CFy`, failed more often with them.
+The cause was the pivot search, not the scaling, and is fixed (see "PGLib and Mittelmann models" below).
+
 With `no`, the rule for a raised threshold did what it should on that machine too: starts of the flip at 5,000 points
 with "singular" reports went from 29 to 2 of 144, and the median CPU time from 10.6 s to 8.8 s.
 
@@ -131,6 +135,45 @@ The same test without the refinement (today's default), option `yes`, 60 further
 IPOPT's CPU time rises from 1.6 s to 2.0 s (p = 0.002). At 5,000 points (16 starts) it is 195 and 113 iterations, 8.3 s
 and 7.0 s (p = 0.33).
 
+## PGLib and Mittelmann models
+
+2026-12-29, `d300d23`: do the scaling rules stay on by default? 8 PGLib models and 45 of Mittelmann's AMPL-NLP benchmark,
+8 threads, 600 s limit, IPOPT 3.14.20, OpenBLAS, on two machines. "On" is the default, "off" sets `SMF_IPM_RESCALE=off`.
+The rule was fixed before the runs: the scaling stays on if it loses no problem and the time is at most 1.02 times the
+other's. Time is the shifted geometric mean (10 s) of IPOPT's wall time over the problems both solve.
+
+Every model ran once per setting. Models whose result or time differed ran up to three more times; their time is the
+median of the runs that were solved. "Solved" counts models solved in at least one run.
+
+| `fast_step_computation` | machine | solved off / on / 0.3.5 | time, on / off | time, on / 0.3.5 |
+|---|---|---:|---:|---:|
+| `no` (default) | i9-12900K | 48 / 48 / 48 | 0.999 | 0.996 |
+| `no` (default) | Ryzen 9 9950X3D | 47 / 47 / 47 | 0.999 | 0.991 |
+| `yes` | i9-12900K | 45 / 46 / 45 | 0.998 | 0.994 |
+| `yes` | Ryzen 9 9950X3D | 46 / 46 / 45 | 0.999 | 0.997 |
+
+By the rule the scaling stays on. The rules act on 5 of the 53 models, and a retry after a cascade happened in one run.
+The additional model solved with `yes` is `cont5_2_4_l`, which ends close to the time limit.
+
+**`NARX_CFy` was less reliable with the scaling.** On the i9 IPOPT raises the threshold after two factorizations, so nearly
+the whole solve is scaled. Three of the four runs with it then reached the iteration limit (3,000), and none of the eight
+without it (off and 0.3.5) did. A second test with 8 new runs each, in which four more failures were to count as a loss,
+gave 2 failures with the scaling and none without. Together that is 5 of 12 against 0 of 16 runs, too many to put down to
+chance. The times above leave the failed runs out. On the Ryzen IPOPT does not raise the threshold on this model, and all
+runs are solved.
+
+**Cause and fix (2026-12-30, #155).** At IPOPT's threshold smf took the first pivot that passed the test, even when a far
+better one was in the same block. The first step was then wrong and could not be refined. 0.3.5 has the same code; the
+scaling only changed which pivots were taken. smf now looks for the better pivot (`SMF_PIVOT_SEARCH`). On the i9, with the
+scaling on, `NARX_CFy` is solved in 19 of 19 runs, and in 10 of 11 with the search off. With `fast_step_computation=yes`
+it is 9 of 9 runs, and 0 of 14 without the search (4 of them with 0.3.5).
+
+The times in the table were measured without the search. At 1 thread it adds 1.9% to a whole IPOPT run (36 models,
+geometric mean), and 9.3% with `fast_step_computation=yes`.
+
+IPOPT ran without the fix for its MA97 interface ([`tools/ipopt/ma97-numneg.patch`](../../tools/ipopt/ma97-numneg.patch)).
+The 16 runs of the second `NARX_CFy` test were checked, and none was exposed to that bug.
+
 ## What the design rests on
 
 - **Both parts are needed.** At 5,000 points a prototype with refinement alone had a median of 148 iterations and
@@ -147,5 +190,6 @@ and 7.0 s (p = 0.33).
 
 - The iteration count of the flip is close to chaotic: rounding alone moves it between 79 and 316. Only distributions
   can be compared.
-- Not measured: PGLib and Mittelmann models. With several threads only three starts were run.
+- The refinement was not measured on PGLib and Mittelmann models. With several threads only three starts of the flip
+  were run.
 - The native interface (`linear_solver=smf`) and the C API do not use it.

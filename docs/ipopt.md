@@ -111,7 +111,7 @@ On a badly scaled system, very many pivots can fail the threshold test. The fact
 - When IPOPT raises the pivot threshold (after a refinement that failed, for example), the plugin adds equilibration scaling.
 - A factorization that is stopped is tried once more with that scaling before it is reported as singular. If that works, the rest of the solve keeps the scaling.
 
-`SMF_IPM_RESCALE=off` turns both off. This section and the one above apply to the MA97 plugin, not to the native interface (`linear_solver=smf`).
+`SMF_IPM_RESCALE=off` turns both off. Try it when a problem needs many more iterations than with smf 0.3.5 ([test results](performance/2026-12-28-refined-solves.md)). This section and the one above apply to the MA97 plugin, not to the native interface (`linear_solver=smf`).
 
 ## Run-to-run differences
 
