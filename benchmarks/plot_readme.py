@@ -85,15 +85,15 @@ class Chart:
         self.fig.savefig(str(path), theme=self.theme, transparent=True, embed_font=True)
 
 
-def ipopt_speedups(table, machine):
-    """(speedup, problem, iteration counts differ by more than 10%) where MA57 and smf on one thread both solve."""
+def ipopt_speedups(table, machine, threads):
+    """(speedup, problem, iteration counts differ by more than 10%) where MA57 and smf both solve. MA57 has 1 thread."""
     runs = {}
     for r in csv.DictReader(open(table, encoding="utf-8")):
         if r["machine"] == machine:
             runs.setdefault(r["problem"], {})[r["linear_solver"]] = r
     out = []
     for problem, by_solver in runs.items():
-        a, b = by_solver["MA57 (BLAS 1 thread)"], by_solver["smf 1 thread"]
+        a, b = by_solver["MA57 (BLAS 1 thread)"], by_solver[f"smf {threads} thread{'s' * (threads > 1)}"]
         if a["solved"] == b["solved"] == "yes":
             i, j = int(a["iterations"]), int(b["iterations"])
             out.append((float(a["wall_s"]) / float(b["wall_s"]), problem, max(i, j) > 1.1 * min(i, j)))
@@ -104,9 +104,8 @@ def geomean(values):
     return math.exp(sum(map(math.log, values)) / len(values))
 
 
-def draw_ipopt(data, theme, path):
+def draw_ipopt(data, data8, theme, path):
     faster = sum(s > 1 for s, _, _ in data)
-    average = geomean([s for s, _, _ in data])
     c = Chart(theme, 470, 46, 14, 84, 118, (0, len(data)), (0.6, 100), ylog=True)
     pitch = c.x(1) - c.x(0)
     for v in (2, 5, 10, 20, 50, 100):
@@ -118,14 +117,17 @@ def draw_ipopt(data, theme, path):
                  corner_radius=3).set_color(*c.color(color))
     c.line([0, len(data)], [1, 1], "axis", 1.5)
     c.text(14, 18, f"IPOPT is faster with smf than with MA57 on {faster} of {len(data)} problems", "ink", 18, bold=True)
-    c.text(14, 41, "MA57's solve time ÷ smf's, 1 thread each, on the public AMPL-NLP benchmark problems that both solve. "
-           "Core i9-12900K, log scale.", size=12.5)
+    c.text(14, 41, "Bars: MA57's solve time ÷ smf's, 1 thread each, on the public AMPL-NLP benchmark problems that both "
+           "solve. Core i9-12900K, log scale.", size=12.5)
     for i, (_, problem, differs) in enumerate(data):
         c.text(c.x(i + 0.5), c.bottom + 8, problem + ("*" if differs else ""), size=10.5, ha="right", rotation=90)
     c.text(c.x(0.84) + 6, c.y(data[0][0]) + 7, f"{data[0][0]:.0f}×", "ink", 13, bold=True)
     c.text(c.right - 2 - pitch, c.y(data[-1][0]) + 1, f"MA57 faster: {1 / data[-1][0]:.1f}×", "ink", 12, "right", True)
-    c.text(c.right, c.y(50) + 25, f"{average:.1f}× faster", "ink", 34, "right", True)
-    c.text(c.right, c.y(20) + 16, "on average (geometric mean)", size=13, ha="right")
+    for x, some, threads in ((c.right - 225, data, "1 thread"), (c.right, data8, "8 threads")):
+        c.text(x, c.y(50) + 16, f"{geomean([s for s, _, _ in some]):.1f}× faster", "ink", 30, "right", True)
+        c.text(x, c.y(50) + 38, f"on average with {threads}", "ink", 13, "right")
+    c.text(c.right, c.y(20) + 20, "Geometric means. MA57 has no threads of its own and always runs on 1.", size=11.5,
+           ha="right")
     c.text(14, 458, "* the two runs differ by more than 10% in iterations, so part of the ratio is not the linear "
            "solver's speed", size=11.5)
     c.ax.set_xticks([])
@@ -212,9 +214,11 @@ def main():
     parser.add_argument("--broad", type=pathlib.Path, default=HERE / "results/broad_20261230/times.csv")
     parser.add_argument("--out", type=pathlib.Path, default=HERE.parent / "docs/images")
     args = parser.parse_args()
-    data = ipopt_speedups(args.ampl, "Core i9-12900K")
-    print(f"IPOPT: {sum(s > 1 for s, _, _ in data)} of {len(data)} faster, {sum(s >= 2 for s, _, _ in data)} at "
-          f"least twice; geometric mean {geomean([s for s, _, _ in data]):.2f}, median {data[len(data) // 2][0]:.2f}")
+    data, data8 = (ipopt_speedups(args.ampl, "Core i9-12900K", threads) for threads in (1, 8))
+    for threads, some in ((1, data), (8, data8)):
+        print(f"IPOPT, {threads} thread(s): {sum(s > 1 for s, _, _ in some)} of {len(some)} faster, "
+              f"{sum(s >= 2 for s, _, _ in some)} at least twice; geometric mean "
+              f"{geomean([s for s, _, _ in some]):.2f}, median {some[len(some) // 2][0]:.2f}")
     for threads in (1, 8):
         ratios, total = profiles(args.broad, threads)
         print(f"{threads} thread(s), {total} systems: fastest / within 2x / within 5x / accurate")
@@ -222,7 +226,7 @@ def main():
             print(f"  {SOLVERS[s]:8s}" + "".join(f"{share(ratios[s], f, total):8.1%}" for f in (1, 2, 5, math.inf)))
     args.out.mkdir(parents=True, exist_ok=True)
     for theme in THEMES:
-        draw_ipopt(data, theme, args.out / f"ipopt-speedup-{theme}.svg")
+        draw_ipopt(data, data8, theme, args.out / f"ipopt-speedup-{theme}.svg")
         for threads in (1, 8):
             draw_profile(args.broad, threads, theme, args.out / f"solver-profile-{threads}t-{theme}.svg")
 
