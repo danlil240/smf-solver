@@ -334,14 +334,17 @@ TEST(OutOfMemory, FactorStorage) {
     env("SMF_TEST_STORE_FAIL_RESERVE", "");
 }
 
-// A threaded solve takes its memory and its threads before it begins. Refused
-// at any point, it leaves the right-hand side as it was, and the workspace is
-// fit for the next solve.
-TEST(OutOfMemory, ThreadedSolve) {
+// A threaded solve that is refused memory or a thread, at any point: it throws
+// on the calling thread, and the workspace is fit for the next solve. With the
+// kernels of solve_kernels.hpp it takes all of it before it begins, so the
+// right-hand side is as it was. Without them (`kernels` false, or a processor
+// that has none) its threads take their scratch as they go.
+static void sweep_threaded_solve(bool kernels) {
     const CscLower A = opf_like_kkt(20000, 8000, 1);
     Control c = control(MatrixType::RealSymmetricIndefinite, 4, true);
     c.deterministic = false;
     c.solve_parallel_min_entries = 0;
+    c.small_solve_kernels = kernels;
     Control two = c;
     two.num_threads = 2;
     Solver s;
@@ -418,6 +421,14 @@ TEST(OutOfMemory, ThreadedSolve) {
         x = b;
         ASSERT_FALSE(solve(x, c, ws, kNever));
         EXPECT_LT(residual(A, x), 1e-10);
+    }
+    if (!kernels) { EXPECT_FALSE(tree) << "premise: the solve without those kernels"; }
+}
+
+TEST(OutOfMemory, ThreadedSolve) {
+    for (const bool kernels : {true, false}) {
+        SCOPED_TRACE(kernels ? "solve kernels" : "without the solve kernels");
+        sweep_threaded_solve(kernels);
     }
 }
 
