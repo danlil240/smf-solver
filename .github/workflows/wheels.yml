@@ -303,17 +303,23 @@ jobs:
           cat smf_stats.log
           grep -q '\[smf_ma97\]' smf_stats.log
 
-      # On glibc 2.17 itself, with GCC 10 for the blocks that smf_solver.batch compiles.
-      - name: The tests on glibc 2.17
+      # On glibc 2.17 itself. Without CasADi: its aarch64 wheel does not load with the
+      # libstdc++ of CentOS 7 (undefined symbol _ZTINSt6thread6_StateE in 3.8.2).
+      - name: Load the libraries on glibc 2.17
         if: matrix.policy == 'manylinux2014'
         run: |
           docker run --rm -v "$PWD:/io:ro" quay.io/pypa/manylinux2014_aarch64 bash -euxo pipefail -c '
-            cp -r /io/wheel_tests /tmp/tests
             /opt/python/cp312-cp312/bin/python -m venv /tmp/venv
-            # The newest NumPy with a wheel for this glibc, not the source of a newer one.
-            /tmp/venv/bin/python -m pip install --only-binary :all: "$(ls /io/dist/*.whl)[batch]" pytest
+            /tmp/venv/bin/python -m pip install --only-binary :all: /io/dist/*.whl numpy
             cd /tmp
-            SMF_REQUIRE_BATCH=1 venv/bin/python -m pytest -q -rs tests
+            venv/bin/python -c "
+          import ctypes, os, platform, smf_solver
+          from smf_solver import batch
+          for path in (smf_solver.c_library_path(), smf_solver.ma97_plugin_path(), batch.library_path()):
+              assert os.path.isfile(path), path
+              ctypes.CDLL(path, mode=os.RTLD_NOW)
+          print(platform.libc_ver(), smf_solver.version(), smf_solver.blas_backend(), batch.instruction_set())
+          "
           '
 
       - uses: actions/upload-artifact@v4
