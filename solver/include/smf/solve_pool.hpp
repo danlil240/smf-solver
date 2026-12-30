@@ -38,7 +38,7 @@ inline void solve_pool_relax(unsigned i) {
 }
 
 /// How long a thread of a running factorization polls for work before it
-/// sleeps, with `threads` of them: 2 ms, which bridges the serial parts and
+/// sleeps, with `threads` of them: 500 us, which bridges the serial parts and
 /// the fronts that need no help (waking a thread takes tens of microseconds
 /// for the waker as well), or 50 us when they are more than the cores this
 /// process may use, where a polling thread takes the time of a working one.

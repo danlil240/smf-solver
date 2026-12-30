@@ -11,7 +11,7 @@ namespace smf {
 namespace {
 // Poll this long before a worker or the caller blocks: between the jobs of a
 // held pool and in a factorization, and otherwise.
-constexpr auto kHeldSpin = std::chrono::microseconds(2000);
+constexpr auto kHeldSpin = std::chrono::microseconds(500);
 constexpr auto kSpin = std::chrono::microseconds(50);
 
 inline void cpu_relax() { solve_pool_relax(); }
