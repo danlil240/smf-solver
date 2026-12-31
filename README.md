@@ -1,5 +1,11 @@
 # smf
 
+<p align="center">
+<a href="docs/images/smf-poster.jpg"><img width="380" alt="Poster: a green contour map with the letters smf as a blue lake at the bottom of the valley. An orange route runs from Initial Guess in the mountains down into the lake, between places named Saddle Point, Pivot Peak, Fill-in Hill and Mount Infeasible. The slogan reads: All paths lead down to smf." src="docs/images/smf-poster.jpg"></a>
+<br>
+<sub>The orange route is a real IPOPT run on this terrain, with smf as its linear solver.</sub>
+</p>
+
 smf is a free sparse linear solver that makes IPOPT faster. IPOPT spends much of its time solving linear systems, and smf takes over that part from the solver that ships with it (usually MUMPS). It works with the IPOPT you already have in CasADi, cyipopt and JuMP, and it needs no HSL licence.
 
 <a href="docs/performance/2026-12-28-broad-comparison.md">
