@@ -105,9 +105,10 @@ struct Options {
     /// last plan (docs/performance/2026-12-18-batch-loop-attempts.md).
     int attempts = 2;
     /// Lanes that run out of problems restart the one that has taken more than twice the mean number of iterations, and
-    /// the first copy to finish counts. The result can then depend on which problems ran together. Without it, every
-    /// result is the same bit for bit for any batch and any number of threads, as long as `lanes` is fixed. (With any
-    /// number of lanes, too, if the block functions compute the same in every width; see block_function.hpp.)
+    /// the first copy that solves it counts. Each of the `attempts` gets at most three such copies. The result can then
+    /// depend on which problems ran together. Without it, every result is the same bit for bit for any batch and any
+    /// number of threads, as long as `lanes` is fixed. (With any number of lanes, too, if the block functions compute the
+    /// same in every width; see block_function.hpp.)
     bool race = true;
 };
 

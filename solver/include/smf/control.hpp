@@ -222,6 +222,10 @@ struct Control {
     // scale_on_delay_reuse_tol), under the same work limit, and computes a
     // new matching scaling otherwise or when the limit trips. Only a
     // factorization that ran to the end updates the FactorKeep.
+    // Singular values: all-zero rows are left out of the matching. Where
+    // there is still none (a large null space), the stopped factorization is
+    // redone at pivot_u = 1e-6 under the same limit, and stands if it finds
+    // zero pivots; otherwise it runs unscaled to the end, without a limit.
     // Info::delay_rescales and Info::scaling_used report it. Work is only
     // ever added, so the decision is the one the finished factorization's
     // count would give: identical at every num_threads in deterministic
