@@ -1,7 +1,7 @@
 # smf
 
 <p align="center">
-<a href="docs/images/smf-poster.jpg"><img width="380" alt="Poster: a green contour map with the letters smf as a blue lake at the bottom of the valley. An orange route runs from Initial Guess in the mountains down into the lake, between places named Saddle Point, Pivot Peak, Fill-in Hill and Mount Infeasible. The slogan reads: All paths lead down to smf." src="docs/images/smf-poster.jpg"></a>
+<a href="docs/images/smf-poster.jpg"><img width="100%" alt="Poster: a green contour map with the letters smf as a blue lake at the bottom of the valley. An orange route runs from Initial Guess in the mountains on the left down into the lake, between places named Inertia Pass, Fill-in Hill and Pivot Peak. The slogan reads: All paths lead down to smf." src="docs/images/smf-poster.jpg"></a>
 <br>
 <sub>The orange route is a real IPOPT run on this terrain, with smf as its linear solver.</sub>
 </p>
