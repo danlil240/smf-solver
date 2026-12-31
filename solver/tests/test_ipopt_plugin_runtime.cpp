@@ -267,6 +267,69 @@ TEST(Ma97PluginRuntime, RefinedSolve) {
     EXPECT_LE(residual_with("on", true), 1e-10);
 }
 
+// IPOPT's MC64 sequence with fast_step_computation=yes: factor unscaled, ask
+// for the matching scaling once, pass its scale back for later values, and
+// solve once per factor without a look at the residual. The solves with the
+// scaled factors are refined by default, SMF_IPM_REFINE=off leaves them.
+TEST(Ma97PluginRuntime, SolvesUnderAnMc64ScaleAreRefined) {
+    SMF_NEEDS_AMD();
+    PluginSymbols sym;
+    ASSERT_TRUE(sym.load());
+    const auto set_refine = [](const char *value) {
+#ifdef _WIN32
+        _putenv_s("SMF_IPM_REFINE", value);
+#else
+        setenv("SMF_IPM_REFINE", value, 1);
+#endif
+    };
+    // Residual ratios (IPOPT's) of the solves with the two scaled factors.
+    // The matrix is multiplied by `unit`: 2^20 takes the scale factors below
+    // sqrt(eps), with 1 they stay above it.
+    const auto ratios = [&](const char *mode, double unit) {
+        smf::SlackKkt kkt(30, 200);
+        for (double &v : kkt.val) v *= unit;
+        kkt.set_sigma(1e12 * unit, 60);
+        const std::size_t n = static_cast<std::size_t>(kkt.n);
+        set_refine(mode);
+        ma97_control_d ctrl{};
+        ma97_info_d info{};
+        sym.default_control(&ctrl);
+        ctrl.f_arrays = 0;
+        ctrl.ordering = 1; // AMD
+        ctrl.u = 1e-8;
+        void *akeep = nullptr;
+        void *fkeep = nullptr;
+        sym.analyse(1, kkt.n, kkt.ptr.data(), kkt.row.data(), nullptr, &akeep, &ctrl, &info, nullptr);
+        set_refine("");
+        EXPECT_EQ(info.flag, 0) << mode;
+        std::vector<double> scale(n, 1.0), out;
+        for (const int scaling : {0, 1, 0}) {
+            if (scaling == 0 && !out.empty()) kkt.set_sigma(3e12 * unit, 60);
+            ctrl.scaling = scaling;
+            sym.factor(4, kkt.ptr.data(), kkt.row.data(), kkt.val.data(), &akeep, &fkeep, &ctrl, &info, scale.data());
+            EXPECT_EQ(info.flag, 0) << mode;
+            const std::vector<double> b(n, 1.0);
+            std::vector<double> x = b, r;
+            sym.solve(0, 1, x.data(), kkt.n, &akeep, &fkeep, &ctrl, &info);
+            EXPECT_EQ(info.flag, 0) << mode;
+            kkt.omega(x, b, r);
+            const auto norm = [](const std::vector<double> &v) {
+                double m = 0.0;
+                for (const double e : v) m = std::max(m, std::fabs(e));
+                return m;
+            };
+            const bool scaled = !std::all_of(scale.begin(), scale.end(), [](double e) { return e == 1.0; });
+            if (scaled) out.push_back(norm(r) / (std::min(norm(x), 1e6) + 1.0));
+        }
+        sym.finalise(&akeep, &fkeep);
+        EXPECT_EQ(out.size(), 2u) << mode;
+        return out;
+    };
+    for (const double ratio : ratios("off", 0x1p20)) EXPECT_GT(ratio, 1e-10);
+    for (const double ratio : ratios("", 0x1p20)) EXPECT_LE(ratio, 1e-10);
+    EXPECT_EQ(ratios("off", 1.0), ratios("", 1.0)); // a mild scale changes nothing
+}
+
 TEST(Ma97PluginRuntime, ChangedValuesAndInertia) {
     PluginSymbols sym;
     ASSERT_TRUE(sym.load()) << "Failed to load shared plugin library or symbols (including ma97_free_fkeep_d)";
@@ -933,86 +996,6 @@ TEST(Ma97PluginRuntime, Mc64RequestAfterRejectedMatchingReturnsUnitScale) {
     for (double s : mc64) EXPECT_GT(s, 0.0);
 }
 
-namespace {
-
-// An inequality-constrained KKT in IPOPT's augmented form, 0-based lower CSC,
-// unknowns x (nx), slacks s (m), multipliers lambda (m):
-//   [ H        .      J^T ]
-//   [ .      Sigma    -I  ]
-//   [ J       -I       0  ]
-// H dense and diagonally dominant, constraint k on four x. The structure of
-// Mittelmann's qcqp problems: AMD eliminates each slack and then its
-// multiplier (pivot -1/Sigma_k), and the x block is one dense top front.
-struct SlackKkt {
-    int n = 0;
-    int nx = 0;
-    int m = 0;
-    std::vector<int> ptr, row;
-    std::vector<double> val;
-    std::vector<int> sigma_at;  // entry of Sigma_k in val
-    SlackKkt(int nx_, int m_) : n(nx_ + 2 * m_), nx(nx_), m(m_), sigma_at(static_cast<std::size_t>(m_)) {
-        std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(n));
-        for (int j = 0; j < nx; ++j) {
-            cols[j].push_back({j, 4.0 + 0.01 * (j % 5)});
-            for (int i = j + 1; i < nx; ++i) cols[j].push_back({i, ((i + j) % 3 == 0 ? -1.0 : 0.5) / nx});
-        }
-        for (int k = 0; k < m; ++k) {
-            const int s = nx + k, lam = nx + m + k;
-            for (int t = 0; t < 4; ++t) cols[(5 * k + 7 * t) % nx].push_back({lam, t % 2 == 0 ? 1.0 : -0.5});
-            cols[s].push_back({s, 1.0});
-            cols[s].push_back({lam, -1.0});
-        }
-        ptr.push_back(0);
-        for (int j = 0; j < n; ++j) {
-            auto &col = cols[static_cast<std::size_t>(j)];
-            std::sort(col.begin(), col.end());
-            for (const auto &[i, x] : col) {
-                if (j >= nx && j < nx + m && i == j)
-                    sigma_at[static_cast<std::size_t>(j - nx)] = static_cast<int>(row.size());
-                row.push_back(i);
-                val.push_back(x);
-            }
-            ptr.push_back(static_cast<int>(row.size()));
-        }
-    }
-    // Sigma_k = sigma (1 + (k mod 3) / 2) for the first `count` constraints.
-    void set_sigma(double sigma, int count) {
-        for (int k = 0; k < count; ++k)
-            val[static_cast<std::size_t>(sigma_at[static_cast<std::size_t>(k)])] = sigma * (1.0 + 0.5 * (k % 3));
-    }
-    std::vector<double> rhs_of_ones() const {
-        std::vector<double> b(static_cast<std::size_t>(n), 0.0);
-        for (int j = 0; j < n; ++j)
-            for (int p = ptr[j]; p < ptr[j + 1]; ++p) {
-                b[row[p]] += val[p];
-                if (row[p] != j) b[j] += val[p];
-            }
-        return b;
-    }
-    // Componentwise backward error of x for A x = b: max_i |b - A x|_i / (|A| |x| + |b|)_i.
-    // `residual`: b - A x.
-    double omega(const std::vector<double> &x, const std::vector<double> &b, std::vector<double> &residual) const {
-        std::vector<double> d(static_cast<std::size_t>(n), 0.0);
-        std::vector<double> &r = residual;
-        r = b;
-        for (int j = 0; j < n; ++j)
-            for (int p = ptr[j]; p < ptr[j + 1]; ++p) {
-                const int i = row[p];
-                r[i] -= val[p] * x[j];
-                d[i] += std::abs(val[p] * x[j]);
-                if (i != j) {
-                    r[j] -= val[p] * x[i];
-                    d[j] += std::abs(val[p] * x[i]);
-                }
-            }
-        double w = 0.0;
-        for (int i = 0; i < n; ++i) w = std::max(w, std::abs(r[i]) / (d[i] + std::abs(b[i])));
-        return w;
-    }
-};
-
-} // namespace
-
 // A delay cascade makes the plugin honour IPOPT's MC64 request although the
 // analysis rejected the matching ordering (Ma97CascadeState). Slack
 // diagonals of 1e12 leave their multipliers the pivot -1e-12 against O(1)
@@ -1027,7 +1010,7 @@ TEST(Ma97PluginRuntime, Mc64RequestAfterDelayCascadeIsHonoured) {
 
     // n = 10020: above the analysis' minimum for the auto matching trial, so
     // the matching is tried (or its trial skipped) and rejected.
-    SlackKkt kkt(100, 4960);
+    smf::SlackKkt kkt(100, 4960);
     const int hot = 1200;  // constraints whose slack diagonal blows up
     const int n = kkt.n;
     ma97_control_d ctrl{};

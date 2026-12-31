@@ -388,9 +388,11 @@ inline std::optional<Control> ipopt_plugin_control(const Ma97Options &opt = Ma97
 /// SMF_IPM_ABORT=1 (inertia learning + early abort), SMF_IPM_REANALYSE=1,
 /// SMF_IPM_STATIC=off|fallback|regularized, SMF_IPM_STATIC_ZERO=1,
 /// SMF_IPM_SCALAR=1 (IpmControl::scalar_shift 1e-8; a value below 1 is the
-/// shift itself). SMF_IPM_REFINE=off|auto|on (IpmControl::refine) is off
-/// unless set too: it saves iterations with fast_step_computation, but costs
-/// more time than that on most problems measured. The exceptions are
+/// shift itself). SMF_IPM_REFINE=off|matching|auto|on (IpmControl::refine) is
+/// matching unless set: solves under an extreme MC64 scale are refined when
+/// IPOPT does not do it (fast_step_computation). Refining all of them (auto)
+/// saves iterations there, but costs more time than that on most problems
+/// measured. The other exceptions are
 /// SMF_IPM_RESCALE (IpmControl::rescue_scaling) and SMF_IPM_REORDER
 /// (IpmControl::rescue_ordering), on unless "off": they act only where a
 /// factorization breaks down or its delays multiply its work. IpmControl::
@@ -423,8 +425,10 @@ inline IpmControl ipopt_plugin_ipm_control()
             ipm.refine = IpmRefine::Auto;
         else if (r != nullptr && std::strcmp(r, "on") == 0)
             ipm.refine = IpmRefine::On;
-        else
+        else if (r != nullptr && std::strcmp(r, "off") == 0)
             ipm.refine = IpmRefine::Off;
+        else
+            ipm.refine = IpmRefine::Matching;
         const char *s = std::getenv("SMF_IPM_RESCALE");
         ipm.rescue_scaling = s == nullptr || std::strcmp(s, "off") != 0;
         const char *p = std::getenv("SMF_PIVOT_SEARCH");

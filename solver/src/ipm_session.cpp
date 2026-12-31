@@ -4,6 +4,7 @@
 #include "smf/factor_indef.hpp"
 #include "smf/pivot_order.hpp"
 #include "smf/refinement.hpp"
+#include "smf/scaling.hpp"
 
 #include "parallel/par_for.hpp"
 
@@ -337,6 +338,7 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
   } else {
     factor_scale_.clear();
   }
+  factor_scale_amplifies_ = user_scale_once_ && user_scale_amplifies_;
   if (user_scale_once_) {
     ctrl_.user_scale = nullptr;
     user_scale_once_ = false;
@@ -813,9 +815,10 @@ bool IpmSession::prepare_ordering() {
 }
 
 void IpmSession::reset_refinement() {
-  refine_active_ = ipm_.refine != IpmRefine::Off;
+  refine_active_ = ipm_.refine == IpmRefine::Auto || ipm_.refine == IpmRefine::On;
   stats_.refine_active = refine_active_;
-  refine_watching_ = ipm_.refine == IpmRefine::Auto || ipm_.search_on_demand;
+  refine_watching_ =
+      ipm_.refine == IpmRefine::Auto || ipm_.refine == IpmRefine::Matching || ipm_.search_on_demand;
   caller_refines_ = false;
   factor_solved_ = false;
   refine_raised_ = false;
@@ -928,8 +931,23 @@ double IpmSession::refine_columns(double* x, int nrhs) {
   return worst;
 }
 
+bool IpmSession::amplifying_scale() {
+  if (factor_ctrl_.scaling == ScalingMethod::UserSupplied) return factor_scale_amplifies_;
+  if (factor_ctrl_.scaling != ScalingMethod::Matching) return false;
+  if (computed_scale_generation_ != factor_generation_) {
+    computed_scale_generation_ = factor_generation_;
+    computed_scale_amplifies_ = scale_amplifies(fk_.scale);
+  }
+  return computed_scale_amplifies_;
+}
+
 void IpmSession::refine_full(double* x, int nrhs) {
   const double reached = refine_columns(x, nrhs);
+  if (ipm_.refine == IpmRefine::Matching) {
+    stats_.refine_checked += nrhs;
+    if (reached > ipm_.refine_tol) ++stats_.refine_missed;
+    return;
+  }
   const std::size_t len = static_cast<std::size_t>(mat_.n) * static_cast<std::size_t>(nrhs);
   if (!(reached > ipm_.refine_tol) || refine_raise_tried_ || !std::isfinite(inf_norm(refine_rhs_.data(), len)))
     return;
@@ -1034,13 +1052,16 @@ int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
   // Feature 5: refine the solve, unless it is the caller's own refinement.
   const bool plain = job == SolveJob::Full && b != nullptr && n == mat_.n && nrhs > 0 && !last_spd_ok_ &&
                      ipm_.static_mode == StaticMode::Off && !refine_solve;
-  bool refine_own = refine_active_ && plain;
-  const bool watch = refine_watching_ && plain;
+  const bool matching = plain && ipm_.refine == IpmRefine::Matching && !caller_refines_ && amplifying_scale();
+  bool refine_own = matching || (plain && refine_active_);
+  // Matching alone needs to know the caller only once there is such a scale.
+  const bool watch =
+      refine_watching_ && plain && (ipm_.refine != IpmRefine::Matching || ipm_.search_on_demand || matching);
   if (watch) {
     const double bn = inf_norm(b, len);
     if (follows_up(bn)) {
       watch_followed_ = true;
-      if (ipm_.refine == IpmRefine::Auto) refine_own = false;
+      if (ipm_.refine != IpmRefine::On) refine_own = false;
     }
     watch_b_ = bn;
   }
@@ -1087,9 +1108,10 @@ void IpmSession::set_control(const Control& ctrl) {
   user_scale_once_ = false;
 }
 
-void IpmSession::set_user_scale(const double* scale) {
+void IpmSession::set_user_scale(const double* scale, bool amplifies) {
   ctrl_.user_scale = scale;
   user_scale_once_ = true;
+  user_scale_amplifies_ = amplifies;
 }
 
 } // namespace smf

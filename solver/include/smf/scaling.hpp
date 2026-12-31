@@ -14,6 +14,11 @@ namespace smf {
 std::vector<double> compute_equilibration_scale(const CscLower& A,
                                                 int num_iterations = 3);
 
+/// Whether the scale can take every correct digit of a solve for the unscaled
+/// matrix: unscaling multiplies a rounding error by up to 1/s_i in the row and
+/// 1/s_j in the column, so by 1/eps once a factor is below sqrt(eps).
+bool scale_amplifies(const std::vector<double>& scale) noexcept;
+
 bool validate_positive_scale(const std::vector<double>& scale, int n) noexcept;
 
 // UserSupplied copies `user_scale` (length A.n), which must be positive.

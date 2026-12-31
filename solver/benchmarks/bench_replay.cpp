@@ -495,9 +495,9 @@ int main(int argc, char **argv) {
         if (solver_id == "smf") {
             smf::IpmControl ipm = smf::ipopt_plugin_ipm_control();
             // The replay refines each solve itself, as IPOPT does by default.
-            // There Auto switches itself off after a few factors: no replay
-            // should time those.
-            if (ipm.refine == smf::IpmRefine::Auto) ipm.refine = smf::IpmRefine::Off;
+            // There Auto and Matching switch themselves off after a few
+            // factors: no replay should time those.
+            if (ipm.refine != smf::IpmRefine::On) ipm.refine = smf::IpmRefine::Off;
             if (!ipm_static.empty()) {
                 const auto ipm_mode = smf::bench::parse_ipm_static(ipm_static);
                 if (!ipm_mode) {

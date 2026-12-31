@@ -24,8 +24,10 @@ namespace smf {
 enum class StaticMode { Off, Fallback, Regularized };
 
 /// Feature 5, whether the session refines its full solves (IpmSession).
-/// Auto: unless the caller is seen to refine them itself.
-enum class IpmRefine { Off, Auto, On };
+/// Auto: unless the caller is seen to refine them itself. Matching: as Auto,
+/// but only solves whose factor carries a matching scale that can spoil them
+/// (scale_amplifies).
+enum class IpmRefine { Off, Matching, Auto, On };
 
 /// Interior-point options of an IpmSession.
 ///
@@ -104,6 +106,8 @@ struct IpmStats {
   int refine_raised = 0;           // 1 after a stall raised the pivoting (once per history)
   int refine_undone = 0;           // 1 when the raised pivoting left no usable factor
   int refine_contradicted = 0;     // the raised factor has another inertia than factor() reported
+  long refine_checked = 0;         // IpmRefine::Matching: solves whose residual was looked at
+  long refine_missed = 0;          // IpmRefine::Matching: solves that stayed above refine_tol
   long refine_equilibrated = 0;    // factorizations equilibrated because the caller raised pivot_u
   int cascade_retried = 0;         // a cascade stop factored again with equilibration (once per history)
   int cascade_rescued = 0;         // 1 when that gave a factor
@@ -232,6 +236,16 @@ struct IpmStats {
 /// its first solve, the initial multipliers.) Waiting passively for that
 /// evidence instead loses the gain: the first steps count most. A caller that
 /// refines pays for the first few solves.
+/// IpmRefine::Matching refines only solves whose factor carries a matching
+/// scale: one computed by its own factorization (ScalingMethod::Matching) or
+/// passed back for reuse (set_user_scale). On a KKT system whose entries span
+/// many orders of magnitude so does that scale, and a factor that is accurate
+/// for the scaled matrix can give solves that are wrong for the original one.
+/// Scales that cannot take all digits (scale_amplifies) are left alone: the
+/// solves with them are then not even checked.
+/// Mostly one step repairs them. A solve that stalls keeps its factor
+/// (IpmStats::refine_missed): raising the pivoting would replace the scale.
+/// It watches the caller like Auto, and leaves the solves to one that refines.
 /// Not used for positive definite matrices, in the static modes or on the
 /// scalar path.
 ///
@@ -398,7 +412,10 @@ class IpmSession {
   /// Control::user_scale for the next factor only (cleared after it): the
   /// MA97 "reuse" scaling. Call after set_control. factor() copies the n
   /// values, so the buffer need only live until factor() returns.
-  void set_user_scale(const double* scale);
+  /// `amplifies`: an earlier matching scaling computed it, and
+  /// scale_amplifies() holds for it (for IpmRefine::Matching; the caller tests
+  /// a scale once, not once per reuse).
+  void set_user_scale(const double* scale, bool amplifies = false);
 
   /// Feature 3b (StaticMode::Regularized): whether row i is a constraint row
   /// (regularized by -rho). Decided at the first factorization after
@@ -483,6 +500,7 @@ class IpmSession {
   int watch_run_ = 0;                  // solved factors in a row: > 0 with, < 0 without one
   double watch_b_ = 0.0, watch_x_ = 0.0;  // norms of the last solve with it
   bool caller_refines_ = false;        // watched and seen to refine its solves
+  bool amplifying_scale();             // the last factor carries a matching scale with scale_amplifies()
   bool factor_solved_ = false;         // the caller solved with the last factor
   std::vector<double> refine_x_, refine_r_, refine_kept_;
   ScalarLdlt scalar_;                  // analysed on ak_->cleaned's pattern
@@ -532,6 +550,9 @@ class IpmSession {
   Control ctrl_;         // current Control: next factor, and every solve's options
   Control factor_ctrl_;  // the last factor()'s Control; user_scale -> factor_scale_
   std::vector<double> factor_scale_;  // copy of the last factor()'s user scale
+  bool factor_scale_amplifies_ = false;  // and set_user_scale's `amplifies`
+  bool computed_scale_amplifies_ = false;  // scale_amplifies() of the matching scale of ...
+  std::uint64_t computed_scale_generation_ = ~std::uint64_t{0};  // ... this factor_generation_
   IpmControl ipm_;
   CscLower mat_;  // pattern + the values being factored
   std::unique_ptr<AnalysisKeep> ak_;
@@ -554,6 +575,7 @@ class IpmSession {
   // factor()).
   std::uint64_t refine_values_generation_ = ~std::uint64_t{0};
   bool user_scale_once_ = false;
+  bool user_scale_amplifies_ = false;    // set_user_scale's `amplifies`, for the next factor
   bool solvable_ = false;        // last factor Ok or Singular
   bool aborted_ = false;         // last factor WrongInertia: complete it before solving
   bool pending_accept_ = false;  // last factor usable and not yet solved with

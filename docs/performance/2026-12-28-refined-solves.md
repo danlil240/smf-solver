@@ -6,7 +6,8 @@ Machine: 4 cores of a 2.3 GHz Xeon (cloud VM), one thread per run, OpenBLAS, IPO
 
 ## Decision
 
-The refinement is off by default (`SMF_IPM_REFINE=auto` turns it on). The scaling rules further down are on
+The refinement is off by default (`SMF_IPM_REFINE=auto` turns it on). Since 2026-12-31 solves under IPOPT's MC64
+scaling are the exception ([results](2026-12-31-mc64-solves.md)). The scaling rules further down are on
 (`SMF_IPM_RESCALE=off` turns them off). Both were one switch, on by default, when the numbers below were measured, so
 "after" means `auto` with the scaling.
 
