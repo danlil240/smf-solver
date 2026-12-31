@@ -47,7 +47,7 @@ Plugin settings come from environment variables, each read once per process:
 | `SMF_PIVOT_SEARCH` | `off`: take the first pivot that passes IPOPT's threshold, as smf did up to 0.3.5. By default smf looks for a better one in the same block when that pivot is weak, in the factorizations where IPOPT's own check does not cover it, see below. `always`: in all of them |
 | `SMF_SLACK_ELIM=on` | Slack-pair elimination, see below |
 | `SMF_IPM_SCALAR=1` | Shifted scalar factorization for small, very sparse problems, see below |
-| `SMF_IPM_REFINE` | Refined solves, see below. Default `matching`: when IPOPT does not refine them (`fast_step_computation=yes`), and only under IPOPT's MC64 scaling; `auto`: the same for all solves; `on`: always; `off`: never |
+| `SMF_IPM_REFINE` | Refined solves, see below. Default `matching`: when IPOPT does not refine them (`fast_step_computation=yes`), and only under an extreme MC64 scale; `auto`: the same for all solves; `on`: always; `off`: never |
 | `SMF_IPM_RESCALE` | `off`: no extra scaling when pivoting breaks down, see below. On by default |
 | `SMF_IPM_REORDER` | `off`: keep the first ordering when delayed pivots multiply the work, see below. On by default |
 | `SMF_KERNEL_ISA=baseline` | Packages for every x86-64 processor: do not use the AVX2 kernels ([building.md](building.md), `SMF_KERNEL_DISPATCH`) |
@@ -90,7 +90,7 @@ If you want both the full HSL and smf in one IPOPT, patch IPOPT with the native 
 
 By default IPOPT checks each step against its linear system and refines it. When that does not reach the tolerance, it asks the linear solver for a more careful factorization. With `fast_step_computation=yes` (AeroSandbox sets it, for example) IPOPT does neither, and an inaccurate step goes unnoticed.
 
-In one case this can end a whole solve, and there the plugin refines by default. When many pivots are delayed, IPOPT asks the linear solver for MC64 scaling and keeps the scale for later factorizations. On a problem whose KKT entries span many orders of magnitude, a factor that is accurate for the scaled matrix can give steps that are wrong for the original one, and IPOPT then ends with `Restoration_Failed`, for example. Under such a scale the plugin checks each solve and refines it when it misses the tolerance (1e-10), unless it has seen that IPOPT does so. Solves without that scale are not touched. `SMF_IPM_REFINE=off` turns it off. [Test results](performance/2026-12-31-mc64-solves.md).
+In one case this can end a whole solve, and there the plugin refines by default. When many pivots are delayed, IPOPT asks the linear solver for MC64 scaling and keeps the scale for later factorizations. On a problem whose KKT entries span many orders of magnitude, a factor that is accurate for the scaled matrix can give steps that are wrong for the original one, and IPOPT then ends with `Restoration_Failed`, for example. Once a scale factor is below 1.5e-8 (the square root of the machine precision), the plugin checks each solve and refines it when it misses the tolerance (1e-10), unless it has seen that IPOPT does so. All other solves are left as they are, at no cost. `SMF_IPM_REFINE=off` turns it off. [Test results](performance/2026-12-31-mc64-solves.md).
 
 With `SMF_IPM_REFINE=auto` the plugin does this for all solves: it refines every solve to the same tolerance (1e-10), and when a refinement stalls it raises the pivot threshold to 1e-6 with equilibration scaling for the rest of the solve. It finds out from the first few factorizations whether IPOPT refines, and if so it stops.
 
