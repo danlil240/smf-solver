@@ -1,139 +1,139 @@
 machine,problem,linear_solver,wall_s,iterations,solved,ipopt_exit,linear_system_s,function_eval_s
-Core i9-12900K,arki0003,MA57 (BLAS 1 thread),1.732,323,yes,Optimal Solution Found.,1.411,0.219
-Core i9-12900K,arki0003,smf 8 threads,0.653,326,yes,Optimal Solution Found.,0.283,0.235
-Core i9-12900K,arki0003,smf 1 thread,0.579,289,yes,Optimal Solution Found.,0.295,0.19
-Core i9-12900K,arki0009,MA57 (BLAS 1 thread),5.979,319,yes,Optimal Solution Found.,5.691,0.058
-Core i9-12900K,arki0009,smf 8 threads,1.465,319,yes,Optimal Solution Found.,1.101,0.08
-Core i9-12900K,arki0009,smf 1 thread,2.034,319,yes,Optimal Solution Found.,1.783,0.051
-Core i9-12900K,bearing_400,MA57 (BLAS 1 thread),5.752,16,yes,Optimal Solution Found.,2.406,1.58
-Core i9-12900K,bearing_400,smf 8 threads,4.059,16,yes,Optimal Solution Found.,0.658,1.618
-Core i9-12900K,bearing_400,smf 1 thread,4.64,16,yes,Optimal Solution Found.,1.425,1.556
-Core i9-12900K,camshape_6400,MA57 (BLAS 1 thread),2.994,87,yes,Optimal Solution Found.,2.627,0.197
-Core i9-12900K,camshape_6400,smf 8 threads,1.015,87,yes,Optimal Solution Found.,0.514,0.233
-Core i9-12900K,camshape_6400,smf 1 thread,0.771,87,yes,Optimal Solution Found.,0.379,0.209
-Core i9-12900K,clnlbeam,MA57 (BLAS 1 thread),385.723,3000,no,Maximum Number of Iterations Exceeded.,345.002,32.967
-Core i9-12900K,clnlbeam,smf 8 threads,71.986,2556,yes,Optimal Solution Found.,34.454,29.88
-Core i9-12900K,clnlbeam,smf 1 thread,12.505,483,yes,Optimal Solution Found.,5.765,5.428
-Core i9-12900K,cont5_1_l,MA57 (BLAS 1 thread),15.663,16,yes,Optimal Solution Found.,13.251,0.063
-Core i9-12900K,cont5_1_l,smf 8 threads,1.627,16,yes,Optimal Solution Found.,0.732,0.072
-Core i9-12900K,cont5_1_l,smf 1 thread,3.405,16,yes,Optimal Solution Found.,2.298,0.061
-Core i9-12900K,cont5_2_1_l,MA57 (BLAS 1 thread),37.475,42,yes,Optimal Solution Found.,34.908,0.183
-Core i9-12900K,cont5_2_1_l,smf 8 threads,7.853,40,yes,Optimal Solution Found.,6.662,0.163
-Core i9-12900K,cont5_2_1_l,smf 1 thread,7.175,41,yes,Optimal Solution Found.,5.869,0.15
-Core i9-12900K,cont5_2_2_l,MA57 (BLAS 1 thread),56.888,56,yes,Optimal Solution Found.,54.11,0.211
-Core i9-12900K,cont5_2_2_l,smf 8 threads,3.331,48,yes,Optimal Solution Found.,2.179,0.183
-Core i9-12900K,cont5_2_2_l,smf 1 thread,8.194,48,yes,Optimal Solution Found.,6.822,0.182
-Core i9-12900K,cont5_2_3_l,MA57 (BLAS 1 thread),73.463,56,yes,Optimal Solution Found.,69.462,0.473
-Core i9-12900K,cont5_2_3_l,smf 8 threads,3.772,55,yes,Optimal Solution Found.,2.543,0.215
-Core i9-12900K,cont5_2_3_l,smf 1 thread,9.321,55,yes,Optimal Solution Found.,7.868,0.209
-Core i9-12900K,cont5_2_4_l,MA57 (BLAS 1 thread),32.736,14,yes,Optimal Solution Found.,28.724,0.805
-Core i9-12900K,cont5_2_4_l,smf 8 threads,11.882,17,yes,Optimal Solution Found.,9.989,0.747
-Core i9-12900K,cont5_2_4_l,smf 1 thread,28.834,19,yes,Optimal Solution Found.,26.399,0.763
-Core i9-12900K,corkscrw,MA57 (BLAS 1 thread),27.318,379,yes,Optimal Solution Found.,23.462,1.433
-Core i9-12900K,corkscrw,smf 8 threads,8.365,386,yes,Optimal Solution Found.,5.369,1.274
-Core i9-12900K,corkscrw,smf 1 thread,6.657,379,yes,Optimal Solution Found.,4.3,1.184
-Core i9-12900K,dirichlet_120,MA57 (BLAS 1 thread),86.561,56,yes,Optimal Solution Found.,63.55,17.96
-Core i9-12900K,dirichlet_120,smf 8 threads,28.003,56,yes,Optimal Solution Found.,7.734,16.532
-Core i9-12900K,dirichlet_120,smf 1 thread,48.587,56,yes,Optimal Solution Found.,28.846,15.561
-Core i9-12900K,dtoc1nd,MA57 (BLAS 1 thread),3.208,8,yes,Optimal Solution Found.,0.175,1.479
-Core i9-12900K,dtoc1nd,smf 8 threads,2.99,8,yes,Optimal Solution Found.,0.127,1.48
-Core i9-12900K,dtoc1nd,smf 1 thread,2.84,8,yes,Optimal Solution Found.,0.093,1.428
-Core i9-12900K,dtoc2,MA57 (BLAS 1 thread),7.817,5,yes,Optimal Solution Found.,5.644,0.467
-Core i9-12900K,dtoc2,smf 8 threads,2.37,5,yes,Optimal Solution Found.,0.532,0.509
-Core i9-12900K,dtoc2,smf 1 thread,2.89,5,yes,Optimal Solution Found.,1.166,0.464
-Core i9-12900K,elec_400,MA57 (BLAS 1 thread),38.104,126,yes,Optimal Solution Found.,23.249,14.412
-Core i9-12900K,elec_400,smf 8 threads,26.468,126,yes,Optimal Solution Found.,5.743,20.198
-Core i9-12900K,elec_400,smf 1 thread,26.141,126,yes,Optimal Solution Found.,11.095,14.544
-Core i9-12900K,ex1_160,MA57 (BLAS 1 thread),1.485,10,yes,Optimal Solution Found.,0.752,0.07
-Core i9-12900K,ex1_160,smf 8 threads,0.619,10,yes,Optimal Solution Found.,0.208,0.07
-Core i9-12900K,ex1_160,smf 1 thread,1.066,10,yes,Optimal Solution Found.,0.597,0.073
-Core i9-12900K,ex1_320,MA57 (BLAS 1 thread),8.138,9,yes,Optimal Solution Found.,5.002,0.261
-Core i9-12900K,ex1_320,smf 8 threads,2.194,9,yes,Optimal Solution Found.,0.663,0.283
-Core i9-12900K,ex1_320,smf 1 thread,3.483,9,yes,Optimal Solution Found.,1.865,0.277
-Core i9-12900K,ex4_2_160,MA57 (BLAS 1 thread),1.827,21,yes,Optimal Solution Found.,1.293,0.192
-Core i9-12900K,ex4_2_160,smf 8 threads,0.936,21,yes,Optimal Solution Found.,0.382,0.21
-Core i9-12900K,ex4_2_160,smf 1 thread,1.556,21,yes,Optimal Solution Found.,1.027,0.203
-Core i9-12900K,ex4_2_320,MA57 (BLAS 1 thread),7.835,17,yes,Optimal Solution Found.,5.743,0.7
-Core i9-12900K,ex4_2_320,smf 8 threads,3.458,17,yes,Optimal Solution Found.,1.362,0.737
-Core i9-12900K,ex4_2_320,smf 1 thread,5.689,17,yes,Optimal Solution Found.,3.552,0.698
-Core i9-12900K,ex8_2_2,MA57 (BLAS 1 thread),0.391,67,yes,Optimal Solution Found.,0.264,0.055
-Core i9-12900K,ex8_2_2,smf 8 threads,0.268,67,yes,Optimal Solution Found.,0.093,0.068
-Core i9-12900K,ex8_2_2,smf 1 thread,0.224,67,yes,Optimal Solution Found.,0.086,0.057
-Core i9-12900K,ex8_2_3,MA57 (BLAS 1 thread),0.869,71,yes,Optimal Solution Found.,0.533,0.168
-Core i9-12900K,ex8_2_3,smf 8 threads,0.595,71,yes,Optimal Solution Found.,0.189,0.207
-Core i9-12900K,ex8_2_3,smf 1 thread,0.518,71,yes,Optimal Solution Found.,0.198,0.189
-Core i9-12900K,gasoil_3200,MA57 (BLAS 1 thread),64.795,14,yes,Optimal Solution Found.,64.225,0.274
-Core i9-12900K,gasoil_3200,smf 8 threads,0.88,14,yes,Optimal Solution Found.,0.247,0.292
-Core i9-12900K,gasoil_3200,smf 1 thread,0.796,14,yes,Optimal Solution Found.,0.213,0.272
-Core i9-12900K,henon_120,MA57 (BLAS 1 thread),110.647,266,yes,Optimal Solution Found.,76.386,32.37
-Core i9-12900K,henon_120,smf 8 threads,49.093,266,yes,Optimal Solution Found.,12.793,34.649
-Core i9-12900K,henon_120,smf 1 thread,74.107,266,yes,Optimal Solution Found.,40.19,32.27
-Core i9-12900K,lane_emden_120,MA57 (BLAS 1 thread),94.942,84,yes,Optimal Solution Found.,74.783,16.675
-Core i9-12900K,lane_emden_120,smf 8 threads,31.52,84,yes,Optimal Solution Found.,11.205,17.82
-Core i9-12900K,lane_emden_120,smf 1 thread,57.282,84,yes,Optimal Solution Found.,37.336,17.119
-Core i9-12900K,marine_1600,MA57 (BLAS 1 thread),2.914,16,yes,Optimal Solution Found.,2.3,0.293
-Core i9-12900K,marine_1600,smf 8 threads,0.956,14,yes,Optimal Solution Found.,0.327,0.298
-Core i9-12900K,marine_1600,smf 1 thread,0.846,14,yes,Optimal Solution Found.,0.299,0.266
-Core i9-12900K,NARX_CFy,MA57 (BLAS 1 thread),252.963,420,yes,Optimal Solution Found.,245.096,6.858
-Core i9-12900K,NARX_CFy,smf 8 threads,30.496,597,yes,Optimal Solution Found.,19.348,9.583
-Core i9-12900K,NARX_CFy,smf 1 thread,31.179,468,yes,Optimal Solution Found.,23.234,6.95
-Core i9-12900K,optmass,MA57 (BLAS 1 thread),7.755,28,yes,Optimal Solution Found.,7.456,0.091
-Core i9-12900K,optmass,smf 8 threads,0.921,28,yes,Optimal Solution Found.,0.558,0.087
-Core i9-12900K,optmass,smf 1 thread,0.777,28,yes,Optimal Solution Found.,0.461,0.084
-Core i9-12900K,pinene_3200,MA57 (BLAS 1 thread),3.507,11,yes,Optimal Solution Found.,2.088,0.331
-Core i9-12900K,pinene_3200,smf 8 threads,1.394,13,yes,Optimal Solution Found.,0.401,0.445
-Core i9-12900K,pinene_3200,smf 1 thread,1.205,13,yes,Optimal Solution Found.,0.352,0.389
-Core i9-12900K,qcqp1000-1nc,MA57 (BLAS 1 thread),18.181,177,yes,Optimal Solution Found.,7.267,10.475
-Core i9-12900K,qcqp1000-1nc,smf 8 threads,14.224,177,yes,Optimal Solution Found.,2.03,11.774
-Core i9-12900K,qcqp1000-1nc,smf 1 thread,13.821,177,yes,Optimal Solution Found.,2.983,10.445
-Core i9-12900K,qcqp1000-2c,MA57 (BLAS 1 thread),26.661,99,yes,Optimal Solution Found.,9.353,16.486
-Core i9-12900K,qcqp1000-2c,smf 8 threads,22.051,99,yes,Optimal Solution Found.,2.613,18.442
-Core i9-12900K,qcqp1000-2c,smf 1 thread,20.836,99,yes,Optimal Solution Found.,3.514,16.478
-Core i9-12900K,qcqp1000-2nc,MA57 (BLAS 1 thread),65.697,358,yes,Optimal Solution Found.,14.343,39.532
-Core i9-12900K,qcqp1000-2nc,smf 8 threads,51.504,360,yes,Optimal Solution Found.,3.105,44.558
-Core i9-12900K,qcqp1000-2nc,smf 1 thread,51.232,356,yes,Optimal Solution Found.,4.415,42.362
-Core i9-12900K,qcqp1500-1c,MA57 (BLAS 1 thread),105.991,99,yes,Optimal Solution Found.,36.48,65.851
-Core i9-12900K,qcqp1500-1c,smf 8 threads,82.403,99,yes,Optimal Solution Found.,5.312,73.507
-Core i9-12900K,qcqp1500-1c,smf 1 thread,79.031,99,yes,Optimal Solution Found.,9.517,66.133
-Core i9-12900K,qcqp1500-1nc,MA57 (BLAS 1 thread),1563.067,1466,yes,Optimal Solution Found.,776.635,780.167
-Core i9-12900K,qcqp1500-1nc,smf 8 threads,1306.423,2101,yes,Optimal Solution Found.,245.289,1054.111
-Core i9-12900K,qcqp1500-1nc,smf 1 thread,2168.403,2999,yes,Optimal Solution Found.,815.523,1346.424
-Core i9-12900K,qcqp500-3c,MA57 (BLAS 1 thread),714.658,329,yes,Optimal Solution Found.,4.296,701.762
-Core i9-12900K,qcqp500-3c,smf 8 threads,558.461,329,yes,Optimal Solution Found.,1.234,550.323
-Core i9-12900K,qcqp500-3c,smf 1 thread,561.116,329,yes,Optimal Solution Found.,1.158,553.386
-Core i9-12900K,qcqp500-3nc,MA57 (BLAS 1 thread),145.086,129,yes,Optimal Solution Found.,2.323,134.434
-Core i9-12900K,qcqp500-3nc,smf 8 threads,110.791,129,yes,Optimal Solution Found.,0.579,103.695
-Core i9-12900K,qcqp500-3nc,smf 1 thread,110.859,129,yes,Optimal Solution Found.,0.589,103.718
-Core i9-12900K,qcqp750-2c,MA57 (BLAS 1 thread),356.318,71,yes,Optimal Solution Found.,1.973,292.163
-Core i9-12900K,qcqp750-2c,smf 8 threads,278.363,71,yes,Optimal Solution Found.,0.437,223.509
-Core i9-12900K,qcqp750-2c,smf 1 thread,270.127,71,yes,Optimal Solution Found.,0.543,218.03
-Core i9-12900K,qcqp750-2nc,MA57 (BLAS 1 thread),630.323,112,yes,Optimal Solution Found.,5.093,561.372
-Core i9-12900K,qcqp750-2nc,smf 8 threads,470.832,112,yes,Optimal Solution Found.,0.969,418.106
-Core i9-12900K,qcqp750-2nc,smf 1 thread,456.497,112,yes,Optimal Solution Found.,1.223,404.781
-Core i9-12900K,robot_1600,MA57 (BLAS 1 thread),1.187,35,yes,Optimal Solution Found.,0.845,0.162
-Core i9-12900K,robot_1600,smf 8 threads,0.488,35,yes,Optimal Solution Found.,0.216,0.123
-Core i9-12900K,robot_1600,smf 1 thread,0.473,35,yes,Optimal Solution Found.,0.231,0.121
-Core i9-12900K,robot_a,MA57 (BLAS 1 thread),760.442,3000,no,Maximum Number of Iterations Exceeded.,365.75,375.812
-Core i9-12900K,robot_a,smf 8 threads,385.754,3000,no,Maximum Number of Iterations Exceeded.,78.813,284.752
-Core i9-12900K,robot_a,smf 1 thread,376.51,3000,no,Maximum Number of Iterations Exceeded.,86.41,274.794
-Core i9-12900K,robot_b,MA57 (BLAS 1 thread),779.774,3000,no,Maximum Number of Iterations Exceeded.,391.098,369.946
-Core i9-12900K,robot_b,smf 8 threads,406.214,3000,no,Maximum Number of Iterations Exceeded.,79.878,304.131
-Core i9-12900K,robot_b,smf 1 thread,374.593,3000,no,Maximum Number of Iterations Exceeded.,87.509,272.044
-Core i9-12900K,robot_c,MA57 (BLAS 1 thread),730.16,3000,no,Maximum Number of Iterations Exceeded.,319.668,390.541
-Core i9-12900K,robot_c,smf 8 threads,372.585,3000,no,Maximum Number of Iterations Exceeded.,70.993,279.161
-Core i9-12900K,robot_c,smf 1 thread,360.547,3000,no,Maximum Number of Iterations Exceeded.,66.154,278.412
-Core i9-12900K,rocket_12800,MA57 (BLAS 1 thread),7.241,30,yes,Optimal Solution Found.,5.654,1.071
-Core i9-12900K,rocket_12800,smf 8 threads,1.895,30,yes,Optimal Solution Found.,0.624,0.806
-Core i9-12900K,rocket_12800,smf 1 thread,1.829,30,yes,Optimal Solution Found.,0.596,0.797
-Core i9-12900K,steering_12800,MA57 (BLAS 1 thread),11.756,23,yes,Optimal Solution Found.,10.396,0.465
-Core i9-12900K,steering_12800,smf 8 threads,1.241,23,yes,Optimal Solution Found.,0.529,0.34
-Core i9-12900K,steering_12800,smf 1 thread,1.163,23,yes,Optimal Solution Found.,0.497,0.35
-Core i9-12900K,svanberg,MA57 (BLAS 1 thread),10.562,34,yes,Optimal Solution Found.,6.489,2.108
-Core i9-12900K,svanberg,smf 8 threads,4.251,34,yes,Optimal Solution Found.,1.742,1.623
-Core i9-12900K,svanberg,smf 1 thread,4.169,34,yes,Optimal Solution Found.,1.732,1.613
-Core i9-12900K,WM_CFy,MA57 (BLAS 1 thread),3569.799,821,yes,Optimal Solution Found.,900.756,2662.77
-Core i9-12900K,WM_CFy,smf 8 threads,1723.732,601,yes,Optimal Solution Found.,47.14,1671.37
-Core i9-12900K,WM_CFy,smf 1 thread,1717.617,576,yes,Optimal Solution Found.,107.087,1605.782
+Core i9-12900K,arki0003,MA57 (BLAS 1 thread),0.953,292,yes,Optimal Solution Found.,0.663,0.222
+Core i9-12900K,arki0003,smf 8 threads,0.461,321,yes,Optimal Solution Found.,0.164,0.228
+Core i9-12900K,arki0003,smf 1 thread,0.486,288,yes,Optimal Solution Found.,0.207,0.214
+Core i9-12900K,arki0009,MA57 (BLAS 1 thread),5.082,319,yes,Optimal Solution Found.,4.849,0.059
+Core i9-12900K,arki0009,smf 8 threads,0.929,319,yes,Optimal Solution Found.,0.732,0.057
+Core i9-12900K,arki0009,smf 1 thread,1.747,319,yes,Optimal Solution Found.,1.544,0.055
+Core i9-12900K,bearing_400,MA57 (BLAS 1 thread),4.317,16,yes,Optimal Solution Found.,1.968,1.514
+Core i9-12900K,bearing_400,smf 8 threads,2.827,16,yes,Optimal Solution Found.,0.454,1.514
+Core i9-12900K,bearing_400,smf 1 thread,3.637,16,yes,Optimal Solution Found.,1.282,1.513
+Core i9-12900K,camshape_6400,MA57 (BLAS 1 thread),1.292,87,yes,Optimal Solution Found.,0.976,0.198
+Core i9-12900K,camshape_6400,smf 8 threads,0.63,87,yes,Optimal Solution Found.,0.292,0.203
+Core i9-12900K,camshape_6400,smf 1 thread,0.616,87,yes,Optimal Solution Found.,0.289,0.198
+Core i9-12900K,clnlbeam,MA57 (BLAS 1 thread),274.64,3000,no,Maximum Number of Iterations Exceeded.,235.491,32.168
+Core i9-12900K,clnlbeam,smf 8 threads,12.721,574,yes,Optimal Solution Found.,5.068,6.344
+Core i9-12900K,clnlbeam,smf 1 thread,12.73,574,yes,Optimal Solution Found.,5.105,6.314
+Core i9-12900K,cont5_1_l,MA57 (BLAS 1 thread),11.584,16,yes,Optimal Solution Found.,10.148,0.057
+Core i9-12900K,cont5_1_l,smf 8 threads,1.144,16,yes,Optimal Solution Found.,0.565,0.056
+Core i9-12900K,cont5_1_l,smf 1 thread,2.859,16,yes,Optimal Solution Found.,1.98,0.055
+Core i9-12900K,cont5_2_1_l,MA57 (BLAS 1 thread),28.524,43,yes,Optimal Solution Found.,26.836,0.141
+Core i9-12900K,cont5_2_1_l,smf 8 threads,2.536,41,yes,Optimal Solution Found.,1.692,0.132
+Core i9-12900K,cont5_2_1_l,smf 1 thread,6.229,41,yes,Optimal Solution Found.,5.167,0.133
+Core i9-12900K,cont5_2_2_l,MA57 (BLAS 1 thread),28.327,46,yes,Optimal Solution Found.,26.6,0.154
+Core i9-12900K,cont5_2_2_l,smf 8 threads,2.494,48,yes,Optimal Solution Found.,1.667,0.159
+Core i9-12900K,cont5_2_2_l,smf 1 thread,7.089,48,yes,Optimal Solution Found.,5.964,0.156
+Core i9-12900K,cont5_2_3_l,MA57 (BLAS 1 thread),41.116,55,yes,Optimal Solution Found.,39.345,0.182
+Core i9-12900K,cont5_2_3_l,smf 8 threads,2.777,55,yes,Optimal Solution Found.,1.893,0.178
+Core i9-12900K,cont5_2_3_l,smf 1 thread,8.032,55,yes,Optimal Solution Found.,6.847,0.178
+Core i9-12900K,cont5_2_4_l,MA57 (BLAS 1 thread),30.129,14,yes,Optimal Solution Found.,27.079,0.565
+Core i9-12900K,cont5_2_4_l,smf 8 threads,2.129,14,yes,Optimal Solution Found.,0.867,0.567
+Core i9-12900K,cont5_2_4_l,smf 1 thread,4.378,14,yes,Optimal Solution Found.,2.439,0.559
+Core i9-12900K,corkscrw,MA57 (BLAS 1 thread),24.164,385,yes,Optimal Solution Found.,20.818,1.138
+Core i9-12900K,corkscrw,smf 8 threads,5.341,384,yes,Optimal Solution Found.,3.248,1.125
+Core i9-12900K,corkscrw,smf 1 thread,5.394,384,yes,Optimal Solution Found.,3.291,1.131
+Core i9-12900K,dirichlet_120,MA57 (BLAS 1 thread),75.866,56,yes,Optimal Solution Found.,58.878,14.408
+Core i9-12900K,dirichlet_120,smf 8 threads,22.959,56,yes,Optimal Solution Found.,6.424,14.559
+Core i9-12900K,dirichlet_120,smf 1 thread,49.036,56,yes,Optimal Solution Found.,32.19,14.448
+Core i9-12900K,dtoc1nd,MA57 (BLAS 1 thread),2.167,8,yes,Optimal Solution Found.,0.087,1.384
+Core i9-12900K,dtoc1nd,smf 8 threads,2.185,8,yes,Optimal Solution Found.,0.075,1.395
+Core i9-12900K,dtoc1nd,smf 1 thread,2.185,8,yes,Optimal Solution Found.,0.084,1.388
+Core i9-12900K,dtoc2,MA57 (BLAS 1 thread),6.339,5,yes,Optimal Solution Found.,4.933,0.427
+Core i9-12900K,dtoc2,smf 8 threads,1.689,5,yes,Optimal Solution Found.,0.487,0.423
+Core i9-12900K,dtoc2,smf 1 thread,2.487,5,yes,Optimal Solution Found.,1.203,0.422
+Core i9-12900K,elec_400,MA57 (BLAS 1 thread),30.933,126,yes,Optimal Solution Found.,16.506,14.038
+Core i9-12900K,elec_400,smf 8 threads,18.564,126,yes,Optimal Solution Found.,4.095,14.093
+Core i9-12900K,elec_400,smf 1 thread,26.47,126,yes,Optimal Solution Found.,11.905,14.117
+Core i9-12900K,ex1_160,MA57 (BLAS 1 thread),1.278,10,yes,Optimal Solution Found.,0.641,0.066
+Core i9-12900K,ex1_160,smf 8 threads,0.389,10,yes,Optimal Solution Found.,0.127,0.065
+Core i9-12900K,ex1_160,smf 1 thread,0.7,10,yes,Optimal Solution Found.,0.342,0.065
+Core i9-12900K,ex1_320,MA57 (BLAS 1 thread),7.71,9,yes,Optimal Solution Found.,4.832,0.251
+Core i9-12900K,ex1_320,smf 8 threads,1.466,9,yes,Optimal Solution Found.,0.495,0.249
+Core i9-12900K,ex1_320,smf 1 thread,2.956,9,yes,Optimal Solution Found.,1.813,0.249
+Core i9-12900K,ex4_2_160,MA57 (BLAS 1 thread),1.392,21,yes,Optimal Solution Found.,0.989,0.185
+Core i9-12900K,ex4_2_160,smf 8 threads,0.682,21,yes,Optimal Solution Found.,0.284,0.185
+Core i9-12900K,ex4_2_160,smf 1 thread,1.242,21,yes,Optimal Solution Found.,0.839,0.184
+Core i9-12900K,ex4_2_320,MA57 (BLAS 1 thread),6.107,17,yes,Optimal Solution Found.,4.545,0.659
+Core i9-12900K,ex4_2_320,smf 8 threads,2.398,17,yes,Optimal Solution Found.,0.914,0.657
+Core i9-12900K,ex4_2_320,smf 1 thread,5.042,17,yes,Optimal Solution Found.,3.386,0.658
+Core i9-12900K,ex8_2_2,MA57 (BLAS 1 thread),0.264,67,yes,Optimal Solution Found.,0.153,0.066
+Core i9-12900K,ex8_2_2,smf 8 threads,0.163,67,yes,Optimal Solution Found.,0.049,0.066
+Core i9-12900K,ex8_2_2,smf 1 thread,0.177,67,yes,Optimal Solution Found.,0.063,0.067
+Core i9-12900K,ex8_2_3,MA57 (BLAS 1 thread),0.55,71,yes,Optimal Solution Found.,0.292,0.173
+Core i9-12900K,ex8_2_3,smf 8 threads,0.356,71,yes,Optimal Solution Found.,0.098,0.166
+Core i9-12900K,ex8_2_3,smf 1 thread,0.412,71,yes,Optimal Solution Found.,0.146,0.174
+Core i9-12900K,gasoil_3200,MA57 (BLAS 1 thread),59.514,14,yes,Optimal Solution Found.,59.102,0.258
+Core i9-12900K,gasoil_3200,smf 8 threads,0.612,14,yes,Optimal Solution Found.,0.166,0.255
+Core i9-12900K,gasoil_3200,smf 1 thread,0.608,14,yes,Optimal Solution Found.,0.165,0.261
+Core i9-12900K,henon_120,MA57 (BLAS 1 thread),101.549,266,yes,Optimal Solution Found.,70.442,29.826
+Core i9-12900K,henon_120,smf 8 threads,41.211,266,yes,Optimal Solution Found.,9.882,30.203
+Core i9-12900K,henon_120,smf 1 thread,73.72,266,yes,Optimal Solution Found.,42.616,29.826
+Core i9-12900K,lane_emden_120,MA57 (BLAS 1 thread),88.256,84,yes,Optimal Solution Found.,71.007,15.094
+Core i9-12900K,lane_emden_120,smf 8 threads,26.017,84,yes,Optimal Solution Found.,9.21,15.231
+Core i9-12900K,lane_emden_120,smf 1 thread,58.861,84,yes,Optimal Solution Found.,41.787,15.083
+Core i9-12900K,marine_1600,MA57 (BLAS 1 thread),2.616,16,yes,Optimal Solution Found.,2.094,0.293
+Core i9-12900K,marine_1600,smf 8 threads,0.64,13,yes,Optimal Solution Found.,0.2,0.243
+Core i9-12900K,marine_1600,smf 1 thread,0.641,13,yes,Optimal Solution Found.,0.202,0.242
+Core i9-12900K,NARX_CFy,MA57 (BLAS 1 thread),209.94,421,yes,Optimal Solution Found.,202.963,6.191
+Core i9-12900K,NARX_CFy,smf 8 threads,14.268,403,yes,Optimal Solution Found.,7.606,5.964
+Core i9-12900K,NARX_CFy,smf 1 thread,24.163,441,yes,Optimal Solution Found.,16.822,6.57
+Core i9-12900K,optmass,MA57 (BLAS 1 thread),6.406,28,yes,Optimal Solution Found.,6.179,0.087
+Core i9-12900K,optmass,smf 8 threads,0.593,28,yes,Optimal Solution Found.,0.332,0.083
+Core i9-12900K,optmass,smf 1 thread,0.6,28,yes,Optimal Solution Found.,0.336,0.084
+Core i9-12900K,pinene_3200,MA57 (BLAS 1 thread),3.166,13,yes,Optimal Solution Found.,2.14,0.385
+Core i9-12900K,pinene_3200,smf 8 threads,0.959,13,yes,Optimal Solution Found.,0.256,0.378
+Core i9-12900K,pinene_3200,smf 1 thread,0.962,13,yes,Optimal Solution Found.,0.261,0.382
+Core i9-12900K,qcqp1000-1nc,MA57 (BLAS 1 thread),16.442,177,yes,Optimal Solution Found.,6.459,9.666
+Core i9-12900K,qcqp1000-1nc,smf 8 threads,11.845,177,yes,Optimal Solution Found.,1.868,9.706
+Core i9-12900K,qcqp1000-1nc,smf 1 thread,13.841,177,yes,Optimal Solution Found.,3.907,9.65
+Core i9-12900K,qcqp1000-2c,MA57 (BLAS 1 thread),24.265,99,yes,Optimal Solution Found.,8.493,15.213
+Core i9-12900K,qcqp1000-2c,smf 8 threads,18.142,99,yes,Optimal Solution Found.,2.268,15.295
+Core i9-12900K,qcqp1000-2c,smf 1 thread,19.818,99,yes,Optimal Solution Found.,3.963,15.236
+Core i9-12900K,qcqp1000-2nc,MA57 (BLAS 1 thread),57.618,361,yes,Optimal Solution Found.,12.027,35.91
+Core i9-12900K,qcqp1000-2nc,smf 8 threads,39.513,354,yes,Optimal Solution Found.,2.098,35.181
+Core i9-12900K,qcqp1000-2nc,smf 1 thread,44.728,359,yes,Optimal Solution Found.,4.767,35.637
+Core i9-12900K,qcqp1500-1c,MA57 (BLAS 1 thread),95.782,99,yes,Optimal Solution Found.,33.301,60.281
+Core i9-12900K,qcqp1500-1c,smf 8 threads,67.34,99,yes,Optimal Solution Found.,4.578,60.685
+Core i9-12900K,qcqp1500-1c,smf 1 thread,73.71,99,yes,Optimal Solution Found.,11.264,60.285
+Core i9-12900K,qcqp1500-1nc,MA57 (BLAS 1 thread),1045.245,1323,yes,Optimal Solution Found.,510.706,530.17
+Core i9-12900K,qcqp1500-1nc,smf 8 threads,1462.505,2923,yes,Optimal Solution Found.,277.131,1180.971
+Core i9-12900K,qcqp1500-1nc,smf 1 thread,1092.386,1519,yes,Optimal Solution Found.,476.338,612.212
+Core i9-12900K,qcqp500-3c,MA57 (BLAS 1 thread),515.545,329,yes,Optimal Solution Found.,2.112,510.719
+Core i9-12900K,qcqp500-3c,smf 8 threads,514.942,329,yes,Optimal Solution Found.,0.668,511.594
+Core i9-12900K,qcqp500-3c,smf 1 thread,513.726,329,yes,Optimal Solution Found.,1.024,509.982
+Core i9-12900K,qcqp500-3nc,MA57 (BLAS 1 thread),94.28,129,yes,Optimal Solution Found.,1.127,90.482
+Core i9-12900K,qcqp500-3nc,smf 8 threads,93.334,129,yes,Optimal Solution Found.,0.348,90.392
+Core i9-12900K,qcqp500-3nc,smf 1 thread,93.663,129,yes,Optimal Solution Found.,0.528,90.543
+Core i9-12900K,qcqp750-2c,MA57 (BLAS 1 thread),197.899,71,yes,Optimal Solution Found.,1.021,188.23
+Core i9-12900K,qcqp750-2c,smf 8 threads,199.431,71,yes,Optimal Solution Found.,0.304,190.784
+Core i9-12900K,qcqp750-2c,smf 1 thread,197.156,71,yes,Optimal Solution Found.,0.511,188.137
+Core i9-12900K,qcqp750-2nc,MA57 (BLAS 1 thread),370.343,112,yes,Optimal Solution Found.,2.652,358.793
+Core i9-12900K,qcqp750-2nc,smf 8 threads,367.763,112,yes,Optimal Solution Found.,0.641,358.705
+Core i9-12900K,qcqp750-2nc,smf 1 thread,367.605,112,yes,Optimal Solution Found.,1.206,357.806
+Core i9-12900K,robot_1600,MA57 (BLAS 1 thread),0.65,35,yes,Optimal Solution Found.,0.454,0.125
+Core i9-12900K,robot_1600,smf 8 threads,0.347,35,yes,Optimal Solution Found.,0.137,0.13
+Core i9-12900K,robot_1600,smf 1 thread,0.385,35,yes,Optimal Solution Found.,0.18,0.13
+Core i9-12900K,robot_a,MA57 (BLAS 1 thread),427.708,3000,no,Maximum Number of Iterations Exceeded.,162.354,252.694
+Core i9-12900K,robot_a,smf 8 threads,308.478,3000,no,Maximum Number of Iterations Exceeded.,46.633,249.192
+Core i9-12900K,robot_a,smf 1 thread,322.419,3000,no,Maximum Number of Iterations Exceeded.,61.312,248.44
+Core i9-12900K,robot_b,MA57 (BLAS 1 thread),440.397,3000,no,Maximum Number of Iterations Exceeded.,183.352,244.594
+Core i9-12900K,robot_b,smf 8 threads,304.744,3000,no,Maximum Number of Iterations Exceeded.,43.866,248.29
+Core i9-12900K,robot_b,smf 1 thread,320.944,3000,no,Maximum Number of Iterations Exceeded.,62.5,245.823
+Core i9-12900K,robot_c,MA57 (BLAS 1 thread),378.8,3000,no,Maximum Number of Iterations Exceeded.,115.538,250.154
+Core i9-12900K,robot_c,smf 8 threads,306.732,3000,no,Maximum Number of Iterations Exceeded.,41.054,252.393
+Core i9-12900K,robot_c,smf 1 thread,320.813,3000,no,Maximum Number of Iterations Exceeded.,54.086,253.342
+Core i9-12900K,rocket_12800,MA57 (BLAS 1 thread),4.604,30,yes,Optimal Solution Found.,3.5,0.826
+Core i9-12900K,rocket_12800,smf 8 threads,1.579,30,yes,Optimal Solution Found.,0.443,0.821
+Core i9-12900K,rocket_12800,smf 1 thread,1.577,30,yes,Optimal Solution Found.,0.446,0.82
+Core i9-12900K,steering_12800,MA57 (BLAS 1 thread),11.351,23,yes,Optimal Solution Found.,10.603,0.35
+Core i9-12900K,steering_12800,smf 8 threads,0.972,23,yes,Optimal Solution Found.,0.403,0.341
+Core i9-12900K,steering_12800,smf 1 thread,0.973,23,yes,Optimal Solution Found.,0.402,0.339
+Core i9-12900K,svanberg,MA57 (BLAS 1 thread),5.592,34,yes,Optimal Solution Found.,3.152,1.492
+Core i9-12900K,svanberg,smf 8 threads,3.316,34,yes,Optimal Solution Found.,1.23,1.494
+Core i9-12900K,svanberg,smf 1 thread,3.321,34,yes,Optimal Solution Found.,1.245,1.488
+Core i9-12900K,WM_CFy,MA57 (BLAS 1 thread),869.165,250,yes,Optimal Solution Found.,170.305,694.871
+Core i9-12900K,WM_CFy,smf 8 threads,2231.164,695,yes,Optimal Solution Found.,283.88,1942.852
+Core i9-12900K,WM_CFy,smf 1 thread,2527.826,851,yes,Optimal Solution Found.,157.544,2365.391
 Ryzen 9 9950X3D,arki0003,MA57 (BLAS 1 thread),1.296,318,yes,Optimal Solution Found.,1.063,0.15
 Ryzen 9 9950X3D,arki0003,smf 8 threads,0.403,325,yes,Optimal Solution Found.,0.159,0.162
 Ryzen 9 9950X3D,arki0003,smf 1 thread,0.43,288,yes,Optimal Solution Found.,0.203,0.145
