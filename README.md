@@ -5,7 +5,7 @@ smf is a free sparse linear solver that makes IPOPT faster. IPOPT spends much of
 <a href="docs/performance/2026-12-28-broad-comparison.md">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/solver-times-dark.svg">
-  <img alt="Average time of six solvers relative to smf with the same number of threads, on 699 matrices. 1 thread: MA57 1.5 times, MA97 1.7, MA27 2.1, MUMPS 3.4, PARDISO 3.8, SSIDS 8.9. 8 threads: MA97 2.1, MUMPS 7.2, PARDISO 3.8, SSIDS 11" src="docs/images/solver-times-light.svg">
+  <img alt="Average time of six solvers relative to smf with the same number of threads, on 699 matrices. 1 thread: MA57 1.5 times, MA97 1.7, MA27 2.1, MUMPS 3.0, PARDISO 3.7, SSIDS 8.9. 8 threads: MA97 2.1, MUMPS 7.2, PARDISO 3.8, SSIDS 11" src="docs/images/solver-times-light.svg">
 </picture>
 </a>
 
