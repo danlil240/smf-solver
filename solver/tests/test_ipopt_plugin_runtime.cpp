@@ -283,9 +283,12 @@ TEST(Ma97PluginRuntime, SolvesUnderAnMc64ScaleAreRefined) {
 #endif
     };
     // Residual ratios (IPOPT's) of the solves with the two scaled factors.
-    const auto ratios = [&](const char *mode) {
+    // The matrix is multiplied by `unit`: 2^20 takes the scale factors below
+    // sqrt(eps), with 1 they stay above it.
+    const auto ratios = [&](const char *mode, double unit) {
         smf::SlackKkt kkt(30, 200);
-        kkt.set_sigma(1e12, 60);
+        for (double &v : kkt.val) v *= unit;
+        kkt.set_sigma(1e12 * unit, 60);
         const std::size_t n = static_cast<std::size_t>(kkt.n);
         set_refine(mode);
         ma97_control_d ctrl{};
@@ -301,7 +304,7 @@ TEST(Ma97PluginRuntime, SolvesUnderAnMc64ScaleAreRefined) {
         EXPECT_EQ(info.flag, 0) << mode;
         std::vector<double> scale(n, 1.0), out;
         for (const int scaling : {0, 1, 0}) {
-            if (scaling == 0 && !out.empty()) kkt.set_sigma(3e12, 60);
+            if (scaling == 0 && !out.empty()) kkt.set_sigma(3e12 * unit, 60);
             ctrl.scaling = scaling;
             sym.factor(4, kkt.ptr.data(), kkt.row.data(), kkt.val.data(), &akeep, &fkeep, &ctrl, &info, scale.data());
             EXPECT_EQ(info.flag, 0) << mode;
@@ -322,8 +325,9 @@ TEST(Ma97PluginRuntime, SolvesUnderAnMc64ScaleAreRefined) {
         EXPECT_EQ(out.size(), 2u) << mode;
         return out;
     };
-    for (const double ratio : ratios("off")) EXPECT_GT(ratio, 1e-10);
-    for (const double ratio : ratios("")) EXPECT_LE(ratio, 1e-10);
+    for (const double ratio : ratios("off", 0x1p20)) EXPECT_GT(ratio, 1e-10);
+    for (const double ratio : ratios("", 0x1p20)) EXPECT_LE(ratio, 1e-10);
+    EXPECT_EQ(ratios("off", 1.0), ratios("", 1.0)); // a mild scale changes nothing
 }
 
 TEST(Ma97PluginRuntime, ChangedValuesAndInertia) {

@@ -19,6 +19,7 @@
 #include "smf/ipm_session.hpp"
 #include "smf/ipm_session_cache.hpp"
 #include "smf/ipopt_plugin_control.hpp"
+#include "smf/scaling.hpp"
 #include "smf/slack_elimination.hpp"
 #include "smf/types.hpp"
 
@@ -123,7 +124,7 @@ struct SmfAkeep
     bool cacheable = false;     // the session may go to the analysis cache (analysed without values)
     bool reused = false;        // the session came from the analysis cache
     bool factored_once = false; // a factorization of this akeep has run
-    bool matching_scale = false; // the last scale computed for the caller is a matching's (not equilibration, MC77)
+    bool scale_amplifies = false; // the last scale computed for the caller is a matching's, with smf::scale_amplifies()
     smf::Control ctrl;          // factor control, updated from every MA97 control block
     smf::CscLower mat;          // pattern + this factorization's values (CSC order)
     std::vector<int> sort_perm; // CSC entry -> caller's entry
@@ -196,7 +197,8 @@ struct SmfFkeep
 //   SMF_IPM_STATIC_ZERO=1  static pivots count as zero eigenvalues instead of
 //                        by the hybrid rule (IpmControl::static_as_zero), default 0.
 //   SMF_IPM_REFINE=off|matching|auto|on  refined solves (Feature 5), default
-//                        matching: only solves under an MC64 scale, and past
+//                        matching: only solves under an extreme MC64 scale
+//                        (smf::scale_amplifies), and past
 //                        the first few factors only when IPOPT does not refine
 //                        its steps itself (fast_step_computation). auto: the
 //                        same for all solves. on: always.
@@ -320,6 +322,7 @@ struct PluginStats
         ipm.refine_raised += st.refine_raised;
         ipm.refine_undone += st.refine_undone;
         ipm.refine_contradicted += st.refine_contradicted;
+        ipm.refine_checked += st.refine_checked;
         ipm.refine_missed += st.refine_missed;
         ipm.refine_equilibrated += st.refine_equilibrated;
         ipm.cascade_retried += st.cascade_retried;
@@ -359,10 +362,10 @@ struct PluginStats
                      "[smf_ma97] scalar: kept=%d breakdowns=%d wrong_inertia=%d (checked %d) stalled=%d contradicted=%d refine_steps=%ld\n",
                      ipm.scalar_kept, ipm.scalar_breakdowns, ipm.scalar_wrong_inertia, ipm.scalar_checked, ipm.scalar_stalled,
                      ipm.scalar_contradicted, ipm.scalar_refine_steps);
-        std::fprintf(stderr, "[smf_ma97] refine: sessions=%ld steps=%ld raised=%d undone=%d contradicted=%d missed=%ld equilibrated=%ld "
+        std::fprintf(stderr, "[smf_ma97] refine: sessions=%ld steps=%ld raised=%d undone=%d contradicted=%d checked=%ld missed=%ld equilibrated=%ld "
                      "cascades retried=%d rescued=%d pivot searches=%d\n",
                      refine_sessions, ipm.refine_steps, ipm.refine_raised, ipm.refine_undone, ipm.refine_contradicted,
-                     ipm.refine_missed, ipm.refine_equilibrated, ipm.cascade_retried, ipm.cascade_rescued, ipm.searched);
+                     ipm.refine_checked, ipm.refine_missed, ipm.refine_equilibrated, ipm.cascade_retried, ipm.cascade_rescued, ipm.searched);
     }
 };
 static PluginStats g_stats;
@@ -907,7 +910,7 @@ extern "C"
         if (computed_scaling) fc.slack_elimination = smf::SlackElimination::Off;
         session.set_control(fc);
         if (reuse_scaling)
-            session.set_user_scale(scale, ak->matching_scale);
+            session.set_user_scale(scale, ak->scale_amplifies);
 
         // The first factorization also runs the deferred analysis; that time
         // is not counted as factorization time.
@@ -947,12 +950,13 @@ extern "C"
             else
             {
                 session.set_control(ak->ctrl);
-                session.set_user_scale(scale, ak->matching_scale);
+                session.set_user_scale(scale, ak->scale_amplifies);
                 status = session.factor(values);
             }
         }
         if (computed_scaling)
-            ak->matching_scale = ak->ctrl.scaling == smf::ScalingMethod::Matching;
+            ak->scale_amplifies = ak->ctrl.scaling == smf::ScalingMethod::Matching &&
+                                  smf::scale_amplifies(session.factor_keep().scale);
         const bool aborted = status == smf::IpmFactorStatus::WrongInertia;
         const smf::Info& si = session.info();
         if (session.analysis_keep() == nullptr)

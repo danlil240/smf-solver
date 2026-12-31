@@ -121,4 +121,9 @@ void apply_scale_to_solution(double* x, int n, int nrhs,
     apply_scale_to_rhs(x, n, nrhs, scale);
 }
 
+bool scale_amplifies(const std::vector<double>& scale) noexcept {
+    constexpr double limit = 0x1p-26;  // sqrt(eps)
+    return std::any_of(scale.begin(), scale.end(), [](double s) { return s < limit; });
+}
+
 } // namespace smf

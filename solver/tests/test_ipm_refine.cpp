@@ -6,6 +6,7 @@
 
 #include "smf/ipm_session.hpp"
 #include "smf/ipopt_plugin_control.hpp"
+#include "smf/scaling.hpp"
 #include "kkt_test_matrices.hpp"
 
 #include <algorithm>
@@ -286,11 +287,15 @@ TEST(IpmRefine, AnUnusableRaisedFactorIsUndone) {
 // Slack diagonals of 1e12 under a matching scaling: each multiplier is
 // eliminated right after its slack, which leaves H + J^T Sigma J, and the
 // solution loses about as many digits as Sigma has.
+// The matrix is multiplied by `unit`: 2^20 takes the scale factors of the same
+// problem below sqrt(eps), with 1 they stay above it.
 struct MatchingScaled {
     SlackKkt kkt{30, 200};
+    double unit;
     Control ctrl;
-    MatchingScaled() {
-        kkt.set_sigma(1e12, 60);
+    explicit MatchingScaled(double unit_ = 0x1p20) : unit(unit_) {
+        for (double &v : kkt.val) v *= unit;
+        kkt.set_sigma(1e12 * unit, 60);
         ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
         ctrl.ordering = OrderingMethod::AMD;
         ctrl.scaling = ScalingMethod::Matching;
@@ -325,7 +330,7 @@ TEST(IpmRefine, MatchingScaledSolvesAreRefined) {
     ASSERT_EQ(s.analyse(first, first.values, m.ctrl, refining(IpmRefine::Matching)), ErrorCode::Success);
     std::vector<double> scale;
     for (int k = 0; k < 6; ++k) {
-        m.kkt.set_sigma(1e12 * (1.0 + 0.5 * k), 60);
+        m.kkt.set_sigma(1e12 * m.unit * (1.0 + 0.5 * k), 60);
         const CscLower A = m.matrix();
         if (k > 0) {
             m.reuse(off, scale, true);
@@ -345,6 +350,33 @@ TEST(IpmRefine, MatchingScaledSolvesAreRefined) {
     EXPECT_GT(s.stats().refine_steps, 0);
     EXPECT_EQ(s.stats().refine_missed, 0);
     EXPECT_EQ(off.stats().refine_steps, 0);
+}
+
+// A matching scale whose factors all stay above sqrt(eps) cannot take all
+// digits of a solve: those are not even checked, computed or reused.
+TEST(IpmRefine, MildMatchingScalesAreLeftAlone) {
+    const MatchingScaled m(1.0);
+    IpmSession off, s;
+    const CscLower A = m.matrix();
+    ASSERT_EQ(off.analyse(A, A.values, m.ctrl, refining(IpmRefine::Off)), ErrorCode::Success);
+    ASSERT_EQ(s.analyse(A, A.values, m.ctrl, refining(IpmRefine::Matching)), ErrorCode::Success);
+    std::vector<double> scale;
+    for (int k = 0; k < 3; ++k) {
+        if (k > 0) {
+            m.reuse(off, scale, scale_amplifies(scale));
+            m.reuse(s, scale, scale_amplifies(scale));
+        }
+        std::vector<double> x = ones(A), y = x;
+        ASSERT_EQ(off.factor(A.values), IpmFactorStatus::Ok);
+        ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+        if (k == 0) scale = s.factor_keep().scale;
+        ASSERT_EQ(scale.size(), x.size());
+        EXPECT_LT(*std::min_element(scale.begin(), scale.end()), 1e-5); // not a unit scale
+        ASSERT_EQ(off.solve(x.data(), A.n, 1), 0);
+        ASSERT_EQ(s.solve(y.data(), A.n, 1), 0);
+        EXPECT_EQ(x, y) << k;
+        EXPECT_EQ(s.stats().refine_checked, 0) << k;
+    }
 }
 
 // Every other factor is solved with as without the mode: unscaled,
@@ -371,7 +403,7 @@ TEST(IpmRefine, MatchingLeavesOtherFactorsAlone) {
         ASSERT_EQ(off.solve(x.data(), C.n, 1), 0);
         ASSERT_EQ(s.solve(y.data(), C.n, 1), 0);
         EXPECT_EQ(x, y) << k;
-        EXPECT_EQ(s.stats().refine_steps, 0) << k;
+        EXPECT_EQ(s.stats().refine_checked, 0) << k;
     }
 }
 
