@@ -81,15 +81,17 @@ void set_env(const char *name, const char *value) {
 #endif
 }
 
-// Two independent switches. The library has both off, the plugin only the
-// refinement.
+// Two independent switches. The library has both off; the plugin refines
+// solves with matching-scaled factors.
 TEST(IpmRefine, Defaults) {
     set_env("SMF_IPM_REFINE", "");
     set_env("SMF_IPM_RESCALE", "");
     EXPECT_EQ(IpmControl{}.refine, IpmRefine::Off);
     EXPECT_FALSE(IpmControl{}.rescue_scaling);
-    EXPECT_EQ(ipopt_plugin_ipm_control().refine, IpmRefine::Off);
+    EXPECT_EQ(ipopt_plugin_ipm_control().refine, IpmRefine::Matching);
     EXPECT_TRUE(ipopt_plugin_ipm_control().rescue_scaling);
+    set_env("SMF_IPM_REFINE", "matching");
+    EXPECT_EQ(ipopt_plugin_ipm_control().refine, IpmRefine::Matching);
     set_env("SMF_IPM_REFINE", "auto");
     EXPECT_EQ(ipopt_plugin_ipm_control().refine, IpmRefine::Auto);
     set_env("SMF_IPM_REFINE", "on");
@@ -279,6 +281,146 @@ TEST(IpmRefine, AnUnusableRaisedFactorIsUndone) {
         EXPECT_EQ(s.stats().refine_raised, 1) << limit;
     }
     EXPECT_GT(undone, 0);
+}
+
+// Slack diagonals of 1e12 under a matching scaling: each multiplier is
+// eliminated right after its slack, which leaves H + J^T Sigma J, and the
+// solution loses about as many digits as Sigma has.
+struct MatchingScaled {
+    SlackKkt kkt{30, 200};
+    Control ctrl;
+    MatchingScaled() {
+        kkt.set_sigma(1e12, 60);
+        ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+        ctrl.ordering = OrderingMethod::AMD;
+        ctrl.scaling = ScalingMethod::Matching;
+        ctrl.pivot_u = 1e-8;
+        ctrl.num_threads = 1;
+    }
+    CscLower matrix() const {
+        CscLower A;
+        A.n = kkt.n;
+        A.col_ptr.assign(kkt.ptr.begin(), kkt.ptr.end());
+        A.row_idx.assign(kkt.row.begin(), kkt.row.end());
+        A.values = kkt.val;
+        return A;
+    }
+    /// What IPOPT does after its MC64 request: the scale of the first factor
+    /// passed back for all later ones.
+    void reuse(IpmSession &s, const std::vector<double> &scale, bool matching) const {
+        Control c = ctrl;
+        c.scaling = ScalingMethod::UserSupplied;
+        s.set_control(c);
+        s.set_user_scale(scale.data(), matching);
+    }
+};
+
+// Solves with a matching-scaled factor are refined, whether the factorization
+// computed the scale or got an earlier one back for other values.
+TEST(IpmRefine, MatchingScaledSolvesAreRefined) {
+    MatchingScaled m;
+    IpmSession off, s;
+    const CscLower first = m.matrix();
+    ASSERT_EQ(off.analyse(first, first.values, m.ctrl, refining(IpmRefine::Off)), ErrorCode::Success);
+    ASSERT_EQ(s.analyse(first, first.values, m.ctrl, refining(IpmRefine::Matching)), ErrorCode::Success);
+    std::vector<double> scale;
+    for (int k = 0; k < 6; ++k) {
+        m.kkt.set_sigma(1e12 * (1.0 + 0.5 * k), 60);
+        const CscLower A = m.matrix();
+        if (k > 0) {
+            m.reuse(off, scale, true);
+            m.reuse(s, scale, true);
+        }
+        const std::vector<double> b = ones(A);
+        std::vector<double> x = b, y = b;
+        ASSERT_EQ(off.factor(A.values), IpmFactorStatus::Ok);
+        ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+        if (k == 0) scale = s.factor_keep().scale;
+        ASSERT_EQ(scale.size(), b.size());
+        ASSERT_EQ(off.solve(x.data(), A.n, 1), 0);
+        ASSERT_EQ(s.solve(y.data(), A.n, 1), 0);
+        EXPECT_GT(residual_ratio(A, b, x), 1e-10) << k; // the case needs refinement
+        EXPECT_LE(residual_ratio(A, b, y), 1e-10) << k;
+    }
+    EXPECT_GT(s.stats().refine_steps, 0);
+    EXPECT_EQ(s.stats().refine_missed, 0);
+    EXPECT_EQ(off.stats().refine_steps, 0);
+}
+
+// Every other factor is solved with as without the mode: unscaled,
+// equilibrated, or with a scale that no matching computed.
+TEST(IpmRefine, MatchingLeavesOtherFactorsAlone) {
+    const MatchingScaled m;
+    const CscLower A = m.matrix(), B = refinable(1);
+    const std::vector<double> twos(static_cast<std::size_t>(A.n), 2.0);
+    for (int k = 0; k < 3; ++k) {
+        const CscLower &C = k == 0 ? B : A;
+        Control c = k == 0 ? careless() : m.ctrl;
+        if (k == 1) c.scaling = ScalingMethod::Equilibration;
+        IpmSession off, s;
+        ASSERT_EQ(off.analyse(C, C.values, c, refining(IpmRefine::Off)), ErrorCode::Success);
+        ASSERT_EQ(s.analyse(C, C.values, c, refining(IpmRefine::Matching)), ErrorCode::Success);
+        if (k == 2) {
+            m.reuse(off, twos, false);
+            m.reuse(s, twos, false);
+        }
+        const std::vector<double> b = ones(C);
+        std::vector<double> x = b, y = b;
+        ASSERT_EQ(off.factor(C.values), IpmFactorStatus::Ok) << k;
+        ASSERT_EQ(s.factor(C.values), IpmFactorStatus::Ok) << k;
+        ASSERT_EQ(off.solve(x.data(), C.n, 1), 0);
+        ASSERT_EQ(s.solve(y.data(), C.n, 1), 0);
+        EXPECT_EQ(x, y) << k;
+        EXPECT_EQ(s.stats().refine_steps, 0) << k;
+    }
+}
+
+// A caller that refines is left to it: never a step for its own residuals, and
+// after two factors with one the session is bit-identical to one without.
+TEST(IpmRefine, MatchingStopsWhenTheCallerRefines) {
+    const MatchingScaled m;
+    const CscLower A = m.matrix();
+    IpmSession off, s;
+    ASSERT_EQ(off.analyse(A, A.values, m.ctrl, refining(IpmRefine::Off)), ErrorCode::Success);
+    ASSERT_EQ(s.analyse(A, A.values, m.ctrl, refining(IpmRefine::Matching)), ErrorCode::Success);
+    for (int k = 0; k < 6; ++k) {
+        const std::vector<double> b = ones(A);
+        std::vector<double> x = b, y = b;
+        ASSERT_EQ(off.factor(A.values), IpmFactorStatus::Ok);
+        ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+        ASSERT_EQ(off.solve(x.data(), A.n, 1), 0);
+        long steps = s.stats().refine_steps;
+        ASSERT_EQ(s.solve(y.data(), A.n, 1), 0);
+        if (k < 2) {
+            EXPECT_GT(s.stats().refine_steps, steps) << k;
+        } else {
+            EXPECT_EQ(x, y) << k;
+        }
+        steps = s.stats().refine_steps;
+        std::vector<double> r = residual(A, b, y);
+        ASSERT_EQ(s.solve(r.data(), A.n, 1), 0);
+        EXPECT_EQ(s.stats().refine_steps, steps) << k;
+    }
+}
+
+// A solve that stays above the tolerance (here: no steps allowed) keeps its
+// factor. Raising the pivoting, as Auto does, would drop the caller's scale.
+TEST(IpmRefine, MatchingNeverRaisesThePivoting) {
+    const MatchingScaled m;
+    const CscLower A = m.matrix();
+    IpmControl ipm = refining(IpmRefine::Matching);
+    ipm.refine_max_steps = 0;
+    IpmSession s;
+    ASSERT_EQ(s.analyse(A, A.values, m.ctrl, ipm), ErrorCode::Success);
+    for (int k = 0; k < 3; ++k) {
+        ASSERT_EQ(s.factor(A.values), IpmFactorStatus::Ok);
+        const std::uint64_t generation = s.factor_generation();
+        std::vector<double> x = ones(A);
+        ASSERT_EQ(s.solve(x.data(), A.n, 1), 0);
+        EXPECT_EQ(s.factor_generation(), generation) << k;
+        EXPECT_EQ(s.stats().refine_missed, k + 1) << k;
+        EXPECT_EQ(s.stats().refine_raised, 0) << k;
+    }
 }
 
 // A caller that raises the threshold itself (IPOPT after a refinement that
