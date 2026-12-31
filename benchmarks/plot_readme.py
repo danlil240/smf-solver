@@ -2,7 +2,7 @@
 
 Reads results/ampl_nlp/per_problem.csv and results/broad_20261230/times.csv, prints the shares that the text quotes,
 and writes docs/images/*.svg in a light and a dark version. The drawing needs Spectra (pip install "spectra-plot>=0.10")
-and a Vulkan driver, the numbers only the Python standard library.
+and a Vulkan driver. With --numbers-only it stops after the numbers and needs only the Python standard library.
 """
 import argparse
 import csv
@@ -264,6 +264,7 @@ def main():
     parser.add_argument("--ampl", type=pathlib.Path, default=HERE / "results/ampl_nlp/per_problem.csv")
     parser.add_argument("--broad", type=pathlib.Path, default=HERE / "results/broad_20261230/times.csv")
     parser.add_argument("--out", type=pathlib.Path, default=HERE.parent / "docs/images")
+    parser.add_argument("--numbers-only", action="store_true", help="print the numbers and draw nothing")
     args = parser.parse_args()
     data = ipopt_speedups(args.ampl, "Core i9-12900K")
     print(f"IPOPT: {sum(s > 1 for s, _, _ in data)} of {len(data)} faster, {sum(s >= 2 for s, _, _ in data)} at "
@@ -277,6 +278,8 @@ def main():
         for n in (0, 10000):
             print(f"time / smf's, {threads} thread(s), {n} or more unknowns: " + ", ".join(
                 f"{SOLVERS[s]} {v:.2f} ({k})" for s, (v, k) in slowdowns(args.broad, threads, n).items()))
+    if args.numbers_only:
+        return
     args.out.mkdir(parents=True, exist_ok=True)
     for theme in THEMES:
         draw_solvers(args.broad, theme, args.out / f"solver-times-{theme}.svg")

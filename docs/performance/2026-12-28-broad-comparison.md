@@ -111,4 +111,4 @@ This is a different set from the 78-matrix board in [benchmarks.md](../benchmark
 
 ## Reproduce it
 
-The time or failure of every solver on every system is in [`benchmarks/results/broad_20261230/times.csv`](../../benchmarks/results/broad_20261230/times.csv), in milliseconds. `python benchmarks/plot_readme.py` prints the shares in the first two tables from it and draws the charts with [Spectra](https://github.com/danlil240/Spectra).
+The time or failure of every solver on every system is in [`benchmarks/results/broad_20261230/times.csv`](../../benchmarks/results/broad_20261230/times.csv), in milliseconds. `python benchmarks/plot_readme.py` prints the shares in the first two tables from it and draws the charts with [Spectra](https://github.com/danlil240/Spectra). With `--numbers-only` it draws nothing and needs only the Python standard library.
