@@ -60,7 +60,7 @@ MA57 and MA27 have no threads of their own, so they have no 8-thread number. On 
 | MKL PARDISO | 1.1% | 10.5% | 58.0% | 82.3% |
 | SSIDS | 0.1% | 2.6% | 24.1% | 93.5% |
 
-CHOLMOD ran on the 148 positive definite matrices only. It has no curve, but it counts when the fastest solver is picked.
+CHOLMOD ran on the 148 positive definite matrices only. It has no curve, but it counts when the fastest solver is picked. Where both are accurate, it takes 1.19 times as long as smf at 1 thread (144 matrices) and 1.73 times at 8 (146), geometric means.
 
 ## By size
 

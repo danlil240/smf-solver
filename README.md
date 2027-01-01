@@ -10,7 +10,9 @@
 <sub>The orange route is a real IPOPT run on this terrain, with smf as its linear solver.</sub>
 </p>
 
-smf is a free sparse linear solver that makes IPOPT faster. IPOPT spends much of its time solving linear systems, and smf takes over that part from the solver that ships with it (usually MUMPS). It works with the IPOPT you already have in CasADi, cyipopt and JuMP, and it needs no HSL licence.
+smf is a free, fast solver for sparse symmetric linear systems. Its main use today is to make IPOPT faster, and it also works [on its own](#not-only-for-ipopt) from C++ and C.
+
+IPOPT spends much of its time solving linear systems, and smf takes over that part from the solver that ships with it (usually MUMPS). It works with the IPOPT you already have in CasADi, cyipopt and JuMP, with no HSL licence.
 
 ```bash
 pip install smf-solver
@@ -75,6 +77,34 @@ smf took 0.66 of the time
 
 An IPOPT that was built with the complete HSL library cannot load smf this way. [docs/ipopt.md](docs/ipopt.md) explains why and what to do instead. To check that smf is in use, set the environment variable `SMF_PLUGIN_STATS=1`; smf then prints its call counts to stderr.
 
+## Not only for IPOPT
+
+smf solves any sparse linear system with a real symmetric matrix, positive definite or indefinite. IPOPT is where most people meet it, because there it replaces the built-in solver with two options. The same library also fits finite elements, least squares, and your own interior-point or Newton method. Of the 699 matrices in [the comparison below](#the-linear-solver-alone), 379 come from the public SuiteSparse collection, which covers many fields. On the 148 positive definite ones of the 699, CHOLMOD takes 1.2 times as long as smf at 1 thread and 1.7 times at 8.
+
+The C++ API follows the MA97 split into analyse, factor and solve. The analysis is reused for every refactor with the same pattern.
+
+```cpp
+#include "smf/solver.hpp"
+
+smf::Solver solver;
+smf::Control ctrl;
+smf::Info info;
+
+auto ak = solver.analyse(A, ctrl, info);         // A is lower-triangular CSC
+smf::FactorKeep fkeep;
+solver.factor(*ak, ctrl, info, fkeep);
+solver.solve(fkeep, ctrl, info, b.data(), n);    // b is overwritten with x
+```
+
+The C interface is `smf/smf_c.h` in `libsmf_c`. CMake finds smf with `find_package(smf)`, and `pkg-config` under the name `smf-solver`. Both interfaces need a [build from source](docs/building.md).
+
+Other ways to use it:
+
+- **Without IPOPT, for many similar problems:** [`smf_solver.batch`](docs/batch.md) is a complete nonlinear solver.
+- **Uno:** an interface for this nonlinear solver is [in review](https://github.com/cvanaret/Uno/pull/1149).
+
+Not there yet: a Python function that solves `A x = b` directly, complex numbers, and unsymmetric matrices. If you need the Python function, please [say so](https://github.com/danlil240/smf-solver/issues).
+
 ## How it compares
 
 All times here are our own runs on a Core i9-12900K. Except for the 78 hard matrices, they were measured on Linux, shortly before release 0.3.7.
@@ -129,25 +159,6 @@ On 78 hard matrices, each with two pivoting settings, smf took 0.67 of the time 
 - **[Many similar problems at once](docs/batch.md):** `smf_solver.batch` is a complete nonlinear solver for batches. On four robot planners it solved 4 to 6 times the problems per second of IPOPT with smf.
 - **[Modes to switch on](docs/options.md)** for problems with many inactive inequalities, and a fast mode that trades accuracy for speed.
 - **Reproducible results:** a deterministic mode gives bitwise-identical solutions at every thread count.
-
-## From C++ and C
-
-The C++ API follows the MA97 split into analyse, factor and solve. The analysis is reused for every refactor with the same pattern.
-
-```cpp
-#include "smf/solver.hpp"
-
-smf::Solver solver;
-smf::Control ctrl;
-smf::Info info;
-
-auto ak = solver.analyse(A, ctrl, info);         // A is lower-triangular CSC
-smf::FactorKeep fkeep;
-solver.factor(*ak, ctrl, info, fkeep);
-solver.solve(fkeep, ctrl, info, b.data(), n);    // b is overwritten with x
-```
-
-The C interface is `smf/smf_c.h` in `libsmf_c`, with a `pkg-config` file named `smf-solver`. [`solver/README.md`](solver/README.md) covers the library in more detail.
 
 ## How it works
 

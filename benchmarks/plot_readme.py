@@ -161,9 +161,9 @@ def share(ratios, factor, total):
     return sum(r <= factor for r in ratios) / total
 
 
-def slowdowns(table, threads, min_unknowns=0):
+def slowdowns(table, threads, min_unknowns=0, solvers=tuple(SOLVERS)):
     """Each rival's time / smf's time with the same number of threads: geometric mean where both are accurate, count."""
-    ratios = {s: [] for s in SOLVERS if s != "smf" and not (threads > 1 and s in ("ma27", "ma57"))}  # these have none
+    ratios = {s: [] for s in solvers if s != "smf" and not (threads > 1 and s in ("ma27", "ma57"))}  # these have none
     for r in csv.DictReader(open(table, encoding="utf-8")):
         for s in ratios:
             try:
@@ -329,6 +329,8 @@ def main():
         for n in (0, 10000):
             print(f"time / smf's, {threads} thread(s), {n} or more unknowns: " + ", ".join(
                 f"{SOLVERS[s]} {v:.2f} ({k})" for s, (v, k) in slowdowns(args.broad, threads, n).items()))
+        v, k = slowdowns(args.broad, threads, solvers=("cholmod",))["cholmod"]
+        print(f"CHOLMOD on positive definite matrices, {threads} thread(s): {v:.2f} ({k})")
     if args.numbers_only:
         return
     args.out.mkdir(parents=True, exist_ok=True)
