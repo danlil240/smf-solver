@@ -108,8 +108,9 @@ TEST(CApiTest, CApiAnalyse) {
 }
 
 /* smf_analyse_threads: argument checks, and a grid Laplacian (positive
- * definite, and shifted to an indefinite matrix) solved on 1, 4 and the automatic number
- * of threads for both matrix types. One thread and SMF_INDEF is smf_analyse. */
+ * definite, and shifted to an indefinite matrix) solved on 1, 4 and the
+ * automatic number of threads, from an analysis for its own matrix type and
+ * for the other one. One thread and SMF_INDEF is smf_analyse. */
 TEST(CApiTest, AnalyseThreads) {
     const int m = 90, n = m * m;
     std::vector<int> col_ptr{0}, row_idx;
@@ -139,20 +140,30 @@ TEST(CApiTest, AnalyseThreads) {
         ASSERT_EQ(smf_analyse(&csc, &a), SMF_OK);
         const std::vector<double> reference = solve(a, mtype);
         smf_free_analysis(&a);
-        for (int threads : {1, 4, 0}) {
-            ASSERT_EQ(smf_analyse_threads(&csc, mtype, threads, &a), SMF_OK);
-            const std::vector<double> x = solve(a, mtype);
-            smf_free_analysis(&a);
-            if (mtype == SMF_INDEF && threads == 1) {
-                EXPECT_EQ(x, reference);
-                continue;
+        for (int analysed_as : {SMF_POSDEF, SMF_INDEF}) {
+            for (int threads : {1, 4, 0}) {
+                ASSERT_EQ(smf_analyse_threads(&csc, analysed_as, threads, &a), SMF_OK);
+                const std::vector<double> x = solve(a, mtype);
+                smf_free_analysis(&a);
+                if (analysed_as == SMF_INDEF && threads == 1) {
+                    EXPECT_EQ(x, reference);
+                }
+                /* the residual b - A x against the gate of the solve's own check */
+                std::vector<double> r(static_cast<std::size_t>(n), 1.0);
+                for (int j = 0; j < n; ++j) {
+                    for (int k = col_ptr[j]; k < col_ptr[j + 1]; ++k) {
+                        const int i = row_idx[k];
+                        r[i] -= values[mtype][k] * x[j];
+                        if (i != j) r[j] -= values[mtype][k] * x[i];
+                    }
+                }
+                double error = 0.0, size = 0.0;
+                for (int i = 0; i < n; ++i) {
+                    error = std::max(error, std::abs(r[i]));
+                    size  = std::max(size, std::abs(x[i]));
+                }
+                EXPECT_LE(error, 1e-10 * (8.0 * size + 1.0));
             }
-            double error = 0.0, size = 0.0;
-            for (std::size_t i = 0; i < x.size(); ++i) {
-                error = std::max(error, std::abs(x[i] - reference[i]));
-                size  = std::max(size, std::abs(reference[i]));
-            }
-            EXPECT_LE(error, 1e-9 * size);
         }
         EXPECT_EQ(smf_analyse_threads(&csc, mtype, -1, &a), SMF_ERR_INVALID_ARG);
         EXPECT_EQ(smf_analyse_threads(&csc, 7, 1, &a), SMF_ERR_INVALID_ARG);
