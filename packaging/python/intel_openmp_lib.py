@@ -10,15 +10,17 @@ from __future__ import annotations
 import pathlib
 import subprocess
 import sys
+import tempfile
 
 import pefile
 
 
 def main(dll: str, lib: str) -> None:
     exports = [s.name.decode() for s in pefile.PE(dll).DIRECTORY_ENTRY_EXPORT.symbols if s.name]
-    definition = pathlib.Path(lib).with_suffix(".def")
-    definition.write_text("\n".join([f"LIBRARY {pathlib.Path(dll).name}", "EXPORTS", *(f"  {e}" for e in exports)]))
-    subprocess.run(["lib", "/nologo", f"/def:{definition}", "/machine:x64", f"/out:{lib}"], check=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        definition = pathlib.Path(tmp) / "exports.def"
+        definition.write_text("\n".join([f"LIBRARY {pathlib.Path(dll).name}", "EXPORTS", *(f"  {e}" for e in exports)]))
+        subprocess.run(["lib", "/nologo", f"/def:{definition}", "/machine:x64", f"/out:{lib}"], check=True)
 
 
 if __name__ == "__main__":
