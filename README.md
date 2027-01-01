@@ -1,5 +1,9 @@
 # smf
 
+[![PyPI](https://img.shields.io/pypi/v/smf-solver)](https://pypi.org/project/smf-solver/)
+[![CI](https://github.com/danlil240/smf-solver/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/danlil240/smf-solver/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 <p align="center">
 <a href="docs/images/smf-poster.jpg"><img width="100%" alt="Poster: a green contour map with the letters smf as a blue lake at the bottom of the valley. An orange route runs from Initial Guess in the mountains on the left down into the lake, between places named Inertia Pass, Fill-in Hill and Pivot Peak. The slogan reads: All paths lead down to smf." src="docs/images/smf-poster.jpg"></a>
 <br>
@@ -8,27 +12,38 @@
 
 smf is a free sparse linear solver that makes IPOPT faster. IPOPT spends much of its time solving linear systems, and smf takes over that part from the solver that ships with it (usually MUMPS). It works with the IPOPT you already have in CasADi, cyipopt and JuMP, and it needs no HSL licence.
 
-<a href="docs/performance/2026-12-28-broad-comparison.md">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/solver-times-dark.svg">
-  <img alt="Average time of six solvers relative to smf with the same number of threads, on 699 matrices. 1 thread: MA57 1.5 times, MA97 1.7, MA27 2.1, MUMPS 3.0, PARDISO 3.7, SSIDS 8.9. 8 threads: MA97 2.1, MUMPS 7.2, PARDISO 3.8, SSIDS 11" src="docs/images/solver-times-light.svg">
-</picture>
-</a>
-
-This is the linear solver alone, measured shortly before release 0.3.7, which includes this code. [How it compares](#how-it-compares) has the times inside IPOPT and shows where smf is not the fastest.
-
 ```bash
 pip install smf-solver
 ```
+
+<a href="docs/performance/2027-01-01-ipopt-all-solvers.md">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/ipopt-solvers-dark.svg">
+  <img alt="Average time of a whole IPOPT run with six other solvers, relative to smf with the same number of threads, on 45 AMPL-NLP problems. 1 thread: MA97 1.5 times, PARDISO 2.2, MA57 2.2, MUMPS 2.6, MA27 2.6, SSIDS 4.1. 8 threads: MA97 1.7, PARDISO 1.9, MUMPS 3.2, SSIDS 5.3" src="docs/images/ipopt-solvers-light.svg">
+</picture>
+</a>
+
+How much you gain depends on your problem: the more of IPOPT's time goes into the linear solver, the larger the gain. [How it compares](#how-it-compares) also shows where smf is not the fastest.
+
+## Quick start
+
+A complete example with CasADi:
 
 ```python
 import casadi as ca
 import smf_solver
 
+x = ca.SX.sym("x", 2)
+nlp = {"x": x, "f": (1 - x[0])**2 + 100 * (x[1] - x[0]**2)**2, "g": x[0]**2 + x[1]**2}
+
 solver = ca.nlpsol("solver", "ipopt", nlp, smf_solver.casadi_options(native=False))
+result = solver(x0=[0, 0], ubg=1)
+print(result["x"])
 ```
 
-Nothing else in your model changes. [`examples/drone.py`](examples/drone.py) solves a drone trajectory with both solvers so you can compare them on your machine. On a cloud virtual machine with one thread it printed:
+In your own program only the options change, not the model. Keep `native=False` with the IPOPT you get from pip or conda. `native=True` is for an IPOPT [built with smf's own interface](docs/ipopt.md).
+
+[`examples/drone.py`](examples/drone.py) solves a drone trajectory with both solvers so you can compare them on your machine. On a cloud virtual machine with one thread it printed:
 
 ```
 9006 variables, 26020 constraints
@@ -37,13 +52,13 @@ smf      8.97 s  83 iterations  objective 25.552628  Solve_Succeeded
 smf took 0.66 of the time
 ```
 
-How much you gain depends on your problem: the more of IPOPT's time goes into factorizations, the larger the gain.
+**Threads:** smf uses the processor's performance cores unless `SMF_NUM_THREADS` or `OMP_NUM_THREADS` is set. If several threads are slower than one, try `OPENBLAS_NUM_THREADS=1`. The Linux wheels do not need it, and [docs/ipopt.md](docs/ipopt.md) explains why other builds may.
 
 ## Installing
 
 - **CasADi:** as above. Wheels cover Linux (x86-64 and ARM, glibc 2.17 or later), macOS 11 or later (Apple silicon and Intel), and Windows, for Python 3.9 and later.
 - **cyipopt:** install cyipopt from conda-forge and `smf-solver` with pip in the same environment, then pass each item of `smf_solver.ipopt_options(native=False)` to `add_option`. See [`packaging/python/`](packaging/python/).
-- **Julia (`JuMP` / `Ipopt.jl`, Julia ≥ 1.11, 18 platforms):**
+- **Julia (`JuMP` / `Ipopt.jl`, Julia ≥ 1.11, 18 platforms; the package can be a release behind):**
 
   ```julia
   import Pkg
@@ -62,7 +77,13 @@ An IPOPT that was built with the complete HSL library cannot load smf this way. 
 
 ## How it compares
 
-**Inside IPOPT:** smf against MA57, a widely used solver for IPOPT from the licensed HSL library, on Mittelmann's AMPL-NLP benchmark (our own runs, on 45 of the 47 problems):
+All times here are our own runs on a Core i9-12900K with Linux. Except for the hard matrices, they were measured shortly before release 0.3.7.
+
+### Inside IPOPT
+
+The chart at the top is from 45 of the 47 problems of Mittelmann's AMPL-NLP benchmark; the other two are not public. IPOPT solves 42 of them with smf, and no other solver gets one that smf does not. Against MUMPS, smf is faster on 38 of 42 problems with 1 thread and at most 1% slower on the other four. The [write-up](docs/performance/2027-01-01-ipopt-all-solvers.md) has every solver, the setup and the outliers.
+
+MA57, from the licensed HSL library, is a widely used solver for IPOPT. Problem by problem, on the 41 that IPOPT solves with both:
 
 <a href="docs/performance/2026-12-03-ipopt-ampl-nlp.md">
 <picture>
@@ -71,16 +92,18 @@ An IPOPT that was built with the complete HSL library cannot load smf this way. 
 </picture>
 </a>
 
-Mean solve time over the problems that IPOPT solves with both:
+### The linear solver alone
 
-| | MA57, 1 thread | smf, 1 thread | smf, 8 threads |
-|---|---:|---:|---:|
-| Core i9-12900K, Linux, 30 December | 28.5 s | 18.4 s | 15.5 s |
-| Ryzen 9 9950X3D, Windows, 3 December | 29.5 s | 18.1 s | 16.8 s |
+These 699 matrices come from SuiteSparse, QPs, LPs, IPOPT runs and our own hard set. Most of them run with two pivot tolerances, which makes 1,250 systems.
 
-MA57 has no threads of its own, and it was slower when its BLAS used several. The [write-up](docs/performance/2026-12-03-ipopt-ampl-nlp.md) has the setup, the time of every problem and what limits these numbers. These means use a 10 s shift, so short problems count less: on the i9 with 1 thread they give 1.5 times faster. The 2.2 times in the chart counts every problem equally. On WM_CFy, the one clear loss with 1 thread, IPOPT needed 851 iterations with smf and 250 with MA57. The i9 times were measured shortly before release 0.3.7, which includes this code; the Ryzen times are of an older version.
+<a href="docs/performance/2026-12-28-broad-comparison.md">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/solver-times-dark.svg">
+  <img alt="Average time of six solvers relative to smf with the same number of threads, on 699 matrices. 1 thread: MA57 1.5 times, MA97 1.7, MA27 2.1, MUMPS 3.0, PARDISO 3.7, SSIDS 8.9. 8 threads: MA97 2.1, MUMPS 7.2, PARDISO 3.8, SSIDS 11" src="docs/images/solver-times-light.svg">
+</picture>
+</a>
 
-**The linear solver alone, on 699 matrices:** matrices from SuiteSparse, QPs, LPs, IPOPT runs and our own hard set, against MA27, MA57, MA97, MKL PARDISO, MUMPS and SSIDS. The chart at the top has the average times; this one counts how often each solver is close to the fastest. A curve further up and to the left is better:
+This chart counts how often each solver is close to the fastest. A curve further up and to the left is better:
 
 <a href="docs/performance/2026-12-28-broad-comparison.md">
 <picture>
@@ -89,24 +112,16 @@ MA57 has no threads of its own, and it was slower when its BLAS used several. Th
 </picture>
 </a>
 
-smf also beats the best other solver picked for each matrix: it takes 0.92 of that pick's time at 1 thread and 0.80 at 8 (geometric mean over all systems that both solve accurately). From 50,000 unknowns up it takes 0.75 and 0.58. Under 1,000 unknowns the pick is faster: smf takes 1.11 and 1.09 times its time. These times were measured shortly before release 0.3.7, which includes this code. The code measured two days earlier, close to 0.3.6, took 2% longer at 1 thread and 4% longer at 8. The [write-up](docs/performance/2026-12-28-broad-comparison.md) has the 8-thread chart, the method, which matrices we tuned smf on and where it does not lead.
+The [write-up](docs/performance/2026-12-28-broad-comparison.md) has the 8-thread chart, the method and which matrices we tuned smf on.
 
-The charts on this page are made with [Spectra](https://github.com/danlil240/Spectra).
+On 78 hard matrices, each with two pivoting settings, smf took 0.67 of the time of the fastest accurate other solver at 1 thread and 0.50 at 8 (version of 20 November 2026; we also use part of these matrices to tune smf). Accurate answers out of 144 runs at 1 thread: smf 139, MA57 117, MUMPS 105, MA97 103, MKL PARDISO 88. [docs/benchmarks.md](docs/benchmarks.md) has the details.
 
-**On the hard ones:** time on 78 matrices from optimization problems and other hard cases, part of which we also use to tune smf, each run with two pivoting settings, against the fastest other solver that got an accurate answer on the same matrix (MA57, MA97, MKL PARDISO or MUMPS), on an i9-12900K:
+### Where smf is slower
 
-| | smf's time (fastest other solver = 1), geometric mean with a 10 ms shift |
-|---|---:|
-| 1 thread | 0.67 |
-| 8 threads (MA57 not run) | 0.50 |
-
-Accurate answers, out of 144 runs at 1 thread:
-
-| smf | MA57 | MUMPS | MA97 | MKL PARDISO |
-|---:|---:|---:|---:|---:|
-| 139 | 117 | 105 | 103 | 88 |
-
-smf does not win everywhere. MA27 is still faster on many small systems. A few of these 78 matrices run up to 1.6 times slower than with the best other solver, and about 4% of the systems in the larger set take more than twice its time. [docs/benchmarks.md](docs/benchmarks.md) has the method, the losses and the history.
+- **Small systems:** under 1,000 unknowns it takes about 1.1 times the time of the best other solver, often MA27.
+- **Single matrices:** about 4% of the 1,250 systems take more than twice the time of the best other solver.
+- **WM_CFy inside IPOPT:** 2.9 times MA57's time, because IPOPT needs 851 iterations with smf and 250 with MA57.
+- **qcqp1500-1nc inside IPOPT, 8 threads:** 1.6 times the time with MA97 or PARDISO.
 
 ## What else it does
 
@@ -136,13 +151,15 @@ The C interface is `smf/smf_c.h` in `libsmf_c`, with a `pkg-config` file named `
 
 ## How it works
 
-smf factors positive-definite matrices with Cholesky and indefinite matrices with LDLᵀ, using the multifrontal method. Its design follows HSL_MA97: an analysis picks an ordering, a scaling and an assembly tree, a numeric factorization runs over that tree with threshold pivoting and delayed pivots, and the solves use iterative refinement. On top of that it chooses between AMD and nested dissection per matrix, applies matching-based scaling only where it pays, and runs the tree in parallel on a persistent pool of threads. The write-ups are in [`docs/performance/`](docs/performance/) and the plans in [docs/roadmap.md](docs/roadmap.md).
+smf factors positive-definite matrices with Cholesky and indefinite matrices with LDLᵀ, using the multifrontal method. Its design follows HSL_MA97: an analysis picks an ordering, a scaling and an assembly tree, a numeric factorization runs over that tree with threshold pivoting and delayed pivots, and the solves use iterative refinement. On top of that it chooses between AMD and nested dissection per matrix, applies matching-based scaling only where it pays, and runs the tree in parallel on a persistent pool of threads. The write-ups are in [`docs/performance/`](docs/performance/).
 
 ## Help and feedback
 
 Please open an [issue](https://github.com/danlil240/smf-solver/issues) if smf fails, is slower than your current solver, or gives IPOPT a different result. A matrix or a small model that shows it helps most.
 
 ## Acknowledgements
+
+The charts on this page are made with [Spectra](https://github.com/danlil240/Spectra).
 
 The benchmarks in this repository would not be possible without the solvers smf is compared with. The authors of these ask for a citation:
 

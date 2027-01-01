@@ -1,6 +1,6 @@
 # IPOPT with smf and with MA57 on the AMPL-NLP benchmark problems
 
-IPOPT solves these problems 1.5 to 1.8 times faster with smf than with MA57 by the means below, and solves as many of them or one more. Counting every problem equally, it is 2.2 times faster on the i9 with 1 thread each, and faster on 38 of 41 problems.
+IPOPT solves these problems 1.5 to 1.8 times faster with smf than with MA57 by the means below, and solves as many of them or one more. Counting every problem equally, it is 2.2 times faster on the i9 with 1 thread each, and faster on 38 of 41 problems. [Another page](2027-01-01-ipopt-all-solvers.md) compares smf with MUMPS and four more solvers on the same problems.
 
 The problems are the 45 publicly available ones of [Mittelmann's AMPL-NLP benchmark](https://plato.asu.edu/ftp/ampl-nlp.html), all but nql180 and qssp180. These are our own runs, not results from that benchmark's site. The i9 was measured on 30 December on Linux, shortly before release 0.3.7, and the Ryzen on 3 December on Windows with an older version of smf. Compare the solvers within a machine, not the machines with each other.
 
