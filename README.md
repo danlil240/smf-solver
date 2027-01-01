@@ -81,7 +81,7 @@ An IPOPT that was built with the complete HSL library cannot load smf this way. 
 
 smf solves any sparse linear system with a real symmetric matrix, positive definite or indefinite. IPOPT is where most people meet it, because there it replaces the built-in solver with two options. The same library also fits finite elements, least squares, and your own interior-point or Newton method. Of the 699 matrices in [the comparison below](#the-linear-solver-alone), 379 come from the public SuiteSparse collection, which covers many fields. On the 148 positive definite ones of the 699, CHOLMOD takes 1.2 times as long as smf at 1 thread and 1.7 times at 8.
 
-In Python, with SciPy matrices (new since version 0.3.8, so it comes with the next release):
+In Python, with SciPy matrices (from version 0.3.9):
 
 ```python
 import smf_solver                 # pip install "smf-solver[scipy]"
