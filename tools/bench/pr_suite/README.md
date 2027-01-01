@@ -8,10 +8,12 @@ PASS or FAIL before a change of the solver becomes a pull request. Other linear 
 | `ipopt1`, `ipopt8` | 42 Mittelmann AMPL-NLP models, 1 and 8 threads | the plugin `libsmf_ma97` in IPOPT, default options |
 | `uno1` | 13 models, 1 thread | the C interface in Uno, smf built with Uno's options (no SuiteSparse AMD) |
 | `asb1` | 8 AeroSandbox problems, each from 32 to 300 starts | IPOPT with `fast_step_computation=yes`, where nobody repairs a poor solve |
+| `mat1`, `mat8` | the 699 matrices of `docs/performance/2026-12-28-broad-comparison.md` (1,250 systems), 1 and 8 threads | `bench_replay`: one analysis, factorization and solve |
+| `session1` | 312 of these matrices (LPs, QPs, `c-*`), 1 thread | the C interface with Uno's options: one analysis, 25 factorizations and solves (5 run, the rest extrapolated) |
 
 The lists are in `problems.json`. `robot_a`, `robot_b` and `robot_c` are left out: IPOPT with smf reaches its iteration limit on them. Both versions run in the same job: at 1 thread side by side on neighbouring cores, at 8 threads one
 after the other. Times of earlier runs are never used. Problems under 20 s run three times, and so do those under 10 minutes that only
-one version solves.
+one version solves. The next section has the differences for matrices.
 
 ## Rules
 
@@ -27,6 +29,14 @@ FAIL if any of these holds, for a part:
 Where the iteration counts differ, times are compared per iteration; rule 5 covers the iterations. Problems that neither version solves
 still count for the time.
 
+Matrices are judged by the same rules, with these differences. "Solves" means an accurate answer: normwise backward error at most 1e-10
+and, in `mat1` and `mat8`, componentwise at most 1e-8. The times are small, so rule 4 starts at a loss of 20 ms (`session1`: 0.1 s), and 10 ms
+are added to both times. One process runs at a time, the two versions in random order, three times; systems that take over 40 s run once.
+A system that would break a rule runs up to seven times before it counts. The report lists only the systems that stand out.
+
+`session1` is there because `mat1` cannot see everything: it runs one factorization per analysis with SuiteSparse's AMD, so it misses a worse
+ordering choice for many factorizations, or in the build without AMD.
+
 ## Run
 
 Linux, with IPOPT (AMPL version), `uno_ampl` linked to a shared `libsmf_c`, the `.nl` models and a Python with `aerosandbox`, `neuralfoil` and `casadi`.
@@ -34,8 +44,12 @@ A JSON file says where they are:
 
 ```json
 {"ipopt": "~/ipopt/bin/ipopt", "uno": "~/uno", "python": "~/asb/bin/python", "libraries": "~/sys/lib",
- "models": ["~/models/mittelmann", "~/models/pglib"], "cores": [0, 2, 4, 6, 8, 10, 12, 14], "single_cores": 6}
+ "models": ["~/models/mittelmann", "~/models/pglib"], "cores": [0, 2, 4, 6, 8, 10, 12, 14], "single_cores": 6,
+ "matrices": "~/matrices/list.json", "memory_gb": 14}
 ```
+
+`matrices` is a list of `{"name": ..., "path": ..., "mtype": "spd" or "indefinite"}`, for recorded sequences also `"mode": "warm_sequence"` and
+`"seq"`, the file with the values. A process over `memory_gb` is stopped and counts as not solved.
 
 `uno` is a folder with `uno_ampl`, `uno_mittelmann.opt` and `lib/`. `libraries` holds OpenBLAS and SuiteSparse AMD, with their headers in `../include`.
 `cores` are one CPU number per physical core. `single_cores` of them run the 1-thread part, two per problem.
@@ -50,5 +64,3 @@ python3 run.py score run                          # writes run/REPORT.md
 ```
 
 `--parts ipopt1,uno1 --problems cont5_1_l,clnlbeam` runs a subset while you work on a change; its verdict covers only that subset.
-
-The suite does not test single large matrices, such as the KKT systems of large linear programs: use `tools/bench/run.py` for those.

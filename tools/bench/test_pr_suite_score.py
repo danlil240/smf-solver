@@ -73,6 +73,25 @@ class TestPrSuiteScore(unittest.TestCase):
     def test_more_iterations_everywhere_fail(self):
         self.check(verdict([rec("base"), rec("head", 11.0, iters=110)]), "iterations on average")
 
+    def test_matrices_count_in_milliseconds(self):
+        names = ["p"] + [f"q{i}" for i in range(60)]
+
+        def run(base, head, part="mat1"):
+            cells = {n: (base, head) if n == "p" else (0.5, 0.5) for n in names}
+            return verdict([rec(a, t, part=part, problem=n, iters=1) for n, ts in cells.items() for a, t in zip(("base", "head"), ts)], part, names)
+
+        self.check(run(0.010, 0.025))                # 15 ms: scatter
+        self.check(run(0.040, 0.080), "p: 1.80 of the time")
+        self.check(run(0.040, 0.080, "ipopt1"))
+        self.check(run(0.4, 0.46, "session1"))       # extrapolated to 25 factorizations: 0.1 s does not count
+        self.check(run(1.0, 1.5, "session1"), "p: 1.50 of the time")
+
+    def test_matrix_report_shows_what_stands_out(self):
+        records = [rec(a, 0.5 * (2 if a == "head" and n == "bad" else 1), part="mat1", problem=n, iters=1) for n in ("bad", "fine") for a in ("base", "head")]
+        text = render(verdict(records, "mat1", ("bad", "fine")))
+        self.assertIn("| mat1 | bad |", text)
+        self.assertNotIn("| mat1 | fine |", text)
+
     def test_starts(self):
         self.assertAlmostEqual(sign_test(7, 0), 1 / 128)
         self.check(verdict(starts([True] * 20, [True] * 14 + [False] * 6), "asb1"))

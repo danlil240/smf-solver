@@ -1,11 +1,13 @@
-"""Tests for tools/bench/pr_suite/run.py: reading the logs, and the number of repeats."""
+"""Tests for tools/bench/pr_suite/run.py and matrices.py: reading the logs, and the number of repeats."""
+import json
 import pathlib
 import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent / "pr_suite"))
 
-from run import PROBLEMS, parse, wanted  # noqa: E402
+from matrices import in_doubt, read_replay, read_session  # noqa: E402
+from run import LISTS, PROBLEMS, parse, wanted  # noqa: E402
 
 IPOPT = """
 Number of Iterations....: 35
@@ -56,6 +58,35 @@ class TestPrSuiteRun(unittest.TestCase):
         self.assertEqual(len(set(PROBLEMS["ipopt"])), 42)
         self.assertEqual(len(set(PROBLEMS["uno"])), 13)
         self.assertEqual(len(PROBLEMS["asb"]), 8)
+        m = PROBLEMS["matrices"]
+        self.assertEqual(len(set(m["spd"]) | set(m["indefinite"])), 699)
+        self.assertEqual(len(set(LISTS["mat"])), 1250)
+        self.assertEqual(len(set(LISTS["session"])), 312)
+
+    def test_replay_line(self):
+        def line(eta, omega, outcome="Success"):
+            return json.dumps(dict(outcome=outcome, wall_ms=12.5, validation=dict(eta_inf=eta, omega=omega)))
+        self.assertEqual(read_replay("text\n" + line(1e-17, 1e-16)), (True, "Success", 0.0125))
+        self.assertEqual(read_replay(line(1e-17, 1e-5)), (False, "inaccurate (omega 1.0e-05)", 0.0125))
+        self.assertEqual(read_replay(line(None, None))[0], False)
+        self.assertEqual(read_replay(line(1e-17, 1e-16, "Singular"))[:2], (False, "Singular"))
+
+    def test_session_line(self):
+        def line(*errors):
+            return json.dumps(dict(n=3, analyse_rc=0, analyse_s=1.0, steps=[dict(rc=0, factor_s=0.3 if i else 0.5, solve_s=0.1, error=e) for i, e in enumerate(errors)]))
+        ok, _, t = read_session(line(1e-16, 1e-16, 1e-16))
+        self.assertTrue(ok)
+        self.assertAlmostEqual(t, 1.0 + 0.6 + 24 * 0.4)
+        self.assertFalse(read_session(line(1e-16, 1e-6))[0])
+        self.assertFalse(read_session(line(1e-16, -1))[0])     # not solved
+        self.assertFalse(read_session(line())[0])
+
+    def test_doubtful_systems_run_again(self):
+        def cell(t, ok=True):
+            return [dict(t=x, ok=ok, iters=1, obj=0.0, status="") for x in t]
+        self.assertFalse(in_doubt("mat1", "p", dict(base=cell([1, 1, 1]), head=cell([1.05, 1.05, 1.05]))))
+        self.assertTrue(in_doubt("mat1", "p", dict(base=cell([1, 1, 1]), head=cell([1.3, 1.3, 1.3]))))
+        self.assertTrue(in_doubt("mat1", "p", dict(base=cell([1]), head=cell([1], ok=False))))
 
 
 if __name__ == "__main__":

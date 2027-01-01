@@ -1,4 +1,4 @@
-"""Pre-PR suite: two versions of smf inside IPOPT, Uno and AeroSandbox. See README.md.
+"""Pre-PR suite: two versions of smf inside IPOPT, Uno and AeroSandbox, and on single matrices. See README.md.
 
   run.py build DIR     compile DIR/base/src and DIR/head/src (source trees of smf)
   run.py bench DIR     all runs; continues where a stopped run ended
@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import collections
 import concurrent.futures as cf
 import json
 import os
@@ -21,11 +22,17 @@ import sys
 import threading
 import time
 
+import matrices
 from score import render, score
 
 HERE = pathlib.Path(__file__).resolve().parent
 PROBLEMS = json.loads((HERE / "problems.json").read_text())
-PARTS = ("ipopt1", "ipopt8", "uno1", "asb1")
+PARTS = ("ipopt1", "ipopt8", "uno1", "asb1", "mat1", "mat8", "session1")
+# a matrix runs with the default pivot tolerance and, if it is indefinite, also with the one of IPOPT
+MATRICES = [f"{n}:recommended" for n in PROBLEMS["matrices"]["spd"]] + [f"{n}:{t}" for n in PROBLEMS["matrices"]["indefinite"] for t in ("recommended", "ipopt")]
+LISTS = {"ipopt": PROBLEMS["ipopt"], "uno": PROBLEMS["uno"], "asb": PROBLEMS["asb"], "mat": MATRICES,
+         # LPs, QPs and the c-* optimization problems: what an interior-point code such as Uno factors
+         "session": [n for n in PROBLEMS["matrices"]["indefinite"] if n.startswith(("kkt_", "qp_", "c-"))]}
 ARMS = ("base", "head")
 LIMIT_S = {"ipopt": 7200, "uno": 600}
 REPS, REPEAT_BELOW_S, SETTLE_BELOW_S = 3, 20, 600
@@ -37,6 +44,7 @@ BUILDS = {  # library: CMake options and target
     "libsmf_ma97.so": ["-DSMF_MARCH=x86-64-v3", "-DSMF_BUILD_MA97_PLUGIN=ON", "-DSMF_BUILD_C_API=OFF"],
     # as Uno builds smf: no SuiteSparse, generic code
     "libsmf_c.so.1": ["-DSMF_MARCH=none", "-DSMF_BUILD_MA97_PLUGIN=OFF", "-DSMF_BUILD_C_API=ON", "-DSMF_USE_SUITESPARSE_AMD=OFF"],
+    "bench_replay": ["-DSMF_MARCH=x86-64-v3", "-DSMF_BUILD_BENCHMARKS=ON"],
 }
 
 
@@ -47,7 +55,7 @@ def build(run, cfg, jobs):
         tree, log = run / arm / f"build-{lib.split('.')[0]}", run / arm / f"{lib}.log"
         prefix = str(pathlib.Path(cfg["libraries"]).parent)
         steps = (["cmake", "-G", "Ninja", "-S", str(run / arm / "src/solver"), "-B", str(tree), f"-DCMAKE_PREFIX_PATH={prefix}", *COMMON, *BUILDS[lib]],
-                 ["cmake", "--build", str(tree), "-j", str(max(1, jobs // 4))])
+                 ["cmake", "--build", str(tree), "-j", str(max(1, jobs // len(BUILDS) // 2)), *(["--target", lib] if lib == "bench_replay" else [])])
         with open(log, "w") as f:
             for s in steps:
                 if subprocess.run(s, env=env, stdout=f, stderr=subprocess.STDOUT).returncode:
@@ -55,11 +63,18 @@ def build(run, cfg, jobs):
         found = [p for p in tree.rglob(lib) if p.is_file()]
         if not found:
             return f"{arm} {lib}: not built, see {log}"
-        shutil.copyfile(found[0].resolve(), run / arm / lib)
+        shutil.copy(found[0].resolve(), run / arm / lib)
         return None
 
-    with cf.ThreadPoolExecutor(4) as pool:
+    def session(arm):
+        with open(run / arm / "session_replay.log", "w") as f:
+            failed = subprocess.run(["c++", "-std=c++17", "-O2", f"-I{run / arm / 'src/solver/include'}", str(HERE / "session_replay.cpp"), str(run / arm / "libsmf_c.so.1"),
+                                     "-Wl,--allow-shlib-undefined", "-o", str(run / arm / "session_replay")], stdout=f, stderr=subprocess.STDOUT).returncode
+        return f"{arm} session_replay: build failed, see {f.name}" if failed else None
+
+    with cf.ThreadPoolExecutor(len(ARMS) * len(BUILDS)) as pool:
         errors = [e for e in pool.map(lambda x: one(*x), [(a, l) for a in ARMS for l in BUILDS]) if e]
+    errors = errors or [e for e in map(session, ARMS) if e]
     print("\n".join(errors) or "built")
     return 1 if errors else 0
 
@@ -115,16 +130,21 @@ def solve(run, cfg, part, name, arm, rep, cpus):
 class Records:
     def __init__(self, path):
         self.path, self.lock = path, threading.Lock()
-        self.all = [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
+        self.cells = collections.defaultdict(list)
+        for l in path.read_text().splitlines() if path.exists() else []:
+            self.keep(json.loads(l))
+
+    def keep(self, r):
+        self.cells[r["part"], r["problem"], r["arm"]].append(r)
 
     def add(self, r):
         with self.lock, open(self.path, "a") as f:
-            self.all.append(r)
+            self.keep(r)
             f.write(json.dumps(r) + "\n")
 
     def of(self, part, name, arm):
         with self.lock:
-            return [r for r in self.all if (r["part"], r["problem"], r["arm"]) == (part, name, arm)]
+            return list(self.cells.get((part, name, arm), []))
 
 
 def wanted(b, h):
@@ -188,6 +208,8 @@ def bench(run, cfg, parts, names):
         plan = [f"{n}={PROBLEMS['asb'][n]}" for n in names["asb1"]]
         subprocess.run(["taskset", "-c", ",".join(map(str, cores)), cfg["python"], str(HERE / "asb_problems.py"), str(run / "asb.jsonl"),
                         str(len(cores)), *(str(run / a / "libsmf_ma97.so") for a in ARMS), *plan], env=env, check=True)
+    if single := [p for p in parts if p.startswith(("mat", "session"))]:
+        matrices.bench(run, cfg, single, names, rec, let_others_through)
     return 0
 
 
@@ -215,8 +237,8 @@ def main():
     if set(parts) - set(PARTS):
         ap.error(f"parts are {', '.join(PARTS)}")
     chosen = a.problems.split(",") if a.problems else None
-    names = {p: [n for n in PROBLEMS[p[:-1]] if not chosen or n in chosen] for p in PARTS}
-    if chosen and (bad := set(chosen) - {n for p in parts for n in names[p]}):
+    names = {p: [n for n in LISTS[p[:-1]] if not chosen or n in chosen or n.partition(":")[0] in chosen] for p in PARTS}
+    if chosen and (bad := set(chosen) - {x for p in parts for n in names[p] for x in (n, n.partition(":")[0])}):
         ap.error(f"not in these parts: {', '.join(sorted(bad))}")
     parts = [p for p in parts if names[p]]
     if a.action == "score":

@@ -1,6 +1,6 @@
 """Pass rules of the pre-PR suite: base and head records in, a verdict and a table out. See README.md.
 
-A record is a dict: part ("ipopt1", "ipopt8", "uno1" or "asb1"), problem, arm ("base" or "head"), rep (asb: the start),
+A record is a dict: part ("ipopt1", "ipopt8", "uno1", "asb1", "mat1", "mat8" or "session1"), problem, arm ("base" or "head"), rep (asb: the start),
 ok, status, iters, obj, t (seconds).
 """
 from __future__ import annotations
@@ -12,8 +12,10 @@ import statistics
 PART_LIMIT = 1.02      # geometric mean of the time ratios of a part
 ITER_LIMIT = 1.05      # geometric mean of the iteration ratios of a part
 PROBLEM_LIMIT = 1.10   # one problem, if its times also lie outside those of the base
-MIN_LOSS_S = 0.1       # a smaller loss on one problem is scatter
-SHIFT_S = 0.1          # added to both times, so that runs of a few milliseconds do not decide
+# (SHIFT_S, MIN_LOSS_S): added to both times, so that the shortest runs do not decide; a smaller loss on one problem is scatter
+LIMITS_S = {"mat": (0.010, 0.020), "session": (0.010, 0.1)}
+DEFAULT_LIMITS_S = (0.1, 0.1)
+SHOWN = 40             # rows of a matrix part in the report; result.json has all
 OBJ_TOL = 1e-4
 SIGN_P = 0.01          # asb: chance of so many more failed starts with equal versions
 
@@ -28,12 +30,16 @@ def geomean(x):
     return math.exp(sum(map(math.log, x)) / len(x)) if x else float("nan")
 
 
-def time_ratio(base, head):
+def limits_s(part):
+    return LIMITS_S.get(part.rstrip("0123456789"), DEFAULT_LIMITS_S)
+
+
+def time_ratio(base, head, shift=DEFAULT_LIMITS_S[0]):
     """(ratio of the times, ratio of the iterations). Times are per iteration where the iterations differ."""
     tb, th = (statistics.median(r["t"] for r in x) for x in (base, head))
     ib, ih = (statistics.median(r["iters"] for r in x) for x in (base, head))
     iters = ih / ib if ib and ih else 1.0
-    return (th / iters + SHIFT_S) / (tb + SHIFT_S), iters
+    return (th / iters + shift) / (tb + shift), iters
 
 
 def differs(a, b, tol):
@@ -41,7 +47,8 @@ def differs(a, b, tol):
 
 
 def score_runs(part, runs, tolerance, fails, rows):
-    """IPOPT and Uno: a few repeats of one start."""
+    """IPOPT, Uno and matrices: a few repeats of one start."""
+    shift, min_loss = limits_s(part)
     for name, arms in runs.items():
         base, head = arms["base"], arms["head"]
         bo, ho = [r for r in base if r["ok"]], [r for r in head if r["ok"]]
@@ -65,11 +72,11 @@ def score_runs(part, runs, tolerance, fails, rows):
             if ho or not all(r["t"] is None for r in b):
                 fails.append(f"{part} {name}: a run without a time")
             continue
-        row["ratio"], row["iters"] = time_ratio(b, h)
+        row["ratio"], row["iters"] = time_ratio(b, h, shift)
         row["tb"], row["th"] = (statistics.median(r["t"] for r in x) for x in (b, h))
         outside = min(r["t"] / r["iters"] for r in h) > max(r["t"] / r["iters"] for r in b)
         loss = row["tb"] * (row["ratio"] - 1)
-        if row["ratio"] > PROBLEM_LIMIT and outside and loss > MIN_LOSS_S:
+        if row["ratio"] > PROBLEM_LIMIT and outside and loss > min_loss:
             row["note"] += " SLOWER"
             fails.append(f"{part} {name}: {row['ratio']:.2f} of the time")
 
@@ -130,7 +137,11 @@ def render(result, title=""):
     out += ["| part | problems | timed | time, head/base | iterations, head/base |", "|---|---:|---:|---:|---:|"]
     out += [f"| {p} | {v['problems']} | {v['timed']} | {v['time']:.3f} | {v['iterations']:.3f} |" for p, v in result["parts"].items()]
     out += ["", "| part | problem | solved base | solved head | base s | head s | time | iterations | |", "|---|---|---:|---:|---:|---:|---:|---:|---|"]
-    for r in sorted(result["rows"], key=lambda r: (r["part"], -r.get("ratio", 9))):
+    shown = collections.Counter()
+    for r in sorted(result["rows"], key=lambda r: (r["part"], not r["note"], -r.get("ratio", 9))):
+        shown[r["part"]] += 1
+        if r["part"].rstrip("0123456789") in LIMITS_S and (shown[r["part"]] > SHOWN or not r["note"] and r.get("ratio", 9) < PROBLEM_LIMIT):
+            continue
         num = [f"{r[k]:.3f}" if k in r else "" for k in ("tb", "th", "ratio", "iters")]
         out.append("| " + " | ".join([r["part"], r["problem"], r["base"], r["head"], *num, r["note"].strip()]) + " |")
     return "\n".join(out) + "\n"
