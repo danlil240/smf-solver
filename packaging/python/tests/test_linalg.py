@@ -92,6 +92,25 @@ class LinalgTest(unittest.TestCase):
         np.testing.assert_array_equal(c.indices, [1, 0, 0, 1, 0])
         np.testing.assert_array_equal(c.data, [1.0, 1.0, 3.0, 3.0, 1.0])
 
+    def test_duplicates_of_small_types_do_not_overflow(self):
+        rows, cols = [0, 0, 1], [0, 0, 1]
+        for make in (sp.coo_matrix, sp.csc_matrix, sp.csr_matrix):
+            a = make((np.array([100, 100, 1], np.int8), (rows, cols)), shape=(2, 2))
+            if make is not sp.coo_matrix:  # these sum when they are made: give them the duplicates as they are
+                a = make((np.array([100, 100, 1], np.int8), np.array(rows), np.array([0, 2, 3])), shape=(2, 2))
+            np.testing.assert_allclose(smf_solver.solve(a, [200.0, 3.0]), [1.0, 3.0], err_msg=str(make))
+        a = sp.coo_matrix((np.array([True, True, True]), (rows, cols)), shape=(2, 2))
+        np.testing.assert_allclose(smf_solver.solve(a, [2.0, 3.0]), [1.0, 3.0])
+
+    def test_the_other_triangle_may_hold_anything(self):
+        for value in (np.nan, np.inf):
+            a = np.array([[2.0, value], [1.0, 2.0]])
+            for matrix, triangle, other in ((a, "lower", "upper"), (a.T, "upper", "lower")):
+                np.testing.assert_allclose(smf_solver.solve(sp.csc_matrix(matrix), [3.0, 3.0], triangle=triangle), [1, 1])
+                for used in (other, "full"):
+                    with self.assertRaisesRegex(ValueError, "not a number"):
+                        smf_solver.solve(sp.csc_matrix(matrix), [3.0, 3.0], triangle=used)
+
     def test_integer_and_64_bit_index_input(self):
         a = sp.csc_matrix(np.array([[4, 1], [1, 3]]))
         a.indices, a.indptr = a.indices.astype(np.int64), a.indptr.astype(np.int64)

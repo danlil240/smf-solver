@@ -113,9 +113,11 @@ def _lower_triangle(A: Any, triangle: str) -> sp.csc_matrix:
     _real(A, "A")
     if max(A.shape[0], A.nnz if sp.issparse(A) else np.count_nonzero(A)) > _INT_MAX:
         raise ValueError("A is too large: smf counts rows and entries in 32 bits")
-    A = sp.csc_matrix(A, dtype=np.float64, copy=True)
+    # float64 before the conversion, which sums duplicates in the type of A
+    A = sp.csc_matrix(A.astype(np.float64), copy=True)
     A.sum_duplicates()
-    if not np.isfinite(A.data).all():
+    L = A if triangle == "full" else sp.csc_matrix(sp.tril(A) if triangle == "lower" else sp.triu(A).T)
+    if not np.isfinite(L.data).all():
         raise ValueError("A has entries that are infinite or not a number")
     if triangle == "full":
         D = (A - A.T).tocoo()
@@ -125,7 +127,7 @@ def _lower_triangle(A: Any, triangle: str) -> sp.csc_matrix:
             if (np.abs(D.data) > _SYMMETRY_TOLERANCE * np.minimum(size[D.row], size[D.col])).any():
                 raise ValueError('A is not symmetric. For a matrix that holds one triangle only, pass triangle="lower" '
                                  'or triangle="upper"')
-    L = sp.csc_matrix(sp.tril(A) if triangle != "upper" else sp.triu(A).T)
+        L = sp.csc_matrix(sp.tril(A))
     L.sort_indices()
     return L
 
