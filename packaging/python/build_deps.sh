@@ -34,7 +34,10 @@ options=(USE_THREAD=0 USE_LOCKING=1 NOFORTRAN=1)
 case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) options+=(TARGET=VORTEX) ;;
     # The processors of Macs that run macOS 11, and Nehalem for Rosetta.
-    Darwin-x86_64) options+=(TARGET=CORE2 DYNAMIC_ARCH=1 "DYNAMIC_LIST=NEHALEM SANDYBRIDGE HASWELL SKYLAKEX") ;;
+    Darwin-x86_64) options+=(TARGET=CORE2 DYNAMIC_ARCH=1 "DYNAMIC_LIST=NEHALEM SANDYBRIDGE HASWELL SKYLAKEX")
+        # Apple's newer linker merges equal pieces of OpenBLAS's assembly kernels and leaves zeros where they were:
+        # DGEMV and others then crash or give wrong results (OpenMathLib/OpenBLAS#6089).
+        export LDFLAGS="${LDFLAGS:-} -Wl,-no_deduplicate" ;;
     Linux-x86_64) options+=(TARGET=PRESCOTT DYNAMIC_ARCH=1) ;;
     Linux-aarch64) options+=(TARGET=ARMV8 DYNAMIC_ARCH=1) ;;
     *) echo "build_deps.sh: unknown system $(uname -sm)" >&2; exit 1 ;;

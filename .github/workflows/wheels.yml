@@ -469,6 +469,14 @@ jobs:
                   [ "$old" -eq 0 ]
                   [ "$new" -gt 0 ]
                 fi ;;
+              # Equal labels at one address: the linker merged pieces of different kernels (see build_deps.sh).
+              */libopenblas*)
+                if [ "${{ matrix.arch }}" = x86_64 ]; then
+                  nm "$lib" | awk '$3 ~ /^\.L/ {print $1, $3}' | sort > labels.txt
+                  echo "$lib: $(wc -l < labels.txt) labels, $(uniq -d labels.txt | wc -l) merged"
+                  test -s labels.txt
+                  [ "$(uniq -d labels.txt | wc -l)" -eq 0 ]
+                fi ;;
             esac
           done < libraries.txt
 
