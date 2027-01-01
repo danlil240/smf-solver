@@ -1,7 +1,7 @@
 """Draws the charts of the main README: python benchmarks/plot_readme.py
 
-Reads results/ampl_nlp/per_problem.csv and results/broad_20261230/times.csv, prints the shares that the text quotes,
-and writes docs/images/*.svg in a light and a dark version. The drawing needs Spectra (pip install "spectra-plot>=0.10")
+Reads results/ampl_nlp/*.csv and results/broad_20261230/times.csv, prints the numbers that the text quotes, and
+writes docs/images/*.svg in a light and a dark version. The drawing needs Spectra (pip install "spectra-plot>=0.10")
 and a Vulkan driver. With --numbers-only it stops after the numbers and needs only the Python standard library.
 """
 import argparse
@@ -9,6 +9,7 @@ import csv
 import math
 import os
 import pathlib
+import statistics
 
 HERE = pathlib.Path(__file__).resolve().parent
 # Nothing is painted in the page's colour, because GitHub has several dark backgrounds.
@@ -160,9 +161,9 @@ def share(ratios, factor, total):
     return sum(r <= factor for r in ratios) / total
 
 
-def slowdowns(table, threads, min_unknowns=0):
+def slowdowns(table, threads, min_unknowns=0, solvers=tuple(SOLVERS)):
     """Each rival's time / smf's time with the same number of threads: geometric mean where both are accurate, count."""
-    ratios = {s: [] for s in SOLVERS if s != "smf" and not (threads > 1 and s in ("ma27", "ma57"))}  # these have none
+    ratios = {s: [] for s in solvers if s != "smf" and not (threads > 1 and s in ("ma27", "ma57"))}  # these have none
     for r in csv.DictReader(open(table, encoding="utf-8")):
         for s in ratios:
             try:
@@ -178,12 +179,12 @@ def factor(v):
     return f"{v:.0f}" if v >= 9.95 else f"{v:.1f}"
 
 
-def draw_solvers(table, theme, path):
-    times = {threads: {s: v for s, (v, _) in slowdowns(table, threads).items()} for threads in (1, 8)}
+def draw_bars(times, heading, notes, theme, path):
+    """Time relative to smf per solver, a bar for 1 and one for 8 threads. times: thread count -> solver -> factor."""
     every = [v for by_solver in times.values() for v in by_solver.values()]
-    large = [v for threads in (1, 8) for v, _ in slowdowns(table, threads, 10000).values()]
     names = ["smf", *sorted(times[1], key=times[1].get)]
-    c = Chart(theme, 418, 14, 14, 92, 84, (0, len(names)), (0, 1.09 * max(every)))
+    bottom = 50 + 17 * len(notes)
+    c = Chart(theme, 334 + bottom, 14, 14, 92, bottom, (0, len(names)), (0, 1.09 * max(every)))
     c.ax.set_bar_mode("overlay")
     for threads, shift, alpha in ((1, -0.205, 0.5), (8, 0.205, 1)):
         for i, s in enumerate(names):
@@ -198,19 +199,62 @@ def draw_solvers(table, theme, path):
     c.line([0, len(names)], [0, 0], "axis", 1.5)
     for i, s in enumerate(names):
         c.text(c.x(i + 0.5), c.bottom + 31, SOLVERS[s], "ink", 15, "center", True)
-    c.text(14, 18, f"Other solvers take {factor(min(every))} to {factor(max(every))} times as long as smf on average",
-           "ink", 18, bold=True)
-    c.text(14, 41, "Time to analyse, factorize and solve, relative to smf with the same number of threads. All 699 "
-           "matrices of", size=12.5)
-    c.text(14, 59, "the benchmark, Core i9-12900K. Lower is better.", size=12.5)
-    c.text(14, 388, "Geometric means over the systems that both solve accurately. MA57 and MA27 have no threads of "
-           "their own.", size=11.5)
-    c.text(14, 405, f"On matrices with 10,000 or more unknowns: {factor(min(large))} to {factor(max(large))} times.",
-           size=11.5)
+    c.text(14, 18, heading[0], "ink", 18, bold=True)
+    for i, line in enumerate(heading[1:]):
+        c.text(14, 41 + 18 * i, line, size=12.5)
+    for i, line in enumerate(notes):
+        c.text(14, c.bottom + 54 + 17 * i, line, size=11.5)
     c.ax.set_xticks([])
     c.ax.set_yticks([])
     c.ax.set(tick_length=0)
     c.save(path)
+
+
+def draw_solvers(table, theme, path):
+    times = {threads: {s: v for s, (v, _) in slowdowns(table, threads).items()} for threads in (1, 8)}
+    every = [v for by_solver in times.values() for v in by_solver.values()]
+    large = [v for threads in (1, 8) for v, _ in slowdowns(table, threads, 10000).values()]
+    draw_bars(times, (
+        f"Other solvers take {factor(min(every))} to {factor(max(every))} times as long as smf on average",
+        "Time to analyse, factorize and solve, relative to smf with the same number of threads. All 699 matrices of",
+        "the benchmark, Core i9-12900K. Lower is better."), (
+        "Geometric means over the systems that both solve accurately. MA57 and MA27 have no threads of their own.",
+        f"On matrices with 10,000 or more unknowns: {factor(min(large))} to {factor(max(large))} times."), theme, path)
+
+
+def ipopt_slowdowns(table):
+    """(solver, threads) -> [(IPOPT's time with it / with smf on as many threads, problem)] where both solve, and the
+    problems that only smf solves."""
+    runs = {}
+    for r in csv.DictReader(open(table, encoding="utf-8")):
+        runs.setdefault((r["linear_solver"], int(r["threads"])), {})[r["problem"]] = (
+            float(r["wall_s"]) if r["solved"] == "yes" else None)
+    out = {}
+    for (s, threads), times in runs.items():
+        if s != "smf":
+            smf = runs["smf", threads]
+            out[s, threads] = (sorted((t / smf[p], p) for p, t in times.items() if t and smf[p]),
+                               [p for p, t in times.items() if smf[p] and not t])
+    return out
+
+
+def draw_ipopt_solvers(data, theme, path):
+    times = {1: {}, 8: {}}
+    for (s, threads), (ratios, _) in data.items():
+        times[threads][s] = geomean([v for v, _ in ratios])
+    every = [v for by_solver in times.values() for v in by_solver.values()]
+    without = [geomean([v for v, p in data["mumps", threads][0] if p != "dtoc2"]) for threads in (1, 8)]
+    missed = {s: [len(data[s, threads][1]) for threads in (1, 8) if (s, threads) in data]
+              for s in sorted(times[1], key=times[1].get)}
+    draw_bars(times, (
+        f"IPOPT takes {factor(min(every))} to {factor(max(every))} times as long with other solvers as with smf",
+        "Average time of a whole IPOPT run, relative to smf with the same number of threads. 45 problems of the public",
+        "AMPL-NLP benchmark, Core i9-12900K. MUMPS is the solver most IPOPT packages use. Lower is better."), (
+        "Geometric means over the problems that both solve. MA57 and MA27 have no threads of their own.",
+        f"One problem, dtoc2, is extreme for MUMPS. Without it MUMPS is at {factor(without[0])}× and "
+        f"{factor(without[1])}×.",
+        "Problems that only smf of the two solves within 1 hour and 13 GB (1 / 8 threads): " + ", ".join(
+            f"{SOLVERS[s]} {' / '.join(map(str, n))}" for s, n in missed.items()) + "."), theme, path)
 
 
 # Where each rival's name sits on its curve: time factor per thread count. Chosen by eye for these times; look at the
@@ -262,6 +306,7 @@ def draw_profile(table, threads, theme, path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--ampl", type=pathlib.Path, default=HERE / "results/ampl_nlp/per_problem.csv")
+    parser.add_argument("--ampl-all", type=pathlib.Path, default=HERE / "results/ampl_nlp/all_solvers.csv")
     parser.add_argument("--broad", type=pathlib.Path, default=HERE / "results/broad_20261230/times.csv")
     parser.add_argument("--out", type=pathlib.Path, default=HERE.parent / "docs/images")
     parser.add_argument("--numbers-only", action="store_true", help="print the numbers and draw nothing")
@@ -269,6 +314,12 @@ def main():
     data = ipopt_speedups(args.ampl, "Core i9-12900K")
     print(f"IPOPT: {sum(s > 1 for s, _, _ in data)} of {len(data)} faster, {sum(s >= 2 for s, _, _ in data)} at "
           f"least twice; geometric mean {geomean([s for s, _, _ in data]):.2f}, median {data[len(data) // 2][0]:.2f}")
+    solvers = ipopt_slowdowns(args.ampl_all)
+    print("IPOPT's time / with smf: mean, without the largest ratio, median, problems, smf faster on, only smf solves")
+    for (s, threads), (ratios, missed) in sorted(solvers.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+        v = [x for x, _ in ratios]
+        print(f"  {SOLVERS[s]:8s}{threads} thread(s) {geomean(v):6.2f}{geomean(v[:-1]):6.2f}{statistics.median(v):6.2f}"
+              f"{len(v):4d}{sum(x > 1 for x in v):4d}  {', '.join(missed) or '-'}")
     for threads in (1, 8):
         ratios, total = profiles(args.broad, threads)
         print(f"{threads} thread(s), {total} systems: fastest / within 2x / within 5x / accurate")
@@ -278,11 +329,14 @@ def main():
         for n in (0, 10000):
             print(f"time / smf's, {threads} thread(s), {n} or more unknowns: " + ", ".join(
                 f"{SOLVERS[s]} {v:.2f} ({k})" for s, (v, k) in slowdowns(args.broad, threads, n).items()))
+        v, k = slowdowns(args.broad, threads, solvers=("cholmod",))["cholmod"]
+        print(f"CHOLMOD on positive definite matrices, {threads} thread(s): {v:.2f} ({k})")
     if args.numbers_only:
         return
     args.out.mkdir(parents=True, exist_ok=True)
     for theme in THEMES:
         draw_solvers(args.broad, theme, args.out / f"solver-times-{theme}.svg")
+        draw_ipopt_solvers(solvers, theme, args.out / f"ipopt-solvers-{theme}.svg")
         draw_ipopt(data, theme, args.out / f"ipopt-speedup-{theme}.svg")
         for threads in (1, 8):
             draw_profile(args.broad, threads, theme, args.out / f"solver-profile-{threads}t-{theme}.svg")

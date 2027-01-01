@@ -1,0 +1,541 @@
+problem,linear_solver,threads,runs,wall_s,iterations,solved,ipopt_exit,linear_system_s,function_eval_s,peak_mb
+arki0003,smf,1,3,0.486,288,yes,Optimal Solution Found.,0.207,0.214,28
+arki0003,smf,8,3,0.461,321,yes,Optimal Solution Found.,0.164,0.228,29
+arki0003,ma97,1,3,1.304,498,yes,Solved To Acceptable Level.,0.816,0.382,26
+arki0003,ma97,8,3,1.283,498,yes,Solved To Acceptable Level.,0.819,0.362,26
+arki0003,pardiso,1,3,3.769,355,yes,Optimal Solution Found.,3.41,0.265,42
+arki0003,pardiso,8,3,5.048,360,yes,Optimal Solution Found.,4.606,0.324,44
+arki0003,ma57,1,3,0.953,292,yes,Optimal Solution Found.,0.663,0.222,24
+arki0003,mumps,1,3,1.47,323,yes,Optimal Solution Found.,1.131,0.249,45
+arki0003,mumps,8,3,2.2,323,yes,Optimal Solution Found.,1.817,0.265,47
+arki0003,ma27,1,3,0.732,341,yes,Optimal Solution Found.,0.412,0.25,23
+arki0003,ssids,1,3,5.416,289,yes,Optimal Solution Found.,5.048,0.235,33
+arki0003,ssids,8,3,5.64,289,yes,Optimal Solution Found.,5.222,0.261,62
+arki0009,smf,1,3,1.747,319,yes,Optimal Solution Found.,1.544,0.055,51
+arki0009,smf,8,3,0.929,319,yes,Optimal Solution Found.,0.732,0.057,64
+arki0009,ma97,1,3,2.797,319,yes,Optimal Solution Found.,2.569,0.059,51
+arki0009,ma97,8,3,2.001,319,yes,Optimal Solution Found.,1.767,0.067,76
+arki0009,pardiso,1,1,22.507,479,yes,Optimal Solution Found.,21.709,0.117,64
+arki0009,pardiso,8,3,15.671,366,yes,Optimal Solution Found.,15.369,0.091,77
+arki0009,ma57,1,3,5.082,319,yes,Optimal Solution Found.,4.849,0.059,48
+arki0009,mumps,1,3,7.122,354,yes,Optimal Solution Found.,6.81,0.071,70
+arki0009,mumps,8,3,7.274,350,yes,Optimal Solution Found.,6.932,0.078,90
+arki0009,ma27,1,3,3.94,323,yes,Optimal Solution Found.,3.702,0.055,41
+arki0009,ssids,1,3,18.765,319,yes,Optimal Solution Found.,18.163,0.077,71
+arki0009,ssids,8,3,17.456,319,yes,Optimal Solution Found.,16.833,0.082,320
+bearing_400,smf,1,3,3.637,16,yes,Optimal Solution Found.,1.282,1.513,827
+bearing_400,smf,8,3,2.827,16,yes,Optimal Solution Found.,0.454,1.514,905
+bearing_400,ma97,1,3,4.261,16,yes,Optimal Solution Found.,1.909,1.507,773
+bearing_400,ma97,8,3,3.602,16,yes,Optimal Solution Found.,1.255,1.506,816
+bearing_400,pardiso,1,3,4.543,16,yes,Optimal Solution Found.,2.18,1.519,801
+bearing_400,pardiso,8,3,3.398,16,yes,Optimal Solution Found.,1.033,1.513,835
+bearing_400,ma57,1,3,4.317,16,yes,Optimal Solution Found.,1.968,1.514,757
+bearing_400,mumps,1,3,5.506,16,yes,Optimal Solution Found.,3.143,1.506,776
+bearing_400,mumps,8,3,4.294,16,yes,Optimal Solution Found.,1.79,1.624,832
+bearing_400,ma27,1,3,6.424,16,yes,Optimal Solution Found.,4.066,1.512,733
+bearing_400,ssids,1,3,11.401,16,yes,Optimal Solution Found.,9.037,1.509,853
+bearing_400,ssids,8,3,10.456,16,yes,Optimal Solution Found.,8.074,1.52,988
+camshape_6400,smf,1,3,0.616,87,yes,Optimal Solution Found.,0.289,0.198,95
+camshape_6400,smf,8,3,0.63,87,yes,Optimal Solution Found.,0.292,0.203,106
+camshape_6400,ma97,1,3,0.817,87,yes,Optimal Solution Found.,0.481,0.206,83
+camshape_6400,ma97,8,3,0.831,87,yes,Optimal Solution Found.,0.504,0.199,83
+camshape_6400,pardiso,1,3,1.574,87,yes,Optimal Solution Found.,1.219,0.2,105
+camshape_6400,pardiso,8,3,1.299,87,yes,Optimal Solution Found.,0.916,0.205,115
+camshape_6400,ma57,1,3,1.292,87,yes,Optimal Solution Found.,0.976,0.198,76
+camshape_6400,mumps,1,3,1.91,87,yes,Optimal Solution Found.,1.56,0.206,97
+camshape_6400,mumps,8,3,2.196,87,yes,Optimal Solution Found.,1.785,0.209,99
+camshape_6400,ma27,1,3,0.592,87,yes,Optimal Solution Found.,0.305,0.175,70
+camshape_6400,ssids,1,3,5.576,87,yes,Optimal Solution Found.,5.17,0.222,110
+camshape_6400,ssids,8,3,6.156,87,yes,Optimal Solution Found.,5.722,0.231,272
+clnlbeam,smf,1,1,12.73,574,yes,Optimal Solution Found.,5.105,6.314,232
+clnlbeam,smf,8,1,12.721,574,yes,Optimal Solution Found.,5.068,6.344,258
+clnlbeam,ma97,1,3,13.266,502,yes,Optimal Solution Found.,6.613,5.498,193
+clnlbeam,ma97,8,3,13.857,502,yes,Optimal Solution Found.,7.136,5.549,194
+clnlbeam,pardiso,1,3,19.644,524,yes,Optimal Solution Found.,12.633,5.738,234
+clnlbeam,pardiso,8,1,68.908,2540,yes,Optimal Solution Found.,36.278,27.404,265
+clnlbeam,ma57,1,1,274.64,3000,no,Maximum Number of Iterations Exceeded.,235.491,32.168,203
+clnlbeam,mumps,1,1,37.356,462,yes,Optimal Solution Found.,31.034,4.962,215
+clnlbeam,mumps,8,1,39.355,462,yes,Optimal Solution Found.,32.814,5.119,219
+clnlbeam,ma27,1,3,12.299,549,yes,Optimal Solution Found.,5.168,5.921,177
+clnlbeam,ssids,1,1,81.271,525,yes,Optimal Solution Found.,74.363,5.623,241
+clnlbeam,ssids,8,1,81.302,525,yes,Optimal Solution Found.,74.156,5.758,523
+cont5_1_l,smf,1,3,2.859,16,yes,Optimal Solution Found.,1.98,0.055,543
+cont5_1_l,smf,8,3,1.144,16,yes,Optimal Solution Found.,0.565,0.056,706
+cont5_1_l,ma97,1,3,6.842,16,yes,Optimal Solution Found.,5.679,0.054,682
+cont5_1_l,ma97,8,3,4.013,16,yes,Optimal Solution Found.,2.961,0.056,744
+cont5_1_l,pardiso,1,3,4.621,16,yes,Optimal Solution Found.,3.796,0.055,505
+cont5_1_l,pardiso,8,3,1.647,16,yes,Optimal Solution Found.,1.043,0.055,536
+cont5_1_l,ma57,1,3,11.584,16,yes,Optimal Solution Found.,10.148,0.057,577
+cont5_1_l,mumps,1,3,6.725,16,yes,Optimal Solution Found.,5.998,0.055,473
+cont5_1_l,mumps,8,3,9.688,16,yes,Optimal Solution Found.,8.759,0.054,565
+cont5_1_l,ma27,1,1,88.2,16,yes,Optimal Solution Found.,85.535,0.057,683
+cont5_1_l,ssids,1,3,9.475,16,yes,Optimal Solution Found.,8.576,0.055,555
+cont5_1_l,ssids,8,3,7.099,16,yes,Optimal Solution Found.,6.337,0.055,766
+cont5_2_1_l,smf,1,3,6.229,41,yes,Optimal Solution Found.,5.167,0.133,543
+cont5_2_1_l,smf,8,3,2.536,41,yes,Optimal Solution Found.,1.692,0.132,838
+cont5_2_1_l,ma97,1,3,13.116,38,yes,Optimal Solution Found.,11.774,0.123,745
+cont5_2_1_l,ma97,8,3,6.881,38,yes,Optimal Solution Found.,5.656,0.125,824
+cont5_2_1_l,pardiso,1,3,10.662,41,yes,Optimal Solution Found.,9.645,0.132,502
+cont5_2_1_l,pardiso,8,3,3.359,41,yes,Optimal Solution Found.,2.56,0.133,534
+cont5_2_1_l,ma57,1,3,28.524,43,yes,Optimal Solution Found.,26.836,0.141,602
+cont5_2_1_l,mumps,1,1,36.298,51,yes,Optimal Solution Found.,35.228,0.174,478
+cont5_2_1_l,mumps,8,1,51.495,51,yes,Optimal Solution Found.,50.284,0.163,577
+cont5_2_1_l,ma27,1,1,77.313,44,yes,Optimal Solution Found.,75.28,0.141,535
+cont5_2_1_l,ssids,1,1,23.259,41,yes,Optimal Solution Found.,22.128,0.131,568
+cont5_2_1_l,ssids,8,3,17.176,41,yes,Optimal Solution Found.,16.218,0.131,944
+cont5_2_2_l,smf,1,3,7.089,48,yes,Optimal Solution Found.,5.964,0.156,542
+cont5_2_2_l,smf,8,3,2.494,48,yes,Optimal Solution Found.,1.667,0.159,710
+cont5_2_2_l,ma97,1,1,20.503,48,yes,Optimal Solution Found.,19.057,0.154,708
+cont5_2_2_l,ma97,8,3,10.673,48,yes,Optimal Solution Found.,9.381,0.162,821
+cont5_2_2_l,pardiso,1,3,12.321,48,yes,Optimal Solution Found.,11.242,0.154,501
+cont5_2_2_l,pardiso,8,3,3.883,48,yes,Optimal Solution Found.,3.011,0.161,534
+cont5_2_2_l,ma57,1,3,28.327,46,yes,Optimal Solution Found.,26.6,0.154,597
+cont5_2_2_l,mumps,1,1,52.494,65,yes,Optimal Solution Found.,51.377,0.212,477
+cont5_2_2_l,mumps,8,1,72.0,66,yes,Optimal Solution Found.,70.644,0.226,576
+cont5_2_2_l,ma27,1,1,301.614,51,yes,Optimal Solution Found.,298.707,0.167,672
+cont5_2_2_l,ssids,1,1,26.972,48,yes,Optimal Solution Found.,25.82,0.157,555
+cont5_2_2_l,ssids,8,1,20.102,48,yes,Optimal Solution Found.,19.051,0.155,924
+cont5_2_3_l,smf,1,3,8.032,55,yes,Optimal Solution Found.,6.847,0.178,541
+cont5_2_3_l,smf,8,3,2.777,55,yes,Optimal Solution Found.,1.893,0.178,711
+cont5_2_3_l,ma97,1,1,20.803,52,yes,Optimal Solution Found.,19.353,0.168,716
+cont5_2_3_l,ma97,8,3,11.14,52,yes,Optimal Solution Found.,9.809,0.175,804
+cont5_2_3_l,pardiso,1,3,14.007,55,yes,Optimal Solution Found.,12.881,0.178,502
+cont5_2_3_l,pardiso,8,3,4.382,55,yes,Optimal Solution Found.,3.463,0.18,534
+cont5_2_3_l,ma57,1,3,41.116,55,yes,Optimal Solution Found.,39.345,0.182,596
+cont5_2_3_l,mumps,1,1,53.189,74,yes,Optimal Solution Found.,51.923,0.261,476
+cont5_2_3_l,mumps,8,1,74.678,68,yes,Optimal Solution Found.,73.316,0.219,577
+cont5_2_3_l,ma27,1,1,317.743,62,yes,Optimal Solution Found.,314.766,0.21,661
+cont5_2_3_l,ssids,1,1,30.734,55,yes,Optimal Solution Found.,29.501,0.179,555
+cont5_2_3_l,ssids,8,1,22.957,55,yes,Optimal Solution Found.,21.858,0.178,896
+cont5_2_4_l,smf,1,3,4.378,14,yes,Optimal Solution Found.,2.439,0.559,663
+cont5_2_4_l,smf,8,3,2.129,14,yes,Optimal Solution Found.,0.867,0.567,826
+cont5_2_4_l,ma97,1,3,11.137,16,yes,Optimal Solution Found.,9.025,0.641,789
+cont5_2_4_l,ma97,8,3,6.206,16,yes,Optimal Solution Found.,4.414,0.64,858
+cont5_2_4_l,pardiso,1,3,9.724,14,yes,Optimal Solution Found.,8.269,0.559,515
+cont5_2_4_l,pardiso,8,3,4.909,14,yes,Optimal Solution Found.,3.73,0.56,578
+cont5_2_4_l,ma57,1,3,30.129,14,yes,Optimal Solution Found.,27.079,0.565,639
+cont5_2_4_l,mumps,1,3,7.003,14,yes,Optimal Solution Found.,5.662,0.558,450
+cont5_2_4_l,mumps,8,3,8.623,14,yes,Optimal Solution Found.,7.095,0.584,563
+cont5_2_4_l,ma27,1,1,34.341,14,yes,Optimal Solution Found.,31.581,0.559,494
+cont5_2_4_l,ssids,1,3,10.176,14,yes,Optimal Solution Found.,8.322,0.557,649
+cont5_2_4_l,ssids,8,3,7.199,14,yes,Optimal Solution Found.,5.73,0.562,932
+corkscrw,smf,1,3,5.394,384,yes,Optimal Solution Found.,3.291,1.131,197
+corkscrw,smf,8,3,5.341,384,yes,Optimal Solution Found.,3.248,1.125,198
+corkscrw,ma97,1,3,6.468,371,yes,Optimal Solution Found.,4.337,1.078,170
+corkscrw,ma97,8,3,6.797,371,yes,Optimal Solution Found.,4.643,1.07,171
+corkscrw,pardiso,1,1,154.511,907,no,Error in step computation!,128.545,5.644,211
+corkscrw,pardiso,8,3,126.818,1949,no,Error in step computation!,75.775,8.319,237
+corkscrw,ma57,1,3,24.164,385,yes,Optimal Solution Found.,20.818,1.138,164
+corkscrw,mumps,1,3,17.398,386,yes,Optimal Solution Found.,14.532,1.115,184
+corkscrw,mumps,8,3,19.01,386,yes,Optimal Solution Found.,15.88,1.145,187
+corkscrw,ma27,1,3,5.856,385,yes,Optimal Solution Found.,3.821,1.069,154
+corkscrw,ssids,1,1,89.054,381,yes,Optimal Solution Found.,59.146,1.076,2298
+corkscrw,ssids,8,1,68.34,381,yes,Optimal Solution Found.,55.979,1.115,2308
+dirichlet_120,smf,1,3,49.036,56,yes,Optimal Solution Found.,32.19,14.448,1612
+dirichlet_120,smf,8,3,22.959,56,yes,Optimal Solution Found.,6.424,14.559,1837
+dirichlet_120,ma97,1,1,70.203,56,yes,Optimal Solution Found.,53.208,14.384,1593
+dirichlet_120,ma97,8,1,32.435,56,yes,Optimal Solution Found.,15.623,14.573,1793
+dirichlet_120,pardiso,1,1,93.965,56,yes,Optimal Solution Found.,76.938,14.37,1556
+dirichlet_120,pardiso,8,1,28.979,56,yes,Optimal Solution Found.,12.371,14.529,1574
+dirichlet_120,ma57,1,3,75.866,56,yes,Optimal Solution Found.,58.878,14.408,1536
+dirichlet_120,mumps,1,1,62.18,56,yes,Optimal Solution Found.,45.157,14.579,1564
+dirichlet_120,mumps,8,1,36.242,56,yes,Optimal Solution Found.,19.281,14.706,1693
+dirichlet_120,ma27,1,1,250.389,56,yes,Optimal Solution Found.,231.732,14.335,1574
+dirichlet_120,ssids,1,1,107.353,56,yes,Optimal Solution Found.,89.826,14.389,1840
+dirichlet_120,ssids,8,1,67.67,56,yes,Optimal Solution Found.,50.855,14.591,2452
+dtoc1nd,smf,1,3,2.185,8,yes,Optimal Solution Found.,0.084,1.388,708
+dtoc1nd,smf,8,3,2.185,8,yes,Optimal Solution Found.,0.075,1.395,748
+dtoc1nd,ma97,1,3,2.168,8,yes,Optimal Solution Found.,0.076,1.384,686
+dtoc1nd,ma97,8,3,2.189,8,yes,Optimal Solution Found.,0.083,1.41,686
+dtoc1nd,pardiso,1,3,2.215,8,yes,Optimal Solution Found.,0.101,1.379,705
+dtoc1nd,pardiso,8,3,2.175,8,yes,Optimal Solution Found.,0.05,1.4,706
+dtoc1nd,ma57,1,3,2.167,8,yes,Optimal Solution Found.,0.087,1.384,683
+dtoc1nd,mumps,1,3,2.242,8,yes,Optimal Solution Found.,0.151,1.382,700
+dtoc1nd,mumps,8,3,2.286,8,yes,Optimal Solution Found.,0.151,1.42,719
+dtoc1nd,ma27,1,3,2.283,8,yes,Optimal Solution Found.,0.171,1.383,703
+dtoc1nd,ssids,1,3,2.669,8,yes,Optimal Solution Found.,0.553,1.382,703
+dtoc1nd,ssids,8,3,2.66,8,yes,Optimal Solution Found.,0.526,1.396,763
+dtoc2,smf,1,3,2.487,5,yes,Optimal Solution Found.,1.203,0.422,823
+dtoc2,smf,8,3,1.689,5,yes,Optimal Solution Found.,0.487,0.423,914
+dtoc2,ma97,1,3,3.362,5,yes,Optimal Solution Found.,1.925,0.418,745
+dtoc2,ma97,8,3,2.601,5,yes,Optimal Solution Found.,1.233,0.428,751
+dtoc2,pardiso,1,3,12.824,5,yes,Optimal Solution Found.,11.319,0.418,790
+dtoc2,pardiso,8,3,9.904,5,yes,Optimal Solution Found.,8.582,0.422,809
+dtoc2,ma57,1,3,6.339,5,yes,Optimal Solution Found.,4.933,0.427,687
+dtoc2,mumps,1,1,2409.798,5,yes,Optimal Solution Found.,2408.595,0.422,6419
+dtoc2,mumps,8,1,1598.025,5,yes,Optimal Solution Found.,1596.742,0.43,6426
+dtoc2,ma27,1,1,3720.116,,no,Stopped at the time limit.,,,2112
+dtoc2,ssids,1,3,12.342,5,yes,Optimal Solution Found.,10.682,0.419,1385
+dtoc2,ssids,8,3,10.134,5,yes,Optimal Solution Found.,8.642,0.421,1486
+elec_400,smf,1,3,26.47,126,yes,Optimal Solution Found.,11.905,14.117,353
+elec_400,smf,8,3,18.564,126,yes,Optimal Solution Found.,4.095,14.093,354
+elec_400,ma97,1,1,25.667,126,yes,Optimal Solution Found.,11.235,14.022,301
+elec_400,ma97,8,1,22.959,126,yes,Optimal Solution Found.,8.585,13.956,334
+elec_400,pardiso,1,1,61.578,126,yes,Optimal Solution Found.,47.252,13.744,311
+elec_400,pardiso,8,1,30.531,126,yes,Optimal Solution Found.,16.157,13.88,317
+elec_400,ma57,1,3,30.933,126,yes,Optimal Solution Found.,16.506,14.038,303
+elec_400,mumps,1,1,27.074,126,yes,Optimal Solution Found.,12.808,13.863,287
+elec_400,mumps,8,1,22.909,126,yes,Optimal Solution Found.,8.501,14.01,290
+elec_400,ma27,1,1,54.204,126,yes,Optimal Solution Found.,39.993,13.761,276
+elec_400,ssids,1,1,39.058,126,yes,Optimal Solution Found.,24.725,13.922,330
+elec_400,ssids,8,1,32.784,126,yes,Optimal Solution Found.,18.178,14.168,702
+ex1_160,smf,1,3,0.7,10,yes,Optimal Solution Found.,0.342,0.065,216
+ex1_160,smf,8,3,0.389,10,yes,Optimal Solution Found.,0.127,0.065,277
+ex1_160,ma97,1,3,0.775,10,yes,Optimal Solution Found.,0.461,0.065,209
+ex1_160,ma97,8,3,0.514,10,yes,Optimal Solution Found.,0.255,0.065,247
+ex1_160,pardiso,1,3,0.773,10,yes,Optimal Solution Found.,0.445,0.065,172
+ex1_160,pardiso,8,3,0.463,10,yes,Optimal Solution Found.,0.167,0.066,187
+ex1_160,ma57,1,3,1.278,10,yes,Optimal Solution Found.,0.641,0.066,185
+ex1_160,mumps,1,3,1.213,10,yes,Optimal Solution Found.,0.91,0.065,173
+ex1_160,mumps,8,3,0.87,10,yes,Optimal Solution Found.,0.57,0.065,200
+ex1_160,ma27,1,3,1.516,10,yes,Optimal Solution Found.,1.132,0.066,165
+ex1_160,ssids,1,3,2.184,10,yes,Optimal Solution Found.,1.799,0.065,200
+ex1_160,ssids,8,3,1.877,10,yes,Optimal Solution Found.,1.513,0.065,306
+ex1_320,smf,1,3,2.956,9,yes,Optimal Solution Found.,1.813,0.249,721
+ex1_320,smf,8,3,1.466,9,yes,Optimal Solution Found.,0.495,0.249,942
+ex1_320,ma97,1,3,4.224,9,yes,Optimal Solution Found.,2.12,0.247,619
+ex1_320,ma97,8,3,3.066,9,yes,Optimal Solution Found.,1.106,0.25,716
+ex1_320,pardiso,1,3,3.529,9,yes,Optimal Solution Found.,2.183,0.248,619
+ex1_320,pardiso,8,3,1.895,9,yes,Optimal Solution Found.,0.765,0.249,695
+ex1_320,ma57,1,3,7.71,9,yes,Optimal Solution Found.,4.832,0.251,704
+ex1_320,mumps,1,3,5.423,9,yes,Optimal Solution Found.,4.125,0.249,623
+ex1_320,mumps,8,3,3.289,9,yes,Optimal Solution Found.,2.196,0.25,758
+ex1_320,ma27,1,3,18.776,9,yes,Optimal Solution Found.,15.364,0.248,715
+ex1_320,ssids,1,3,8.833,9,yes,Optimal Solution Found.,7.266,0.248,757
+ex1_320,ssids,8,3,7.121,9,yes,Optimal Solution Found.,5.734,0.249,1043
+ex4_2_160,smf,1,3,1.242,21,yes,Optimal Solution Found.,0.839,0.184,234
+ex4_2_160,smf,8,3,0.682,21,yes,Optimal Solution Found.,0.284,0.185,306
+ex4_2_160,ma97,1,3,1.237,21,yes,Optimal Solution Found.,0.831,0.182,155
+ex4_2_160,ma97,8,3,0.88,21,yes,Optimal Solution Found.,0.495,0.183,193
+ex4_2_160,pardiso,1,3,1.471,21,yes,Optimal Solution Found.,0.994,0.181,176
+ex4_2_160,pardiso,8,3,0.809,21,yes,Optimal Solution Found.,0.363,0.185,193
+ex4_2_160,ma57,1,3,1.392,21,yes,Optimal Solution Found.,0.989,0.185,148
+ex4_2_160,mumps,1,3,3.077,21,yes,Optimal Solution Found.,2.534,0.183,202
+ex4_2_160,mumps,8,3,3.413,21,yes,Optimal Solution Found.,2.795,0.184,283
+ex4_2_160,ma27,1,3,2.739,21,yes,Optimal Solution Found.,2.305,0.182,168
+ex4_2_160,ssids,1,3,5.002,21,yes,Optimal Solution Found.,4.451,0.181,205
+ex4_2_160,ssids,8,3,4.252,21,yes,Optimal Solution Found.,3.712,0.183,376
+ex4_2_320,smf,1,3,5.042,17,yes,Optimal Solution Found.,3.386,0.658,740
+ex4_2_320,smf,8,3,2.398,17,yes,Optimal Solution Found.,0.914,0.657,961
+ex4_2_320,ma97,1,3,6.656,18,yes,Optimal Solution Found.,4.093,0.692,630
+ex4_2_320,ma97,8,3,4.478,18,yes,Optimal Solution Found.,2.053,0.705,741
+ex4_2_320,pardiso,1,3,6.331,17,yes,Optimal Solution Found.,4.444,0.654,636
+ex4_2_320,pardiso,8,3,3.278,17,yes,Optimal Solution Found.,1.588,0.655,702
+ex4_2_320,ma57,1,3,6.107,17,yes,Optimal Solution Found.,4.545,0.659,570
+ex4_2_320,mumps,1,3,15.525,17,yes,Optimal Solution Found.,12.888,0.656,803
+ex4_2_320,mumps,8,3,17.108,17,yes,Optimal Solution Found.,13.973,0.658,992
+ex4_2_320,ma27,1,1,27.323,17,yes,Optimal Solution Found.,23.585,0.654,732
+ex4_2_320,ssids,1,3,18.301,17,yes,Optimal Solution Found.,16.086,0.655,793
+ex4_2_320,ssids,8,3,15.124,17,yes,Optimal Solution Found.,13.097,0.658,1144
+ex8_2_2,smf,1,3,0.177,67,yes,Optimal Solution Found.,0.063,0.067,32
+ex8_2_2,smf,8,3,0.163,67,yes,Optimal Solution Found.,0.049,0.066,38
+ex8_2_2,ma97,1,3,0.193,67,yes,Optimal Solution Found.,0.081,0.066,27
+ex8_2_2,ma97,8,3,0.199,67,yes,Optimal Solution Found.,0.083,0.07,27
+ex8_2_2,pardiso,1,3,0.267,67,yes,Optimal Solution Found.,0.141,0.067,44
+ex8_2_2,pardiso,8,3,0.248,67,yes,Optimal Solution Found.,0.118,0.064,45
+ex8_2_2,ma57,1,3,0.264,67,yes,Optimal Solution Found.,0.153,0.066,27
+ex8_2_2,mumps,1,3,0.532,67,yes,Optimal Solution Found.,0.389,0.066,47
+ex8_2_2,mumps,8,3,0.518,67,yes,Optimal Solution Found.,0.37,0.065,51
+ex8_2_2,ma27,1,3,0.209,67,yes,Optimal Solution Found.,0.079,0.066,24
+ex8_2_2,ssids,1,3,1.316,67,yes,Optimal Solution Found.,1.173,0.073,34
+ex8_2_2,ssids,8,3,1.39,67,yes,Optimal Solution Found.,1.235,0.077,39
+ex8_2_3,smf,1,3,0.412,71,yes,Optimal Solution Found.,0.146,0.174,54
+ex8_2_3,smf,8,3,0.356,71,yes,Optimal Solution Found.,0.098,0.166,63
+ex8_2_3,ma97,1,3,0.469,71,yes,Optimal Solution Found.,0.213,0.169,43
+ex8_2_3,ma97,8,3,0.574,71,yes,Optimal Solution Found.,0.319,0.164,43
+ex8_2_3,pardiso,1,3,0.57,71,yes,Optimal Solution Found.,0.289,0.17,61
+ex8_2_3,pardiso,8,3,0.53,71,yes,Optimal Solution Found.,0.234,0.167,65
+ex8_2_3,ma57,1,3,0.55,71,yes,Optimal Solution Found.,0.292,0.173,42
+ex8_2_3,mumps,1,3,1.061,71,yes,Optimal Solution Found.,0.756,0.178,64
+ex8_2_3,mumps,8,3,0.962,71,yes,Optimal Solution Found.,0.608,0.177,70
+ex8_2_3,ma27,1,3,0.493,71,yes,Optimal Solution Found.,0.177,0.16,39
+ex8_2_3,ssids,1,3,2.379,71,yes,Optimal Solution Found.,2.062,0.198,54
+ex8_2_3,ssids,8,3,2.523,71,yes,Optimal Solution Found.,2.189,0.206,67
+gasoil_3200,smf,1,3,0.608,14,yes,Optimal Solution Found.,0.165,0.261,183
+gasoil_3200,smf,8,3,0.612,14,yes,Optimal Solution Found.,0.166,0.255,206
+gasoil_3200,ma97,1,3,6.316,14,yes,Optimal Solution Found.,5.879,0.26,151
+gasoil_3200,ma97,8,3,6.109,14,yes,Optimal Solution Found.,5.671,0.261,151
+gasoil_3200,pardiso,1,1,37.903,15,yes,Optimal Solution Found.,37.31,0.276,183
+gasoil_3200,pardiso,8,1,51.681,19,yes,Optimal Solution Found.,50.99,0.373,203
+gasoil_3200,ma57,1,3,59.514,14,yes,Optimal Solution Found.,59.102,0.258,141
+gasoil_3200,mumps,1,3,1.228,14,yes,Optimal Solution Found.,0.697,0.256,159
+gasoil_3200,mumps,8,3,0.985,14,yes,Optimal Solution Found.,0.443,0.258,173
+gasoil_3200,ma27,1,3,1.263,14,yes,Optimal Solution Found.,0.425,0.251,128
+gasoil_3200,ssids,1,1,46.673,14,yes,Optimal Solution Found.,46.149,0.255,181
+gasoil_3200,ssids,8,1,48.178,14,yes,Optimal Solution Found.,47.67,0.263,342
+henon_120,smf,1,1,73.72,266,yes,Optimal Solution Found.,42.616,29.826,802
+henon_120,smf,8,1,41.211,266,yes,Optimal Solution Found.,9.882,30.203,885
+henon_120,ma97,1,1,86.407,266,yes,Optimal Solution Found.,55.377,29.778,806
+henon_120,ma97,8,1,48.188,266,yes,Optimal Solution Found.,16.852,30.127,892
+henon_120,pardiso,1,1,112.076,266,yes,Optimal Solution Found.,81.099,29.715,790
+henon_120,pardiso,8,1,45.631,266,yes,Optimal Solution Found.,14.383,30.091,797
+henon_120,ma57,1,1,101.549,266,yes,Optimal Solution Found.,70.442,29.826,768
+henon_120,mumps,1,1,92.721,266,yes,Optimal Solution Found.,61.903,29.683,783
+henon_120,mumps,8,1,80.013,266,yes,Optimal Solution Found.,48.026,30.632,834
+henon_120,ma27,1,1,169.526,266,yes,Optimal Solution Found.,138.467,29.698,760
+henon_120,ssids,1,1,204.387,266,yes,Optimal Solution Found.,173.3,29.659,901
+henon_120,ssids,8,1,156.712,266,yes,Optimal Solution Found.,125.225,30.279,1403
+lane_emden_120,smf,1,3,58.861,84,yes,Optimal Solution Found.,41.787,15.083,1403
+lane_emden_120,smf,8,3,26.017,84,yes,Optimal Solution Found.,9.21,15.231,1634
+lane_emden_120,ma97,1,1,81.238,84,yes,Optimal Solution Found.,64.086,15.039,1452
+lane_emden_120,ma97,8,1,37.097,84,yes,Optimal Solution Found.,20.016,15.226,1612
+lane_emden_120,pardiso,1,1,115.481,84,yes,Optimal Solution Found.,98.334,15.009,1328
+lane_emden_120,pardiso,8,1,32.687,84,yes,Optimal Solution Found.,15.789,15.224,1349
+lane_emden_120,ma57,1,3,88.256,84,yes,Optimal Solution Found.,71.007,15.094,1303
+lane_emden_120,mumps,1,1,79.776,84,yes,Optimal Solution Found.,62.76,15.006,1347
+lane_emden_120,mumps,8,1,43.618,84,yes,Optimal Solution Found.,26.352,15.345,1499
+lane_emden_120,ma27,1,1,250.722,84,yes,Optimal Solution Found.,232.175,15.048,1289
+lane_emden_120,ssids,1,1,151.949,84,yes,Optimal Solution Found.,133.964,14.977,1672
+lane_emden_120,ssids,8,1,95.994,84,yes,Optimal Solution Found.,78.773,15.266,1925
+marine_1600,smf,1,3,0.641,13,yes,Optimal Solution Found.,0.202,0.242,209
+marine_1600,smf,8,3,0.64,13,yes,Optimal Solution Found.,0.2,0.243,210
+marine_1600,ma97,1,3,1.472,18,yes,Optimal Solution Found.,0.901,0.377,175
+marine_1600,ma97,8,3,1.548,18,yes,Optimal Solution Found.,0.973,0.376,200
+marine_1600,pardiso,1,1,1071.838,2606,no,Iterates diverging; problem might be unbounded.,816.056,71.183,249
+marine_1600,pardiso,8,1,720.988,1638,no,Iterates diverging; problem might be unbounded.,467.753,55.12,273
+marine_1600,ma57,1,3,2.616,16,yes,Optimal Solution Found.,2.094,0.293,159
+marine_1600,mumps,1,3,1.602,13,yes,Optimal Solution Found.,0.975,0.234,189
+marine_1600,mumps,8,3,1.3,13,yes,Optimal Solution Found.,0.662,0.247,213
+marine_1600,ma27,1,3,1.374,17,yes,Optimal Solution Found.,0.609,0.309,149
+marine_1600,ssids,1,3,2.859,14,yes,Optimal Solution Found.,2.316,0.251,210
+marine_1600,ssids,8,3,2.583,14,yes,Optimal Solution Found.,2.049,0.256,366
+NARX_CFy,smf,1,1,24.163,441,yes,Optimal Solution Found.,16.822,6.57,248
+NARX_CFy,smf,8,1,14.268,403,yes,Optimal Solution Found.,7.606,5.964,279
+NARX_CFy,ma97,1,1,61.275,429,yes,Optimal Solution Found.,54.291,6.218,243
+NARX_CFy,ma97,8,1,56.82,429,yes,Optimal Solution Found.,49.621,6.398,400
+NARX_CFy,pardiso,1,1,3215.674,3000,no,Maximum Number of Iterations Exceeded.,3006.779,135.292,376
+NARX_CFy,pardiso,8,1,2673.658,3000,no,Maximum Number of Iterations Exceeded.,2412.854,146.979,434
+NARX_CFy,ma57,1,1,209.94,421,yes,Optimal Solution Found.,202.963,6.191,248
+NARX_CFy,mumps,1,1,112.836,410,yes,Optimal Solution Found.,105.738,5.996,238
+NARX_CFy,mumps,8,1,81.789,401,yes,Optimal Solution Found.,74.6,6.011,288
+NARX_CFy,ma27,1,1,46.682,433,yes,Optimal Solution Found.,39.637,6.316,187
+NARX_CFy,ssids,1,1,552.782,433,yes,Optimal Solution Found.,545.058,6.326,392
+NARX_CFy,ssids,8,1,463.892,433,yes,Optimal Solution Found.,456.167,6.447,917
+optmass,smf,1,3,0.6,28,yes,Optimal Solution Found.,0.336,0.084,221
+optmass,smf,8,3,0.593,28,yes,Optimal Solution Found.,0.332,0.083,248
+optmass,ma97,1,3,1.504,28,yes,Optimal Solution Found.,1.072,0.083,198
+optmass,ma97,8,3,1.672,28,yes,Optimal Solution Found.,1.223,0.084,199
+optmass,pardiso,1,3,14.423,29,yes,Optimal Solution Found.,14.071,0.086,224
+optmass,pardiso,8,3,13.186,29,yes,Optimal Solution Found.,12.864,0.088,259
+optmass,ma57,1,3,6.406,28,yes,Optimal Solution Found.,6.179,0.087,179
+optmass,mumps,1,3,2.093,28,yes,Optimal Solution Found.,1.825,0.083,193
+optmass,mumps,8,3,2.246,28,yes,Optimal Solution Found.,1.952,0.089,197
+optmass,ma27,1,3,0.652,28,yes,Optimal Solution Found.,0.445,0.082,159
+optmass,ssids,1,1,3665.336,27,no,Maximum wallclock time exceeded.,3569.739,0.078,5246
+optmass,ssids,8,1,1117.144,28,yes,Optimal Solution Found.,1090.121,0.083,5290
+pinene_3200,smf,1,3,0.962,13,yes,Optimal Solution Found.,0.261,0.382,325
+pinene_3200,smf,8,3,0.959,13,yes,Optimal Solution Found.,0.256,0.378,344
+pinene_3200,ma97,1,3,1.804,13,yes,Optimal Solution Found.,0.829,0.38,292
+pinene_3200,ma97,8,3,1.784,13,yes,Optimal Solution Found.,0.809,0.381,284
+pinene_3200,pardiso,1,1,1927.035,3000,no,Maximum Number of Iterations Exceeded.,208.101,100.394,388
+pinene_3200,pardiso,8,1,170.207,426,no,Iterates diverging; problem might be unbounded.,108.655,22.561,409
+pinene_3200,ma57,1,3,3.166,13,yes,Optimal Solution Found.,2.14,0.385,280
+pinene_3200,mumps,1,3,2.33,13,yes,Optimal Solution Found.,1.263,0.382,281
+pinene_3200,mumps,8,3,1.807,13,yes,Optimal Solution Found.,0.739,0.386,308
+pinene_3200,ma27,1,3,2.118,13,yes,Optimal Solution Found.,0.58,0.379,230
+pinene_3200,ssids,1,3,4.035,13,yes,Optimal Solution Found.,3.19,0.379,320
+pinene_3200,ssids,8,3,3.705,13,yes,Optimal Solution Found.,2.874,0.386,336
+qcqp1000-1nc,smf,1,3,13.841,177,yes,Optimal Solution Found.,3.907,9.65,175
+qcqp1000-1nc,smf,8,3,11.845,177,yes,Optimal Solution Found.,1.868,9.706,180
+qcqp1000-1nc,ma97,1,3,16.097,177,yes,Optimal Solution Found.,6.15,9.607,198
+qcqp1000-1nc,ma97,8,3,14.45,177,yes,Optimal Solution Found.,4.508,9.644,236
+qcqp1000-1nc,pardiso,1,3,17.871,177,yes,Optimal Solution Found.,7.91,9.616,177
+qcqp1000-1nc,pardiso,8,3,12.613,177,yes,Optimal Solution Found.,2.673,9.631,185
+qcqp1000-1nc,ma57,1,3,16.442,177,yes,Optimal Solution Found.,6.459,9.666,193
+qcqp1000-1nc,mumps,1,3,14.463,177,yes,Optimal Solution Found.,4.617,9.552,180
+qcqp1000-1nc,mumps,8,3,14.601,177,yes,Optimal Solution Found.,4.644,9.654,184
+qcqp1000-1nc,ma27,1,1,24.965,177,yes,Optimal Solution Found.,14.959,9.586,163
+qcqp1000-1nc,ssids,1,1,24.062,177,yes,Optimal Solution Found.,14.083,9.631,189
+qcqp1000-1nc,ssids,8,1,21.053,177,yes,Optimal Solution Found.,10.919,9.773,622
+qcqp1000-2c,smf,1,3,19.818,99,yes,Optimal Solution Found.,3.963,15.236,648
+qcqp1000-2c,smf,8,3,18.142,99,yes,Optimal Solution Found.,2.268,15.295,767
+qcqp1000-2c,ma97,1,3,19.029,99,yes,Optimal Solution Found.,3.243,15.239,418
+qcqp1000-2c,ma97,8,3,17.917,99,yes,Optimal Solution Found.,2.141,15.234,473
+qcqp1000-2c,pardiso,1,1,42.92,105,yes,Optimal Solution Found.,26.073,16.021,339
+qcqp1000-2c,pardiso,8,1,24.716,108,yes,Optimal Solution Found.,7.806,16.264,363
+qcqp1000-2c,ma57,1,3,24.265,99,yes,Optimal Solution Found.,8.493,15.213,313
+qcqp1000-2c,mumps,1,1,76.423,102,yes,Optimal Solution Found.,60.324,15.515,596
+qcqp1000-2c,mumps,8,1,29.072,103,yes,Optimal Solution Found.,12.658,15.713,641
+qcqp1000-2c,ma27,1,1,333.909,99,yes,Optimal Solution Found.,318.116,15.146,452
+qcqp1000-2c,ssids,1,1,72.465,99,yes,Optimal Solution Found.,56.441,14.992,429
+qcqp1000-2c,ssids,8,1,43.962,99,yes,Optimal Solution Found.,27.951,15.244,611
+qcqp1000-2nc,smf,1,3,44.728,359,yes,Optimal Solution Found.,4.767,35.637,325
+qcqp1000-2nc,smf,8,3,39.513,354,yes,Optimal Solution Found.,2.098,35.181,354
+qcqp1000-2nc,ma97,1,1,53.001,354,yes,Optimal Solution Found.,8.774,34.811,409
+qcqp1000-2nc,ma97,8,1,47.038,354,yes,Optimal Solution Found.,5.554,35.145,482
+qcqp1000-2nc,pardiso,1,1,166.786,361,yes,Optimal Solution Found.,64.701,35.376,309
+qcqp1000-2nc,pardiso,8,1,68.64,363,yes,Optimal Solution Found.,16.313,35.994,315
+qcqp1000-2nc,ma57,1,3,57.618,361,yes,Optimal Solution Found.,12.027,35.91,358
+qcqp1000-2nc,mumps,1,1,50.096,346,yes,Optimal Solution Found.,7.951,34.007,318
+qcqp1000-2nc,mumps,8,1,47.238,345,yes,Optimal Solution Found.,6.111,34.357,348
+qcqp1000-2nc,ma27,1,1,73.056,366,yes,Optimal Solution Found.,20.344,35.953,294
+qcqp1000-2nc,ssids,1,1,194.294,358,yes,Optimal Solution Found.,121.625,34.982,447
+qcqp1000-2nc,ssids,8,1,127.728,358,yes,Optimal Solution Found.,58.56,35.814,948
+qcqp1500-1c,smf,1,1,73.71,99,yes,Optimal Solution Found.,11.264,60.285,1416
+qcqp1500-1c,smf,8,1,67.34,99,yes,Optimal Solution Found.,4.578,60.685,1636
+qcqp1500-1c,ma97,1,1,74.618,99,yes,Optimal Solution Found.,12.934,59.68,1426
+qcqp1500-1c,ma97,8,1,70.485,99,yes,Optimal Solution Found.,8.177,60.359,1556
+qcqp1500-1c,pardiso,1,1,157.769,110,yes,Optimal Solution Found.,89.936,64.959,1037
+qcqp1500-1c,pardiso,8,1,92.294,113,yes,Optimal Solution Found.,22.925,67.192,1058
+qcqp1500-1c,ma57,1,1,95.782,99,yes,Optimal Solution Found.,33.301,60.281,1040
+qcqp1500-1c,mumps,1,1,491.424,109,yes,Optimal Solution Found.,424.438,64.86,2046
+qcqp1500-1c,mumps,8,1,138.198,109,yes,Optimal Solution Found.,70.059,65.712,2088
+qcqp1500-1c,ma27,1,1,2133.373,99,yes,Optimal Solution Found.,2070.964,59.727,1504
+qcqp1500-1c,ssids,1,1,275.902,99,yes,Optimal Solution Found.,212.71,59.492,1271
+qcqp1500-1c,ssids,8,1,149.601,99,yes,Optimal Solution Found.,86.676,60.457,1623
+qcqp1500-1nc,smf,1,1,1092.386,1519,yes,Optimal Solution Found.,476.338,612.212,1023
+qcqp1500-1nc,smf,8,1,1462.505,2923,yes,Optimal Solution Found.,277.131,1180.971,1093
+qcqp1500-1nc,ma97,1,1,1156.419,1620,yes,Optimal Solution Found.,507.876,644.242,1681
+qcqp1500-1nc,ma97,8,1,931.362,1620,yes,Optimal Solution Found.,278.576,648.957,1837
+qcqp1500-1nc,pardiso,1,1,3014.699,1418,yes,Optimal Solution Found.,2436.335,562.965,920
+qcqp1500-1nc,pardiso,8,1,932.016,1330,yes,Optimal Solution Found.,393.616,533.423,930
+qcqp1500-1nc,ma57,1,1,1045.245,1323,yes,Optimal Solution Found.,510.706,530.17,1016
+qcqp1500-1nc,mumps,1,1,1365.456,1533,yes,Optimal Solution Found.,730.4,630.015,939
+qcqp1500-1nc,mumps,8,1,1808.079,3000,no,Maximum Number of Iterations Exceeded.,585.78,1210.383,1012
+qcqp1500-1nc,ma27,1,1,3601.725,2029,no,Maximum wallclock time exceeded.,2789.867,804.632,890
+qcqp1500-1nc,ssids,1,1,3604.086,714,no,Maximum wallclock time exceeded.,3310.429,283.374,1207
+qcqp1500-1nc,ssids,8,1,3024.035,1399,yes,Optimal Solution Found.,2451.034,565.099,1817
+qcqp500-3c,smf,1,1,513.726,329,yes,Optimal Solution Found.,1.024,509.982,1541
+qcqp500-3c,smf,8,1,514.942,329,yes,Optimal Solution Found.,0.668,511.594,1542
+qcqp500-3c,ma97,1,1,510.918,329,yes,Optimal Solution Found.,0.99,507.259,1533
+qcqp500-3c,ma97,8,1,512.854,329,yes,Optimal Solution Found.,1.093,509.089,1541
+qcqp500-3c,pardiso,1,1,512.955,329,yes,Optimal Solution Found.,3.529,506.71,1545
+qcqp500-3c,pardiso,8,1,515.275,329,yes,Optimal Solution Found.,3.633,508.882,1545
+qcqp500-3c,ma57,1,1,515.545,329,yes,Optimal Solution Found.,2.112,510.719,1534
+qcqp500-3c,mumps,1,1,510.737,329,yes,Optimal Solution Found.,1.424,506.6,1547
+qcqp500-3c,mumps,8,1,515.338,329,yes,Optimal Solution Found.,3.21,509.38,1550
+qcqp500-3c,ma27,1,1,512.002,329,yes,Optimal Solution Found.,2.844,506.49,1525
+qcqp500-3c,ssids,1,1,517.631,329,yes,Optimal Solution Found.,7.217,507.715,1541
+qcqp500-3c,ssids,8,1,520.39,329,yes,Optimal Solution Found.,6.682,510.968,1668
+qcqp500-3nc,smf,1,1,93.663,129,yes,Optimal Solution Found.,0.528,90.543,1541
+qcqp500-3nc,smf,8,1,93.334,129,yes,Optimal Solution Found.,0.348,90.392,1543
+qcqp500-3nc,ma97,1,1,93.078,129,yes,Optimal Solution Found.,0.717,89.764,1531
+qcqp500-3nc,ma97,8,1,93.037,129,yes,Optimal Solution Found.,0.71,89.727,1541
+qcqp500-3nc,pardiso,1,1,93.784,129,yes,Optimal Solution Found.,1.494,89.525,1544
+qcqp500-3nc,pardiso,8,1,94.093,129,yes,Optimal Solution Found.,1.518,89.83,1544
+qcqp500-3nc,ma57,1,1,94.28,129,yes,Optimal Solution Found.,1.127,90.482,1533
+qcqp500-3nc,mumps,1,1,92.678,129,yes,Optimal Solution Found.,0.561,89.51,1544
+qcqp500-3nc,mumps,8,1,94.026,129,yes,Optimal Solution Found.,1.191,90.169,1550
+qcqp500-3nc,ma27,1,1,93.876,129,yes,Optimal Solution Found.,1.384,89.758,1524
+qcqp500-3nc,ssids,1,1,96.037,129,yes,Optimal Solution Found.,3.519,89.536,1542
+qcqp500-3nc,ssids,8,1,96.933,129,yes,Optimal Solution Found.,3.322,90.62,1661
+qcqp750-2c,smf,1,1,197.156,71,yes,Optimal Solution Found.,0.511,188.137,4538
+qcqp750-2c,smf,8,1,199.431,71,yes,Optimal Solution Found.,0.304,190.784,4535
+qcqp750-2c,ma97,1,1,195.45,71,yes,Optimal Solution Found.,0.427,186.628,4518
+qcqp750-2c,ma97,8,1,196.215,71,yes,Optimal Solution Found.,0.445,187.365,4528
+qcqp750-2c,pardiso,1,1,196.556,71,yes,Optimal Solution Found.,1.409,186.299,4527
+qcqp750-2c,pardiso,8,1,197.417,71,yes,Optimal Solution Found.,0.645,188.325,4534
+qcqp750-2c,ma57,1,1,197.899,71,yes,Optimal Solution Found.,1.021,188.23,4512
+qcqp750-2c,mumps,1,1,195.553,71,yes,Optimal Solution Found.,0.568,186.583,4519
+qcqp750-2c,mumps,8,1,197.421,71,yes,Optimal Solution Found.,0.767,188.109,4522
+qcqp750-2c,ma27,1,1,197.207,71,yes,Optimal Solution Found.,1.593,186.811,4501
+qcqp750-2c,ssids,1,1,197.801,71,yes,Optimal Solution Found.,2.208,186.45,4533
+qcqp750-2c,ssids,8,1,199.804,71,yes,Optimal Solution Found.,2.134,188.543,4657
+qcqp750-2nc,smf,1,1,367.605,112,yes,Optimal Solution Found.,1.206,357.806,4526
+qcqp750-2nc,smf,8,1,367.763,112,yes,Optimal Solution Found.,0.641,358.705,4527
+qcqp750-2nc,ma97,1,1,364.695,112,yes,Optimal Solution Found.,1.49,354.668,4508
+qcqp750-2nc,ma97,8,1,364.994,112,yes,Optimal Solution Found.,1.154,355.342,4545
+qcqp750-2nc,pardiso,1,1,366.692,112,yes,Optimal Solution Found.,3.478,354.109,4518
+qcqp750-2nc,pardiso,8,1,367.266,112,yes,Optimal Solution Found.,3.483,354.76,4519
+qcqp750-2nc,ma57,1,1,370.343,112,yes,Optimal Solution Found.,2.652,358.793,4516
+qcqp750-2nc,mumps,1,1,363.516,112,yes,Optimal Solution Found.,1.442,353.57,4514
+qcqp750-2nc,mumps,8,1,366.997,112,yes,Optimal Solution Found.,2.117,356.273,4513
+qcqp750-2nc,ma27,1,1,367.271,112,yes,Optimal Solution Found.,3.981,354.201,4493
+qcqp750-2nc,ssids,1,1,373.647,114,yes,Optimal Solution Found.,5.742,358.415,4524
+qcqp750-2nc,ssids,8,1,375.859,114,yes,Optimal Solution Found.,5.435,360.839,4725
+robot_1600,smf,1,3,0.385,35,yes,Optimal Solution Found.,0.18,0.13,68
+robot_1600,smf,8,3,0.347,35,yes,Optimal Solution Found.,0.137,0.13,85
+robot_1600,ma97,1,3,0.555,39,yes,Optimal Solution Found.,0.34,0.141,55
+robot_1600,ma97,8,3,0.592,39,yes,Optimal Solution Found.,0.374,0.139,55
+robot_1600,pardiso,1,3,17.285,256,no,Error in step computation!,12.95,1.48,90
+robot_1600,pardiso,8,1,41.516,634,no,Error in step computation!,31.32,4.018,96
+robot_1600,ma57,1,3,0.65,35,yes,Optimal Solution Found.,0.454,0.125,56
+robot_1600,mumps,1,3,1.02,35,yes,Optimal Solution Found.,0.753,0.129,73
+robot_1600,mumps,8,3,0.833,35,yes,Optimal Solution Found.,0.549,0.132,78
+robot_1600,ma27,1,3,0.481,35,yes,Optimal Solution Found.,0.292,0.123,50
+robot_1600,ssids,1,3,6.969,35,yes,Optimal Solution Found.,2.613,0.136,727
+robot_1600,ssids,8,3,3.676,35,yes,Optimal Solution Found.,2.277,0.141,734
+robot_a,smf,1,1,322.419,3000,no,Maximum Number of Iterations Exceeded.,61.312,248.44,237
+robot_a,smf,8,1,308.478,3000,no,Maximum Number of Iterations Exceeded.,46.633,249.192,315
+robot_a,ma97,1,1,353.959,3000,no,Maximum Number of Iterations Exceeded.,94.16,246.982,188
+robot_a,ma97,8,1,355.038,3000,no,Maximum Number of Iterations Exceeded.,93.547,248.477,190
+robot_a,pardiso,1,1,378.548,3000,no,Maximum Number of Iterations Exceeded.,117.443,248.498,214
+robot_a,pardiso,8,1,343.537,3000,no,Maximum Number of Iterations Exceeded.,75.524,255.096,234
+robot_a,ma57,1,1,427.708,3000,no,Maximum Number of Iterations Exceeded.,162.354,252.694,182
+robot_a,mumps,1,1,835.373,3000,no,Maximum Number of Iterations Exceeded.,573.338,249.318,199
+robot_a,mumps,8,1,623.176,3000,no,Maximum Number of Iterations Exceeded.,350.25,257.346,226
+robot_a,ma27,1,1,319.4,3000,no,Maximum Number of Iterations Exceeded.,62.567,244.461,164
+robot_a,ssids,1,1,1195.972,3000,no,Maximum Number of Iterations Exceeded.,935.498,247.866,213
+robot_a,ssids,8,1,1303.305,3000,no,Maximum Number of Iterations Exceeded.,1034.339,255.765,399
+robot_b,smf,1,1,320.944,3000,no,Maximum Number of Iterations Exceeded.,62.5,245.823,243
+robot_b,smf,8,1,304.744,3000,no,Maximum Number of Iterations Exceeded.,43.866,248.29,319
+robot_b,ma97,1,1,351.595,3000,no,Maximum Number of Iterations Exceeded.,94.895,244.09,193
+robot_b,ma97,8,1,357.013,3000,no,Maximum Number of Iterations Exceeded.,97.648,246.404,193
+robot_b,pardiso,1,1,373.653,3000,no,Maximum Number of Iterations Exceeded.,116.302,244.845,214
+robot_b,pardiso,8,1,337.581,3000,no,Maximum Number of Iterations Exceeded.,77.102,247.731,235
+robot_b,ma57,1,1,440.397,3000,no,Maximum Number of Iterations Exceeded.,183.352,244.594,181
+robot_b,mumps,1,1,840.857,3000,no,Maximum Number of Iterations Exceeded.,584.401,243.847,205
+robot_b,mumps,8,1,624.239,3000,no,Maximum Number of Iterations Exceeded.,358.528,250.397,228
+robot_b,ma27,1,1,317.466,3000,no,Maximum Number of Iterations Exceeded.,63.617,241.613,164
+robot_b,ssids,1,1,1196.066,3000,no,Maximum Number of Iterations Exceeded.,938.029,245.276,212
+robot_b,ssids,8,1,1305.597,3000,no,Maximum Number of Iterations Exceeded.,1040.465,252.067,390
+robot_c,smf,1,1,320.813,3000,no,Maximum Number of Iterations Exceeded.,54.086,253.342,244
+robot_c,smf,8,1,306.732,3000,no,Maximum Number of Iterations Exceeded.,41.054,252.393,317
+robot_c,ma97,1,1,343.374,3000,no,Maximum Number of Iterations Exceeded.,80.293,249.877,202
+robot_c,ma97,8,1,346.069,3000,no,Maximum Number of Iterations Exceeded.,80.374,252.123,200
+robot_c,pardiso,1,1,359.966,3000,no,Maximum Number of Iterations Exceeded.,100.689,246.361,214
+robot_c,pardiso,8,1,335.53,3000,no,Maximum Number of Iterations Exceeded.,71.366,251.015,234
+robot_c,ma57,1,1,378.8,3000,no,Maximum Number of Iterations Exceeded.,115.538,250.154,181
+robot_c,mumps,1,1,763.101,3000,no,Maximum Number of Iterations Exceeded.,502.756,247.295,198
+robot_c,mumps,8,1,628.005,3000,no,Maximum Number of Iterations Exceeded.,354.417,257.761,229
+robot_c,ma27,1,1,316.534,3000,no,Maximum Number of Iterations Exceeded.,57.209,246.59,164
+robot_c,ssids,1,1,991.05,3000,no,Maximum Number of Iterations Exceeded.,730.584,247.503,212
+robot_c,ssids,8,1,1083.315,3000,no,Maximum Number of Iterations Exceeded.,815.807,254.13,445
+rocket_12800,smf,1,3,1.577,30,yes,Optimal Solution Found.,0.446,0.82,270
+rocket_12800,smf,8,3,1.579,30,yes,Optimal Solution Found.,0.443,0.821,271
+rocket_12800,ma97,1,3,1.833,30,yes,Optimal Solution Found.,0.725,0.815,216
+rocket_12800,ma97,8,3,1.886,30,yes,Optimal Solution Found.,0.755,0.829,213
+rocket_12800,pardiso,1,3,2.315,30,yes,Optimal Solution Found.,1.092,0.815,247
+rocket_12800,pardiso,8,3,1.764,30,yes,Optimal Solution Found.,0.543,0.831,260
+rocket_12800,ma57,1,3,4.604,30,yes,Optimal Solution Found.,3.5,0.826,210
+rocket_12800,mumps,1,3,3.216,30,yes,Optimal Solution Found.,1.95,0.812,242
+rocket_12800,mumps,8,3,2.692,30,yes,Optimal Solution Found.,1.38,0.832,322
+rocket_12800,ma27,1,3,2.107,30,yes,Optimal Solution Found.,1.015,0.822,194
+rocket_12800,ssids,1,3,10.29,30,yes,Optimal Solution Found.,8.997,0.815,330
+rocket_12800,ssids,8,3,8.147,30,yes,Optimal Solution Found.,6.903,0.83,505
+steering_12800,smf,1,3,0.973,23,yes,Optimal Solution Found.,0.402,0.339,220
+steering_12800,smf,8,3,0.972,23,yes,Optimal Solution Found.,0.403,0.341,222
+steering_12800,ma97,1,3,1.753,24,yes,Optimal Solution Found.,0.994,0.363,197
+steering_12800,ma97,8,3,1.893,24,yes,Optimal Solution Found.,1.13,0.369,192
+steering_12800,pardiso,1,1,644.515,1166,no,Iterates diverging; problem might be unbounded.,532.568,52.961,268
+steering_12800,pardiso,8,1,588.391,1776,no,Iterates diverging; problem might be unbounded.,408.37,100.373,306
+steering_12800,ma57,1,3,11.351,23,yes,Optimal Solution Found.,10.603,0.35,174
+steering_12800,mumps,1,3,2.769,23,yes,Optimal Solution Found.,1.966,0.346,190
+steering_12800,mumps,8,3,1.954,23,yes,Optimal Solution Found.,1.15,0.351,213
+steering_12800,ma27,1,3,1.086,23,yes,Optimal Solution Found.,0.556,0.339,155
+steering_12800,ssids,1,3,1.575,,no,Not enough memory.,,,350
+steering_12800,ssids,8,3,1.549,,no,Crashed (signal 6).,,,349
+svanberg,smf,1,3,3.321,34,yes,Optimal Solution Found.,1.245,1.488,497
+svanberg,smf,8,3,3.316,34,yes,Optimal Solution Found.,1.23,1.494,536
+svanberg,ma97,1,3,4.046,34,yes,Optimal Solution Found.,1.619,1.481,403
+svanberg,ma97,8,3,4.088,34,yes,Optimal Solution Found.,1.665,1.491,403
+svanberg,pardiso,1,3,4.932,34,yes,Optimal Solution Found.,2.795,1.482,443
+svanberg,pardiso,8,3,3.25,34,yes,Optimal Solution Found.,1.133,1.493,468
+svanberg,ma57,1,3,5.592,34,yes,Optimal Solution Found.,3.152,1.492,388
+svanberg,mumps,1,3,16.177,34,yes,Optimal Solution Found.,13.901,1.483,491
+svanberg,mumps,8,3,14.543,34,yes,Optimal Solution Found.,12.144,1.514,577
+svanberg,ma27,1,3,4.559,34,yes,Optimal Solution Found.,2.551,1.479,380
+svanberg,ssids,1,1,38.153,34,yes,Optimal Solution Found.,35.894,1.469,456
+svanberg,ssids,8,1,37.654,34,yes,Optimal Solution Found.,35.38,1.492,494
+WM_CFy,smf,1,1,2527.826,851,yes,Optimal Solution Found.,157.544,2365.391,616
+WM_CFy,smf,8,1,2231.164,695,yes,Optimal Solution Found.,283.88,1942.852,762
+WM_CFy,ma97,1,1,2438.519,405,yes,Optimal Solution Found.,1317.591,1114.459,8005
+WM_CFy,ma97,8,1,43.325,7,no,Restoration Failed!,18.464,19.514,11062
+WM_CFy,pardiso,1,1,637.605,185,no,Restoration Failed!,82.74,472.117,494
+WM_CFy,pardiso,8,1,3216.019,797,yes,Optimal Solution Found.,1025.187,2179.814,510
+WM_CFy,ma57,1,1,869.165,250,yes,Optimal Solution Found.,170.305,694.871,782
+WM_CFy,mumps,1,1,3069.527,611,yes,Optimal Solution Found.,1382.142,1682.306,542
+WM_CFy,mumps,8,1,3431.041,841,yes,Optimal Solution Found.,1097.303,2328.141,595
+WM_CFy,ma27,1,1,2934.644,763,yes,Optimal Solution Found.,823.624,2106.263,347
+WM_CFy,ssids,1,1,2586.521,612,yes,Optimal Solution Found.,891.97,1688.605,1299
+WM_CFy,ssids,8,1,2275.244,603,yes,Optimal Solution Found.,590.912,1679.579,2586

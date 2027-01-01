@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: If you use smf in your work, please cite it as below.
+title: "smf: a sparse symmetric linear solver"
+type: software
+authors:
+  - family-names: Lilintal
+    given-names: Daniel
+repository-code: https://github.com/danlil240/smf-solver
+license: MIT

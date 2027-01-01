@@ -1,6 +1,6 @@
 # smf long-term roadmap
 
-**Date:** 2026-10-26
+**Date:** 2026-10-26. This is the plan as it was then, kept for the record. smf has since been compared with MA57, MA97 and SSIDS, [alone](performance/2026-12-28-broad-comparison.md) and [inside IPOPT](performance/2027-01-01-ipopt-all-solvers.md).
 **Input:** a survey of the state of the art in optimization solvers (October 2026, referred to below as the research report) and the performance write-ups in `docs/performance/`.
 
 ## Positioning
