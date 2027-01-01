@@ -8,6 +8,7 @@
 #include "smf/smf_c.h"
 
 #include "kkt_test_matrices.hpp"
+#include "optional_libraries.hpp"
 #include "smf/control.hpp"
 #include "smf/info.hpp"
 #include "smf/refinement.hpp"
@@ -1166,4 +1167,92 @@ TEST(CApiTest, IpmSessionReusesTheAnalysisOfAFreedSession) {
     /* Both are cached now; each still solves its own pattern. */
     ipm_solve_twice(4, cp, ri2, v3, v2);
     ipm_solve_twice(4, cp, ri, v2, v3);
+}
+
+namespace {
+
+// Lower triangle (CSC, 0-based) built entry by entry.
+struct LowerCsc {
+    int n = 0;
+    std::vector<int> col_ptr, row_idx;
+    std::vector<double> values;
+    explicit LowerCsc(std::vector<std::vector<std::pair<int, double>>> cols) : n(static_cast<int>(cols.size())), col_ptr(1, 0) {
+        for (auto& c : cols) {
+            std::sort(c.begin(), c.end());
+            for (const auto& [i, v] : c) {
+                row_idx.push_back(i);
+                values.push_back(v);
+            }
+            col_ptr.push_back(static_cast<int>(row_idx.size()));
+        }
+    }
+};
+
+// KKT matrix [D A'; A 0] of a discretized PDE with k x k states: A is a
+// 5-point stencil, D is far too small to pivot on.
+LowerCsc pde_kkt(int k) {
+    const int m = k * k;
+    std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(2) * m);
+    const auto at = [k](int x, int y) { return x + k * y; };
+    for (int y = 0; y < k; ++y)
+        for (int x = 0; x < k; ++x) {
+            const int s = at(x, y);
+            auto& c = cols[static_cast<std::size_t>(s)];
+            c.emplace_back(s, 1e-12);
+            c.emplace_back(m + s, 4.0);
+            if (x > 0) c.emplace_back(m + at(x - 1, y), -1.0);
+            if (x + 1 < k) c.emplace_back(m + at(x + 1, y), -1.0);
+            if (y > 0) c.emplace_back(m + at(x, y - 1), -1.0);
+            if (y + 1 < k) c.emplace_back(m + at(x, y + 1), -1.0);
+            cols[static_cast<std::size_t>(m + s)].emplace_back(m + s, 0.0);
+        }
+    return LowerCsc(std::move(cols));
+}
+
+}  // namespace
+
+// The matching ordering, which needs AMD, keeps the 2x2 pivots of such a
+// matrix together: METIS alone delays most of them. And a session refactors
+// its pattern many times, so its analysis looks for the cheaper factor.
+TEST(CApiTest, IpmSessionOrdersAPdeKktForManyFactorizations) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_METIS();
+    const LowerCsc a = pde_kkt(300);
+    const auto factor_flops = [&](int refactors) {
+        smf::CscLower m;
+        m.n = a.n;
+        m.col_ptr.assign(a.col_ptr.begin(), a.col_ptr.end());
+        m.row_idx.assign(a.row_idx.begin(), a.row_idx.end());
+        m.values = a.values;
+        smf::Control ctrl;
+        ctrl.matrix_type = smf::MatrixType::RealSymmetricIndefinite;
+        ctrl.pivot_u = 1e-8;
+        ctrl.num_threads = 1;
+        ctrl.expected_refactors = refactors;
+        smf::Info info;
+        smf::Solver solver;
+        const auto ak = solver.analyse(m, ctrl, info);
+        smf::FactorKeep fk;
+        if (!ak || solver.factor(*ak, ctrl, info, fk) != smf::FactorStatus::Success) return 0.0;
+        return static_cast<double>(info.actual_flops);
+    };
+    const double once = factor_flops(1);
+    const double many = factor_flops(25);
+    ASSERT_GT(many, 0.0);
+    ASSERT_LT(many, 0.9 * once) << "the matrix does not tell the two apart";
+
+    smf_ipm_control_t ctrl;
+    smf_ipm_default_control(&ctrl);
+    ctrl.num_threads = 1;
+    smf_ipm_session_t session = nullptr;
+    ASSERT_EQ(smf_ipm_create(&session), SMF_OK);
+    smf_ipm_info_t info;
+    std::memset(&info, 0, sizeof(info));
+    info.struct_size = static_cast<int>(sizeof(info));
+    ASSERT_EQ(smf_ipm_analyse(session, a.n, a.col_ptr.data(), a.row_idx.data(), nullptr, &ctrl, &info), SMF_OK);
+    ASSERT_EQ(smf_ipm_factor(session, SMF_INDEF, a.values.data(), &ctrl, &info, nullptr), SMF_OK);
+    EXPECT_EQ(info.num_neg, a.n / 2);
+    EXPECT_LT(info.num_delay, a.n / 100);
+    EXPECT_LT(static_cast<double>(info.num_flops), 0.9 * once);
+    smf_ipm_free(&session);
 }

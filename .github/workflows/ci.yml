@@ -223,7 +223,8 @@ jobs:
             -Wl,-rpath,"$PWD/install/lib" -Wl,-rpath,"$CONDA_PREFIX/lib" -o /tmp/smf_c99_check
           /tmp/smf_c99_check
 
-  # The oldest supported GCC, and a build without OpenMP (std::thread only).
+  # The oldest supported GCC, a build without OpenMP (std::thread only), and
+  # the vendored AMD (no libsuitesparse-dev).
   linux-gcc10:
     name: Linux (GCC 10, no OpenMP)
     runs-on: ubuntu-22.04
@@ -234,7 +235,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            g++-10 ninja-build libopenblas-dev libsuitesparse-dev
+            g++-10 ninja-build libopenblas-dev
 
       - name: Configure & build
         run: |

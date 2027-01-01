@@ -1,6 +1,10 @@
 #include "smf/ordering.hpp"
 #if defined(SMF_HAS_AMD) && SMF_HAS_AMD
+#if defined(SMF_VENDORED_AMD) && SMF_VENDORED_AMD
+#include "../third_party/amd/amd.h"
+#else
 #include <suitesparse/amd.h>
+#endif
 #endif
 #include <algorithm>
 #include <array>
