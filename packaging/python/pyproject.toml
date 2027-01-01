@@ -39,6 +39,8 @@ classifiers = [
 [project.optional-dependencies]
 # smf_solver.batch: arrays, and CasADi for the blocks that batch.compile builds
 batch = ["numpy", "casadi"]
+# smf_solver.solve and smf_solver.factorize
+scipy = ["numpy", "scipy"]
 
 [project.urls]
 Homepage = "https://github.com/danlil240/smf-solver"

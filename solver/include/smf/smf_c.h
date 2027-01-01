@@ -165,7 +165,21 @@ typedef struct {
  * Simple C API functions
  * ------------------------------------------------------------------------- */
 
+/** Symbolic analysis. The analysis, its factorizations and their solves run on one thread. */
 SMF_C_API int  smf_analyse(const smf_csc_t* csc, smf_analysis_t* out);
+/**
+ * smf_analyse() for `num_threads` threads, also in the factorizations and
+ * solves made from this analysis (they take fewer where a matrix does not repay
+ * them). 0: automatic, from SMF_NUM_THREADS, else OMP_NUM_THREADS, else the
+ * number of performance cores, read once per process. `mtype` is the
+ * SMF_POSDEF or SMF_INDEF that smf_factor() will get: an analysis for
+ * SMF_POSDEF skips the steps that only indefinite matrices need. The other
+ * type still factors, but possibly slower.
+ *
+ * Solves of one factor may run concurrently. Factorizations from one analysis
+ * may not.
+ */
+SMF_C_API int  smf_analyse_threads(const smf_csc_t* csc, int mtype, int num_threads, smf_analysis_t* out);
 SMF_C_API int  smf_set_pivoting(smf_analysis_t analysis, int pivoting);
 /**
  * Accuracy check of full solves (on by default) for the factors made from

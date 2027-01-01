@@ -4,6 +4,7 @@ SMF_1.0 {
     smf_version;
     smf_blas_backend;
     smf_analyse;
+    smf_analyse_threads;
     smf_set_pivoting;
     smf_set_solve_check;
     smf_factor;

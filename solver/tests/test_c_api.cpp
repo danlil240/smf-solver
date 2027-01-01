@@ -107,6 +107,71 @@ TEST(CApiTest, CApiAnalyse) {
     EXPECT_EQ(h, nullptr);
 }
 
+/* smf_analyse_threads: argument checks, and a grid Laplacian (positive
+ * definite, and shifted to an indefinite matrix) solved on 1, 4 and the
+ * automatic number of threads, from an analysis for its own matrix type and
+ * for the other one. One thread and SMF_INDEF is smf_analyse. */
+TEST(CApiTest, AnalyseThreads) {
+    const int m = 90, n = m * m;
+    std::vector<int> col_ptr{0}, row_idx;
+    std::vector<double> values[2];
+    for (int j = 0; j < n; ++j) {
+        row_idx.push_back(j);
+        values[SMF_POSDEF].push_back(4.0);
+        values[SMF_INDEF].push_back(4.0 - 1.37);
+        for (int i : {j + 1, j + m}) {
+            if (i >= n || (i == j + 1 && i % m == 0)) continue;
+            row_idx.push_back(i);
+            for (auto& v : values) v.push_back(-1.0);
+        }
+        col_ptr.push_back(static_cast<int>(row_idx.size()));
+    }
+    const auto solve = [&](smf_analysis_t a, int mtype) {
+        std::vector<double> x(static_cast<std::size_t>(n), 1.0);
+        smf_factor_t f = nullptr;
+        EXPECT_EQ(smf_factor(a, values[mtype].data(), mtype, &f), SMF_OK);
+        EXPECT_EQ(smf_solve(a, f, 1, x.data(), SMF_SOLVE_FULL), SMF_OK);
+        smf_free_factor(&f);
+        return x;
+    };
+    for (int mtype : {SMF_POSDEF, SMF_INDEF}) {
+        const smf_csc_t csc{n, col_ptr.data(), row_idx.data(), values[mtype].data()};
+        smf_analysis_t a = nullptr;
+        ASSERT_EQ(smf_analyse(&csc, &a), SMF_OK);
+        const std::vector<double> reference = solve(a, mtype);
+        smf_free_analysis(&a);
+        for (int analysed_as : {SMF_POSDEF, SMF_INDEF}) {
+            for (int threads : {1, 4, 0}) {
+                ASSERT_EQ(smf_analyse_threads(&csc, analysed_as, threads, &a), SMF_OK);
+                const std::vector<double> x = solve(a, mtype);
+                smf_free_analysis(&a);
+                if (analysed_as == SMF_INDEF && threads == 1) {
+                    EXPECT_EQ(x, reference);
+                }
+                /* the residual b - A x against the gate of the solve's own check */
+                std::vector<double> r(static_cast<std::size_t>(n), 1.0);
+                for (int j = 0; j < n; ++j) {
+                    for (int k = col_ptr[j]; k < col_ptr[j + 1]; ++k) {
+                        const int i = row_idx[k];
+                        r[i] -= values[mtype][k] * x[j];
+                        if (i != j) r[j] -= values[mtype][k] * x[i];
+                    }
+                }
+                double error = 0.0, size = 0.0;
+                for (int i = 0; i < n; ++i) {
+                    error = std::max(error, std::abs(r[i]));
+                    size  = std::max(size, std::abs(x[i]));
+                }
+                EXPECT_LE(error, 1e-10 * (8.0 * size + 1.0));
+            }
+        }
+        EXPECT_EQ(smf_analyse_threads(&csc, mtype, -1, &a), SMF_ERR_INVALID_ARG);
+        EXPECT_EQ(smf_analyse_threads(&csc, 7, 1, &a), SMF_ERR_INVALID_ARG);
+        EXPECT_EQ(smf_analyse_threads(&csc, mtype, 1, nullptr), SMF_ERR_INVALID_ARG);
+        EXPECT_EQ(smf_analyse_threads(nullptr, mtype, 1, &a), SMF_ERR_INVALID_ARG);
+    }
+}
+
 /* =========================================================================
  * Test 2 — smf_factor returns SMF_OK for SPD matrix
  * ========================================================================= */
