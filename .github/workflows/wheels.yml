@@ -413,10 +413,11 @@ jobs:
         if: matrix.blas == 'accelerate'
         shell: bash -el {0}
         run: |
-          python -m pip install --upgrade pip scikit-build-core delocate
+          python -m pip install --upgrade pip scikit-build-core delocate wheel
           export CMAKE_ARGS="-DSMF_MARCH=none -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_FIND_FRAMEWORK=FIRST -DCMAKE_PREFIX_PATH=${CONDA_PREFIX} -DCMAKE_INSTALL_RPATH=${CONDA_PREFIX}/lib '-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp -I${CONDA_PREFIX}/include' -DOpenMP_CXX_LIB_NAMES=omp -DOpenMP_omp_LIBRARY=${CONDA_PREFIX}/lib/libomp.dylib"
           python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w wheelhouse_raw/
           DYLD_FALLBACK_LIBRARY_PATH="${CONDA_PREFIX}/lib" delocate-wheel -w dist/ -v wheelhouse_raw/*.whl
+          python packaging/python/share_openmp.py dist/*.whl
           delocate-listdeps --depending dist/*.whl
           rm -rf "${CONDA_PREFIX}"
 
@@ -427,12 +428,13 @@ jobs:
         if: matrix.blas == 'openblas'
         shell: bash -el {0}
         run: |
-          python -m pip install --upgrade pip scikit-build-core delocate
+          python -m pip install --upgrade pip scikit-build-core delocate wheel
           deps="${RUNNER_TEMP}/deps"
           bash packaging/python/build_deps.sh "${deps}"
           export CMAKE_ARGS="-DSMF_MARCH=none -DSMF_KERNEL_DISPATCH=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET} '-DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch == 'x86_64' && 'x86_64;x86_64h' || 'arm64' }}' -DCMAKE_FIND_FRAMEWORK=LAST -DBLA_VENDOR=OpenBLAS '-DCMAKE_PREFIX_PATH=${deps};${CONDA_PREFIX}' '-DCMAKE_INSTALL_RPATH=${deps}/lib;${CONDA_PREFIX}/lib' '-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp -I${CONDA_PREFIX}/include' -DOpenMP_CXX_LIB_NAMES=omp -DOpenMP_omp_LIBRARY=${CONDA_PREFIX}/lib/libomp.dylib"
           python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w wheelhouse_raw/
           DYLD_FALLBACK_LIBRARY_PATH="${deps}/lib:${CONDA_PREFIX}/lib" delocate-wheel -w dist/ -v wheelhouse_raw/*.whl
+          python packaging/python/share_openmp.py dist/*.whl
           delocate-listdeps --depending dist/*.whl
           rm -rf "${CONDA_PREFIX}" "${deps}"
 
@@ -613,6 +615,13 @@ jobs:
       # Build with clang-cl + llvm-openmp + OpenBLAS (<0.3.34 for Zen4/5 runners)
       # + BSD-3-Clause libamd, then bundle all runtime DLLs with delvewheel so the
       # wheel needs neither Visual Studio's libomp140 nor a conda environment.
+      #
+      # LLVM's OpenMP runtime ends the program when a second copy of it starts. Windows
+      # shares a library that is already loaded under the same name, so the two names
+      # of the runtime stay as they are (--no-mangle). smf uses libiomp5md.dll, the name
+      # of Intel's runtime (MKL, PyTorch), through an import library made here
+      # (intel_openmp_lib.py). The one from conda-forge only forwards to libomp.dll,
+      # which delvewheel does not see (--include).
       - uses: mamba-org/setup-micromamba@v2
         with:
           environment-name: smfwhl
@@ -645,13 +654,14 @@ jobs:
           python -m pip install --upgrade pip scikit-build-core delvewheel
           if errorlevel 1 exit /b 1
           set "CMAKE_GENERATOR=Ninja"
-          set "CMAKE_ARGS=-DCMAKE_C_COMPILER=clang-cl.exe -DCMAKE_CXX_COMPILER=clang-cl.exe -DSMF_DEPS_DLL_DIR= -DSMF_MSVC_ARCH="
+          python packaging\python\intel_openmp_lib.py "%CONDA_PREFIX%\Library\bin\libiomp5md.dll" libiomp5md.lib || exit /b 1
+          set "CMAKE_ARGS=-DCMAKE_C_COMPILER=clang-cl.exe -DCMAKE_CXX_COMPILER=clang-cl.exe -DSMF_DEPS_DLL_DIR= -DSMF_MSVC_ARCH= '-DOpenMP_CXX_FLAGS=-Xclang -fopenmp' -DOpenMP_CXX_LIB_NAMES=libiomp5md -DOpenMP_libiomp5md_LIBRARY=%CD:\=/%/libiomp5md.lib"
           python -m pip wheel ./packaging/python --no-build-isolation --no-deps -w wheelhouse_raw
           if errorlevel 1 exit /b 1
           for %%w in (wheelhouse_raw\*.whl) do (
             delvewheel show --analyze-existing --add-path "%CONDA_PREFIX%\Library\bin" "%%w"
             if errorlevel 1 exit /b 1
-            delvewheel repair --analyze-existing --add-path "%CONDA_PREFIX%\Library\bin" -w dist "%%w"
+            delvewheel repair --analyze-existing --add-path "%CONDA_PREFIX%\Library\bin" --include libomp.dll --no-mangle "libomp.dll;libiomp5md.dll" -w dist "%%w"
             if errorlevel 1 exit /b 1
           )
 
@@ -722,9 +732,59 @@ jobs:
           name: wheel-windows-x64
           path: dist/*.whl
 
+  # Other packages that bring the same OpenMP runtime, in the same program.
+  test-shared-openmp:
+    name: Wheel with conda-forge cyipopt (${{ matrix.wheel }})
+    needs: [build-macos, build-windows]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { wheel: windows-x64, runner: windows-latest }
+          - { wheel: macos-arm64-14.0, runner: macos-latest }
+          - { wheel: macos-arm64-11.0, runner: macos-latest }
+          - { wheel: macos-x86_64-11.0, runner: macos-15-intel }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-${{ matrix.wheel }}
+          path: dist
+
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: cyipopt
+          init-shell: bash
+          create-args: python=3.12 cyipopt numpy pytest pip
+
+      - name: IPOPT, NumPy and smf in a conda environment
+        shell: bash -el {0}
+        run: |
+          python -m pip install --no-deps dist/*.whl
+          SMF_REQUIRE_SHARED_OPENMP=conda pytest -q -rs -k conda packaging/python/tests/test_shared_openmp.py
+
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.12'
+
+      # PyTorch 2.4 has an Intel runtime from before LLVM 19.
+      - name: PyTorch and smf, both from pip
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          for torch in torch torch==2.4.1; do
+            python -m pip install -q "$torch" --index-url https://download.pytorch.org/whl/cpu
+            python -m pip install -q --force-reinstall --no-deps dist/*.whl
+            python -m pip install -q pytest casadi "numpy<2.3"
+            SMF_REQUIRE_SHARED_OPENMP=torch pytest -q -rs -k torch packaging/python/tests/test_shared_openmp.py
+          done
+
   publish:
     name: Publish to PyPI
-    needs: [build-linux, test-linux-no-avx, build-linux-arm64, build-macos, test-macos-rosetta, build-windows]
+    needs: [build-linux, test-linux-no-avx, build-linux-arm64, build-macos, test-macos-rosetta, build-windows, test-shared-openmp]
     if: >-
       github.repository == 'danlil240/smf-solver' &&
       (

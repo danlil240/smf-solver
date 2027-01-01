@@ -59,6 +59,7 @@ cmake.args = [
     "-DSMF_BUILD_TESTS=OFF",
     "-DSMF_BUILD_BENCHMARKS=OFF",
     "-DSMF_VENDORED_METIS=ON",
+    "-DSMF_OPENMP_OLD_RUNTIMES=ON",
     "-DCMAKE_INSTALL_LIBDIR=smf_solver/_libs",
     "-DCMAKE_INSTALL_BINDIR=smf_solver/_libs",
     "-DCMAKE_INSTALL_DATADIR=smf_solver/_licenses",
