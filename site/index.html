@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>smf: free, fast sparse linear solver for IPOPT and CasADi</title>
+<meta name="description" content="smf makes IPOPT faster in CasADi, cyipopt and JuMP. A free, MIT-licensed alternative to MUMPS and HSL (MA27, MA57, MA97). Start with pip install smf-solver.">
+<link rel="canonical" href="https://danlil240.github.io/smf-solver/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="smf">
+<meta property="og:title" content="smf: free, fast sparse linear solver for IPOPT and CasADi">
+<meta property="og:description" content="Makes IPOPT faster in CasADi, cyipopt and JuMP, with no HSL licence. pip install smf-solver">
+<meta property="og:url" content="https://danlil240.github.io/smf-solver/">
+<meta property="og:image" content="https://danlil240.github.io/smf-solver/smf-poster.jpg">
+<meta property="og:image:width" content="1760">
+<meta property="og:image:height" content="880">
+<meta property="og:image:alt" content="A contour map with the letters smf as a lake at the bottom of the valley">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#143b30">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="archivo.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face { font-family: Archivo; src: url(archivo.woff2) format("woff2"); font-weight: 100 900; font-stretch: 62% 125%; font-display: swap; }
+:root { color-scheme: dark; --ground: #143b30; --deep: #0d2b23; --ink: #f0f9e8; --soft: #bcd3c3; --line: #3d6a59; --route: #ff5a36; --water: #8ecdea; }
+*, *::before, *::after { box-sizing: border-box; min-width: 0; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 17px/1.6 Archivo, "Helvetica Neue", Arial, sans-serif; }
+a { color: inherit; text-decoration-color: var(--water); text-underline-offset: 4px; }
+a:hover { color: var(--water); }
+:focus-visible { outline: 3px solid var(--water); outline-offset: 3px; border-radius: 3px; }
+h1, h2, h3, p, pre, ul, figure { margin: 0; }
+h1 { font-size: clamp(32px, 4.6vw, 54px); font-weight: 700; line-height: 1.06; letter-spacing: -.015em; text-wrap: balance; }
+h2 { font-size: clamp(25px, 3vw, 34px); font-weight: 700; line-height: 1.15; text-wrap: balance; }
+h3 { font-size: 20px; font-weight: 650; line-height: 1.3; }
+p, li { max-width: 68ch; }
+code, pre { font-family: ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; font-size: .88em; }
+pre { overflow-x: auto; padding: 16px 18px; background: var(--deep); border-radius: 8px; line-height: 1.55; }
+pre code { font-size: 14.5px; }
+.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+p code, li code { overflow-wrap: anywhere; }
+
+header { position: relative; }
+header img { display: block; width: 100%; height: min(42.7vw, 56vh); object-fit: cover; object-position: 50% 100%; }
+nav { display: flex; flex-wrap: wrap; gap: 4px 26px; padding: 12px max(5vw, 18px); background: var(--deep); font-weight: 550; }
+nav a { padding: 8px 0; text-decoration: none; }
+nav a:first-child { margin-right: auto; font-weight: 750; }
+
+/* The route of the poster goes on down the page, with a stop at each heading. */
+main { padding: 0 max(5vw, 18px); }
+section { position: relative; max-width: 1080px; margin: 0 auto; padding: 0 0 clamp(48px, 6vw, 76px) clamp(30px, 5vw, 64px); display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+section::before { content: ""; position: absolute; left: 8px; top: 0; bottom: 0; width: 5px; background: var(--route); }
+section::after { content: ""; position: absolute; left: -3px; top: .3em; width: 27px; height: 27px; border: 6px solid var(--route); border-radius: 50%; background: #fff; }
+section:first-child { padding-top: clamp(20px, 3vw, 36px); }
+section:first-child::after { top: calc(clamp(20px, 3vw, 36px) + .75em); }
+section:last-child { padding-bottom: 72px; }
+section:last-child::before { bottom: auto; height: 20px; }
+section:last-child::after { left: -5px; top: .2em; width: 31px; height: 31px; border-color: #fff; background: var(--route); }
+.lead { font-size: clamp(18px, 1.7vw, 21px); line-height: 1.5; color: var(--soft); }
+.soft { color: var(--soft); font-size: 15.5px; }
+.install { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; }
+.install pre { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 8px 8px 8px 20px; }
+.install pre code { flex: none; font-size: 18px; }
+button { min-height: 44px; min-width: 84px; padding: 0 16px; border: 0; border-radius: 6px; background: var(--water); color: #0d2b23; font: 650 16px Archivo, Arial, sans-serif; cursor: pointer; }
+button:hover { background: #b5e0f4; }
+
+/* Fixed columns, so that the bars of both have the same scale. */
+table { width: 100%; table-layout: fixed; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+caption { text-align: left; padding-bottom: 12px; color: var(--soft); }
+th, td { text-align: left; padding: 7px 20px 7px 0; font-weight: 400; }
+thead th { color: var(--soft); font-size: 15px; border-bottom: 1px solid var(--line); }
+thead th:first-child { width: 10.4em; }
+.bar { display: flex; align-items: center; gap: 9px; }
+.bar::before { content: ""; flex: none; width: calc((100% - 2.4em) * var(--x) / 5.3); height: 18px; border-radius: 0 4px 4px 0; background: #7fa392; }
+.smf .bar::before { background: var(--water); }
+.smf { font-weight: 700; } .smf th { font-weight: 700; }
+
+.ways { display: grid; gap: 30px 36px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ways > div { display: grid; gap: 12px; align-content: start; }
+ul { padding-left: 1.15em; display: grid; gap: 8px; }
+li::marker { color: var(--route); }
+footer { padding: 26px max(5vw, 18px); background: var(--deep); color: var(--soft); font-size: 15.5px; }
+footer p { max-width: 1080px; margin: 0 auto; }
+@media (max-width: 760px) {
+  .ways { grid-template-columns: minmax(0, 1fr); }
+  nav { gap: 0 20px; }
+  th, td { padding-right: 8px; }
+  thead th:first-child { width: 7em; }
+  .install pre { padding-left: 14px; gap: 8px 12px; }
+  .install pre code { font-size: 15px; }
+  button { min-width: 72px; padding: 0 10px; }
+  section::before { left: 6px; width: 4px; }
+  section::after { left: -2px; width: 20px; height: 20px; border-width: 5px; }
+  section:last-child::after { left: -4px; width: 24px; height: 24px; }
+}
+</style>
+</head>
+<body>
+<nav aria-label="Main">
+  <a href="#top">smf</a>
+  <a href="#use">Use it</a>
+  <a href="https://github.com/danlil240/smf-solver">GitHub</a>
+  <a href="https://pypi.org/project/smf-solver/">PyPI</a>
+</nav>
+<header id="top">
+  <img src="hero.webp" width="1760" height="752" fetchpriority="high" alt="A green contour map with the letters smf as a blue lake at the bottom of the valley. An orange route, a real IPOPT run, leads from Initial Guess in the mountains down into the lake.">
+</header>
+<main>
+  <section>
+    <h1>A free sparse linear solver that makes IPOPT faster</h1>
+    <p class="lead">IPOPT spends much of its time solving linear systems. smf takes over that part from MUMPS, in the IPOPT you already have in CasADi, cyipopt or JuMP. Your model stays as it is, and you need no HSL licence.</p>
+    <div class="install">
+      <pre><code id="pip">pip install smf-solver</code><button type="button" id="copy" hidden>Copy</button></pre>
+      <span class="soft">MIT licence. Linux, macOS and Windows.</span>
+    </div>
+  </section>
+
+  <section id="speed">
+    <h2>With MUMPS, IPOPT takes 2.6 times as long</h2>
+    <table>
+      <caption>Average time of a whole IPOPT run, relative to smf with the same number of threads. Shorter is better.</caption>
+      <thead><tr><th scope="col">Linear solver</th><th scope="col">1 thread</th><th scope="col">8 threads</th></tr></thead>
+      <tbody>
+        <tr class="smf"><th scope="row">smf</th><td><div class="bar" style="--x:1">1</div></td><td><div class="bar" style="--x:1">1</div></td></tr>
+        <tr><th scope="row">HSL MA97</th><td><div class="bar" style="--x:1.5">1.5</div></td><td><div class="bar" style="--x:1.7">1.7</div></td></tr>
+        <tr><th scope="row">MKL PARDISO</th><td><div class="bar" style="--x:2.2">2.2</div></td><td><div class="bar" style="--x:1.9">1.9</div></td></tr>
+        <tr><th scope="row">HSL MA57</th><td><div class="bar" style="--x:2.2">2.2</div></td><td class="soft">no threads</td></tr>
+        <tr><th scope="row">MUMPS</th><td><div class="bar" style="--x:2.6">2.6</div></td><td><div class="bar" style="--x:3.2">3.2</div></td></tr>
+        <tr><th scope="row">HSL MA27</th><td><div class="bar" style="--x:2.6">2.6</div></td><td class="soft">no threads</td></tr>
+        <tr><th scope="row">SSIDS</th><td><div class="bar" style="--x:4.1">4.1</div></td><td><div class="bar" style="--x:5.3">5.3</div></td></tr>
+      </tbody>
+    </table>
+    <p class="soft">Our own runs of 45 problems from Mittelmann's AMPL-NLP benchmark on a <span style="white-space: nowrap">Core i9-12900K</span>, shortly before release 0.3.7. Each number is a geometric mean over the problems that both solvers solve. One problem is extreme for MUMPS; without it, its numbers are 2.2 and 2.8. <a href="https://github.com/danlil240/smf-solver/blob/main/docs/performance/2027-01-01-ipopt-all-solvers.md">All results and the setup</a></p>
+    <p>How much you gain depends on your problem: the more of IPOPT's time goes into the linear solver, the larger the gain. On small problems the gain is smaller, and under 1,000 unknowns another solver, often MA27, can be a little faster. <a href="https://github.com/danlil240/smf-solver#where-smf-is-slower">Where smf is slower</a></p>
+  </section>
+
+  <section id="use">
+    <h2>Only the solver options change</h2>
+    <div class="ways">
+      <div>
+        <h3>CasADi</h3>
+        <pre><code>import casadi as ca
+import smf_solver
+
+solver = ca.nlpsol(
+    "solver", "ipopt", nlp,
+    smf_solver.casadi_options(native=False))</code></pre>
+      </div>
+      <div>
+        <h3>cyipopt from conda-forge</h3>
+        <pre><code>import smf_solver
+
+options = smf_solver.ipopt_options(native=False)
+for name, value in options.items():
+    nlp.add_option(name, value)</code></pre>
+      </div>
+      <div>
+        <h3>JuMP and Ipopt.jl</h3>
+        <pre><code>using JuMP, Ipopt
+import smf_jll
+
+model = Model(Ipopt.Optimizer)
+set_attribute(model, "linear_solver", "ma97")
+set_attribute(model, "hsllib",
+              smf_jll.libsmf_ma97_path)</code></pre>
+        <p class="soft">Julia 1.11 or later: <code>Pkg.add("smf_jll")</code></p>
+      </div>
+      <div>
+        <h3>C++, MATLAB, AMPL</h3>
+        <p>Set IPOPT's <code>linear_solver</code> to <code>ma97</code> and <code>hsllib</code> to the path that this prints:</p>
+        <pre class="wrap"><code>python -c "import smf_solver; print(smf_solver.ma97_plugin_path())"</code></pre>
+      </div>
+    </div>
+    <p>An IPOPT that was built with the complete HSL library cannot load smf this way. The <a href="https://github.com/danlil240/smf-solver/blob/main/docs/ipopt.md">IPOPT guide</a> says what to do instead, and how to check that smf is in use.</p>
+  </section>
+
+  <section id="alone">
+    <h2>It also works without IPOPT</h2>
+    <p>smf solves any sparse linear system with a real symmetric matrix, positive definite or indefinite: finite elements, least squares, or your own interior-point or Newton method. It does not support complex numbers or unsymmetric matrices.</p>
+    <ul>
+      <li><strong>Python:</strong> <code>smf_solver.solve(A, b)</code> takes a SciPy sparse matrix. It needs version 0.3.9 or later and <code>pip install "smf-solver[scipy]"</code>.</li>
+      <li><strong>C++ and C:</strong> analyse once, then factor and solve again for each matrix with the same pattern. <a href="https://github.com/danlil240/smf-solver/blob/main/docs/building.md">Build from source</a></li>
+      <li><strong>Many similar problems at once:</strong> <code>smf_solver.batch</code> is a complete nonlinear solver, made for robots that replan. <a href="https://github.com/danlil240/smf-solver/blob/main/docs/batch.md">Batch guide</a></li>
+    </ul>
+  </section>
+
+  <section id="start">
+    <h2>Try it on your own problem</h2>
+    <p>The <a href="https://github.com/danlil240/smf-solver/blob/main/examples/drone.py">drone example</a> solves one trajectory with MUMPS and with smf, and prints both times on your machine. If smf fails, is slower than your current solver or gives a different result, please <a href="https://github.com/danlil240/smf-solver/issues">open an issue</a>. A matrix or a small model that shows it helps most.</p>
+    <p><a href="https://github.com/danlil240/smf-solver#readme">Read the documentation on GitHub</a></p>
+  </section>
+</main>
+<footer>
+  <p>smf is free software under the MIT licence and contains no HSL code. From the same author: <a href="https://danlil240.github.io/Spectra/">Spectra, GPU-accelerated plotting for C++, Python and Rust</a>.</p>
+</footer>
+<script>
+const copy = document.getElementById("copy");
+if (navigator.clipboard) {
+  copy.hidden = false;
+  copy.onclick = async () => {
+    await navigator.clipboard.writeText(document.getElementById("pip").textContent);
+    copy.textContent = "Copied";
+    setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+  };
+}
+</script>
+</body>
+</html>
