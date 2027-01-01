@@ -1256,3 +1256,155 @@ TEST(CApiTest, IpmSessionOrdersAPdeKktForManyFactorizations) {
     EXPECT_LT(static_cast<double>(info.num_flops), 0.9 * once);
     smf_ipm_free(&session);
 }
+
+namespace {
+
+// KKT matrix [D A'; A 0] of a multi-commodity flow on a k x k grid: a variable
+// per edge and commodity and a slack per edge, a balance per node and
+// commodity, a shared capacity per edge.
+LowerCsc flow_kkt(int k, int commodities) {
+    std::vector<std::pair<int, int>> edges;
+    for (int y = 0; y < k; ++y)
+        for (int x = 0; x + 1 < k; ++x) edges.emplace_back(x + k * y, x + 1 + k * y);
+    for (int y = 0; y + 1 < k; ++y)
+        for (int x = 0; x < k; ++x) edges.emplace_back(x + k * y, x + k * y + k);
+    const int ne = static_cast<int>(edges.size());
+    const int vars = ne * (commodities + 1);
+    const int balances = commodities * (k * k - 1);  // the first node's is redundant
+    std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(vars + balances + ne));
+    for (int j = 0; j < vars; ++j) {
+        auto& c = cols[static_cast<std::size_t>(j)];
+        const int q = j / ne, e = j % ne;
+        c.emplace_back(j, 1.0 + 0.1 * (j % 7));
+        if (q < commodities) {
+            const auto [from, to] = edges[static_cast<std::size_t>(e)];
+            const int first = vars + q * (k * k - 1) - 1;
+            if (from > 0) c.emplace_back(first + from, 1.0);
+            if (to > 0) c.emplace_back(first + to, -1.0);
+        }
+        c.emplace_back(vars + balances + e, 1.0);
+    }
+    for (int r = vars; r < vars + balances + ne; ++r) cols[static_cast<std::size_t>(r)].emplace_back(r, 0.0);
+    return LowerCsc(std::move(cols));
+}
+
+// KKT matrix of an optimal control problem on `steps` intervals: two states
+// and a control per node, two trapezoidal equations per interval. Every
+// variable is a usable pivot.
+LowerCsc trajectory_kkt(int steps) {
+    const int nodes = steps + 1;
+    const double h = 1.0 / steps;
+    std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(3 * nodes + 2 * steps));
+    const auto add = [&cols](int i, int j, double v) { cols[static_cast<std::size_t>(j)].emplace_back(i, v); };
+    for (int j = 0; j < 3 * nodes; ++j) add(j, j, j < 2 * nodes ? 1e-2 : 1e-4);
+    for (int i = 0; i < steps; ++i) {
+        const int angle = 3 * nodes + i, position = angle + steps;
+        for (const int end : {0, 1}) {
+            add(angle, i + end, end ? 1.0 : -1.0);
+            add(angle, 2 * nodes + i + end, -0.5 * h);
+            add(position, nodes + i + end, end ? 1.0 : -1.0);
+            add(position, i + end, -0.5 * h);
+        }
+        add(angle, angle, 0.0);
+        add(position, position, 0.0);
+    }
+    return LowerCsc(std::move(cols));
+}
+
+// KKT matrix of a heat equation with a boundary control: implicit Euler, nt
+// steps on nx points. The states' diagonal is too small to pivot on.
+LowerCsc heat_kkt(int nx, int nt) {
+    const int m = nx * nt;
+    std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(2 * m + nt));
+    const auto add = [&cols](int i, int j, double v) { cols[static_cast<std::size_t>(j)].emplace_back(i, v); };
+    for (int k = 0; k < nt; ++k) {
+        for (int i = 0; i < nx; ++i) {
+            const int state = k * nx + i, row = m + nt + state;
+            add(state, state, k + 1 == nt ? 1.0 : 1e-10);
+            add(row, state, 3.0);
+            if (i > 0) add(row, state - 1, -1.0);
+            if (i + 1 < nx) add(row, state + 1, -1.0);
+            if (k > 0) add(row, state - nx, -1.0);
+            add(row, row, 0.0);
+        }
+        add(m + k, m + k, 1e-3);
+        add(m + nt + k * nx + nx - 1, m + k, -1.0);
+    }
+    return LowerCsc(std::move(cols));
+}
+
+// The first factorization of a session with the default control, 1 thread.
+smf_ipm_info_t ipm_first_factor(const LowerCsc& a, int ordering) {
+    smf_ipm_control_t ctrl;
+    smf_ipm_default_control(&ctrl);
+    ctrl.num_threads = 1;
+    ctrl.ordering = ordering;
+    smf_ipm_info_t info;
+    std::memset(&info, 0, sizeof(info));
+    info.struct_size = static_cast<int>(sizeof(info));
+    smf_ipm_session_t session = nullptr;
+    EXPECT_EQ(smf_ipm_create(&session), SMF_OK);
+    EXPECT_EQ(smf_ipm_analyse(session, a.n, a.col_ptr.data(), a.row_idx.data(), nullptr, &ctrl, &info), SMF_OK);
+    EXPECT_EQ(smf_ipm_factor(session, SMF_INDEF, a.values.data(), &ctrl, &info, nullptr), SMF_OK);
+    smf_ipm_free(&session);
+    return info;
+}
+
+}  // namespace
+
+// Where the variables can be pivots before the balances, METIS alone delays
+// next to nothing, and its factor is cheaper than the matching ordering's.
+TEST(CApiTest, IpmSessionOrdersAFlowKktWithMetis) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_METIS();
+    const LowerCsc a = flow_kkt(24, 12);
+    const smf_ipm_info_t matching = ipm_first_factor(a, SMF_ORDER_MATCHING);
+    const smf_ipm_info_t metis = ipm_first_factor(a, SMF_ORDER_METIS);
+    ASSERT_LT(metis.num_flops, 0.6 * matching.num_flops) << "the matrix does not tell the two apart";
+    const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO);
+    EXPECT_LT(used.num_flops, 1.1 * metis.num_flops);
+    EXPECT_EQ(used.ordering_used, metis.ordering_used);
+    EXPECT_EQ(used.num_neg, metis.num_neg);
+}
+
+// Where AMD puts nearly every variable before the balance it could pivot
+// with, the matching ordering is tried at any size.
+TEST(CApiTest, IpmSessionOrdersASmallPdeKktWithTheMatching) {
+    SMF_NEEDS_AMD();
+    for (const int k : {40, 80}) {
+        const LowerCsc a = pde_kkt(k);
+        const smf_ipm_info_t amd = ipm_first_factor(a, SMF_ORDER_AMD);
+        ASSERT_GT(amd.num_delay, a.n / 2);
+        const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO);
+        EXPECT_LT(used.num_delay, a.n / 100) << "k " << k;
+        EXPECT_LT(used.num_flops, amd.num_flops) << "k " << k;
+        EXPECT_EQ(used.num_neg, a.n / 2) << "k " << k;
+    }
+}
+
+// The same with delays that multiply the predicted flops of AMD's ordering:
+// the matching ordering is the cheaper one at twice these.
+TEST(CApiTest, IpmSessionOrdersAHeatControlKktWithTheMatching) {
+    SMF_NEEDS_AMD();
+    const LowerCsc a = heat_kkt(40, 160);
+    const smf_ipm_info_t amd = ipm_first_factor(a, SMF_ORDER_AMD);
+    const smf_ipm_info_t matching = ipm_first_factor(a, SMF_ORDER_MATCHING);
+    ASSERT_LT(matching.num_flops, 0.6 * amd.num_flops) << "the matrix does not tell the two apart";
+    const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO);
+    EXPECT_LT(used.num_delay, a.n / 100);
+    EXPECT_LT(used.num_flops, 0.6 * amd.num_flops);
+    EXPECT_EQ(used.num_neg, amd.num_neg);
+}
+
+// Where AMD blocks no variable there is no delay to prevent: the matching
+// ordering's extra flops buy nothing.
+TEST(CApiTest, IpmSessionKeepsAmdWhereEveryVariableIsAPivot) {
+    SMF_NEEDS_AMD();
+    const LowerCsc a = trajectory_kkt(4000);
+    const smf_ipm_info_t amd = ipm_first_factor(a, SMF_ORDER_AMD);
+    const smf_ipm_info_t matching = ipm_first_factor(a, SMF_ORDER_MATCHING);
+    ASSERT_GT(matching.num_flops, 1.3 * amd.num_flops) << "the matrix does not tell the two apart";
+    const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO);
+    EXPECT_EQ(used.ordering_used, amd.ordering_used);
+    EXPECT_LE(used.num_flops, amd.num_flops);
+}

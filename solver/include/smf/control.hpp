@@ -628,6 +628,23 @@ struct Control {
     double         slack_omega_target = 1e-8;
     double         factor_memory_multiplier = 1.1;
     int            expected_refactors = 1;
+    // The auto ordering also weighs the pivots an ordering is sure to delay:
+    // columns whose diagonal entry is at most pivot_u times their largest
+    // entry and that come before all their neighbours (blocked columns).
+    // Predicted flops do not show them. For an AutoParallel analysis of an
+    // indefinite matrix with many expected_refactors:
+    //  - AMD blocks almost no column and its factor is dear enough for METIS:
+    //    no matching trial, METIS is compared with AMD alone. Where the
+    //    trial runs, fewer extra flops than usual are accepted;
+    //  - AMD blocks nearly every column it can: the matching trial runs,
+    //    whatever skip_trial_gate says and on small matrices too, and more
+    //    flops are accepted: the delays multiply AMD's;
+    //  - an adopted matching ordering is compared with METIS, which replaces
+    //    it when its factor is clearly cheaper and it blocks few columns;
+    //  - AMD keeps the dense-row threshold of a single factorization.
+    // Measured with the thresholds in symbolic_analysis.cpp. Set by the C
+    // interface's sessions (smf_ipm_*); elsewhere off.
+    bool           weigh_blocked_pivots = false;
 
     // Parallelism
     // num_threads > 1: independent subtrees of the assembly tree are
