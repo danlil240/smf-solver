@@ -31,7 +31,7 @@ smf solves 42 of the 45 problems. On the other three (robot_a, robot_b, robot_c)
 Not every failure is a wrong answer of the solver:
 
 - **Memory limit:** MA97 at 8 threads fails on WM_CFy because of our limit of 13 GB. With 19 GB it got past that point and used 14 GB; we stopped that check after 7 minutes, so we do not know whether it would have finished within the hour. At 1 thread it used 8 GB and solved the problem.
-- **Crash:** SSIDS fails on steering_12800 in the first factorization, also without a memory limit. At 8 threads it had used 21 GB by then.
+- **Crash:** SSIDS fails on steering_12800 before IPOPT's first step, also without a memory limit. At 8 threads it had used 21 GB by then.
 - **Time limit:** MA27 on dtoc2 and qcqp1500-1nc, SSIDS at 1 thread on optmass and qcqp1500-1nc.
 - **IPOPT gives up** (3000 iterations, a failed step or a diverging run): all failures of PARDISO, MUMPS at 8 threads on qcqp1500-1nc, MA57 on clnlbeam.
 
