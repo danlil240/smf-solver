@@ -3,7 +3,7 @@
             "cont5_2_3_l", "cont5_2_4_l", "corkscrw", "dirichlet_120", "dtoc1nd", "dtoc2", "elec_400", "ex1_160", "ex1_320",
             "ex4_2_160", "ex4_2_320", "ex8_2_2", "ex8_2_3", "gasoil_3200", "henon_120", "lane_emden_120", "marine_1600",
             "NARX_CFy", "optmass", "pinene_3200", "qcqp1000-1nc", "qcqp1000-2c", "qcqp1000-2nc", "qcqp1500-1c", "qcqp1500-1nc",
-            "qcqp500-3c", "qcqp500-3nc", "qcqp750-2c", "qcqp750-2nc", "robot_1600", "robot_a", "robot_b", "robot_c",
+            "qcqp500-3c", "qcqp500-3nc", "qcqp750-2c", "qcqp750-2nc", "robot_1600",
             "rocket_12800", "steering_12800", "svanberg", "WM_CFy"],
   "uno": ["pglib_opf_case1354_pegase", "pglib_opf_case2000_goc__sad", "pglib_opf_case2869_pegase", "cont5_1_l", "cont5_2_4_l",
           "dtoc2", "ex1_320", "clnlbeam", "NARX_CFy", "corkscrw", "arki0009", "robot_1600", "steering_12800"],

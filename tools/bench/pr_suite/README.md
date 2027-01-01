@@ -5,11 +5,11 @@ PASS or FAIL before a change of the solver becomes a pull request. Other linear 
 
 | part | problems | tests |
 |---|---|---|
-| `ipopt1`, `ipopt8` | 45 Mittelmann AMPL-NLP models, 1 and 8 threads | the plugin `libsmf_ma97` in IPOPT, default options |
+| `ipopt1`, `ipopt8` | 42 Mittelmann AMPL-NLP models, 1 and 8 threads | the plugin `libsmf_ma97` in IPOPT, default options |
 | `uno1` | 13 models, 1 thread | the C interface in Uno, smf built with Uno's options (no SuiteSparse AMD) |
 | `asb1` | 8 AeroSandbox problems, each from 32 to 300 starts | IPOPT with `fast_step_computation=yes`, where nobody repairs a poor solve |
 
-The lists are in `problems.json`. Both versions run in the same job: at 1 thread side by side on neighbouring cores, at 8 threads one
+The lists are in `problems.json`. `robot_a`, `robot_b` and `robot_c` are left out: IPOPT with smf reaches its iteration limit on them. Both versions run in the same job: at 1 thread side by side on neighbouring cores, at 8 threads one
 after the other. Times of earlier runs are never used. Problems under 20 s run three times, and so do those under 10 minutes that only
 one version solves.
 

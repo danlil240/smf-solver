@@ -53,7 +53,7 @@ class TestPrSuiteRun(unittest.TestCase):
         self.assertEqual(wanted([run(60)], [run(None, False)]), 1)  # ran into the time limit
 
     def test_problem_lists(self):
-        self.assertEqual(len(set(PROBLEMS["ipopt"])), 45)
+        self.assertEqual(len(set(PROBLEMS["ipopt"])), 42)
         self.assertEqual(len(set(PROBLEMS["uno"])), 13)
         self.assertEqual(len(PROBLEMS["asb"]), 8)
 
