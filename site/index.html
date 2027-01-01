@@ -21,76 +21,94 @@
 <link rel="preload" href="archivo.woff2" as="font" type="font/woff2" crossorigin>
 <style>
 @font-face { font-family: Archivo; src: url(archivo.woff2) format("woff2"); font-weight: 100 900; font-stretch: 62% 125%; font-display: swap; }
-:root { color-scheme: dark; --ground: #143b30; --deep: #0d2b23; --ink: #f0f9e8; --soft: #bcd3c3; --line: #3d6a59; --route: #ff5a36; --water: #8ecdea; }
+:root {
+  color-scheme: dark;
+  --ground: #143b30; --deep: #0d2b23; --ink: #f0f9e8; --soft: #bcd3c3; --line: #3d6a59; --route: #ff5a36; --water: #8ecdea;
+  /* The content is at most 2500px wide; --in is the room for the route on its left. */
+  --side: max(18px, 4vw, (100vw - 2500px) / 2);
+  --in: clamp(30px, 3.4vw, 76px);
+  --gap: clamp(36px, 4vw, 96px);
+}
 *, *::before, *::after { box-sizing: border-box; min-width: 0; }
-html { -webkit-text-size-adjust: 100%; }
-body { margin: 0; background: var(--ground); color: var(--ink); font: 17px/1.6 Archivo, "Helvetica Neue", Arial, sans-serif; }
+/* The text grows a little on large screens: 17px up to 1450, 23px at 3440. All sizes below are in rem. */
+html { font-size: clamp(1.0625em, .79em + .3vw, 1.45em); -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 1rem/1.6 Archivo, "Helvetica Neue", Arial, sans-serif; overflow-x: clip; }
 a { color: inherit; text-decoration-color: var(--water); text-underline-offset: 4px; }
 a:hover { color: var(--water); }
 :focus-visible { outline: 3px solid var(--water); outline-offset: 3px; border-radius: 3px; }
-h1, h2, h3, p, pre, ul, figure { margin: 0; }
-h1 { font-size: clamp(32px, 4.6vw, 54px); font-weight: 700; line-height: 1.06; letter-spacing: -.015em; text-wrap: balance; }
-h2 { font-size: clamp(25px, 3vw, 34px); font-weight: 700; line-height: 1.15; text-wrap: balance; }
-h3 { font-size: 20px; font-weight: 650; line-height: 1.3; }
-p, li { max-width: 68ch; }
-code, pre { font-family: ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; font-size: .88em; }
-pre { overflow-x: auto; padding: 16px 18px; background: var(--deep); border-radius: 8px; line-height: 1.55; }
-pre code { font-size: 14.5px; }
+h1, h2, h3, p, pre, ul { margin: 0; }
+h1 { font-size: clamp(1.9rem, 1.3rem + 1.5vw, 3.5rem); font-weight: 700; line-height: 1.06; letter-spacing: -.015em; text-wrap: balance; }
+h2 { font-size: clamp(1.5rem, 1.25rem + .6vw, 2.1rem); font-weight: 700; line-height: 1.15; text-wrap: balance; }
+h3 { font-size: 1.18rem; font-weight: 650; line-height: 1.3; }
+p, li { max-width: 66ch; }
+code, pre { font-family: ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; font-size: .88rem; }
+pre { overflow-x: auto; padding: 1em 1.1em; background: var(--deep); border-radius: 8px; line-height: 1.55; }
+pre code { font-size: .82rem; }
 .wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 p code, li code { overflow-wrap: anywhere; }
 
-header { position: relative; }
-header img { display: block; width: 100%; height: min(42.7vw, 56vh); object-fit: cover; object-position: 50% 100%; }
-nav { display: flex; flex-wrap: wrap; gap: 4px 26px; padding: 12px max(5vw, 18px); background: var(--deep); font-weight: 550; }
-nav a { padding: 8px 0; text-decoration: none; }
+nav { display: flex; flex-wrap: wrap; gap: 0 1.5rem; padding: .6rem var(--side); background: var(--deep); font-weight: 550; }
+nav a { padding: .5rem 0; text-decoration: none; }
 nav a:first-child { margin-right: auto; font-weight: 750; }
 
 /* The route of the poster goes on down the page, with a stop at each heading. */
-main { padding: 0 max(5vw, 18px); }
-section { position: relative; max-width: 1080px; margin: 0 auto; padding: 0 0 clamp(48px, 6vw, 76px) clamp(30px, 5vw, 64px); display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
-section::before { content: ""; position: absolute; left: 8px; top: 0; bottom: 0; width: 5px; background: var(--route); }
-section::after { content: ""; position: absolute; left: -3px; top: .3em; width: 27px; height: 27px; border: 6px solid var(--route); border-radius: 50%; background: #fff; }
-section:first-child { padding-top: clamp(20px, 3vw, 36px); }
-section:first-child::after { top: calc(clamp(20px, 3vw, 36px) + .75em); }
-section:last-child { padding-bottom: 72px; }
-section:last-child::before { bottom: auto; height: 20px; }
-section:last-child::after { left: -5px; top: .2em; width: 31px; height: 31px; border-color: #fff; background: var(--route); }
-.lead { font-size: clamp(18px, 1.7vw, 21px); line-height: 1.5; color: var(--soft); }
-.soft { color: var(--soft); font-size: 15.5px; }
-.install { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; }
-.install pre { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 8px 8px 8px 20px; }
-.install pre code { flex: none; font-size: 18px; }
-button { min-height: 44px; min-width: 84px; padding: 0 16px; border: 0; border-radius: 6px; background: var(--water); color: #0d2b23; font: 650 16px Archivo, Arial, sans-serif; cursor: pointer; }
+section { position: relative; padding: 0 var(--side) clamp(48px, 5vw, 104px) calc(var(--side) + var(--in)); }
+section::before { content: ""; position: absolute; left: var(--side); top: 0; bottom: 0; width: 5px; background: var(--route); }
+#start::before { bottom: auto; height: 20px; }
+h1, h2 { position: relative; }
+h1::before, h2::before { content: ""; position: absolute; left: calc(2.5px - var(--in)); top: .58em; width: 27px; height: 27px; translate: -50% -50%; border: 6px solid var(--route); border-radius: 50%; background: #fff; }
+#start h2::before { width: 31px; height: 31px; border-color: #fff; background: var(--route); }
+.say, .show { display: grid; gap: 1.15rem; align-content: start; grid-template-columns: minmax(0, 1fr); }
+.show { margin-top: 1.5rem; }
+
+.hero img { display: block; width: 100%; height: auto; }
+.hero section { padding-top: clamp(20px, 3vw, 36px); }
+.lead { font-size: 1.16rem; line-height: 1.5; color: var(--soft); max-width: 56ch; }
+.soft { color: var(--soft); font-size: .91rem; }
+.install { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem 1.4rem; }
+.install pre { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 1.05rem; padding: 8px 8px 8px 1.15rem; }
+.install pre code { flex: none; font-size: 1.05rem; }
+button { min-height: 44px; min-width: 5em; padding: 0 1em; border: 0; border-radius: 6px; background: var(--water); color: #0d2b23; font: 650 .94rem Archivo, Arial, sans-serif; cursor: pointer; }
 button:hover { background: #b5e0f4; }
 
 /* Fixed columns, so that the bars of both have the same scale. */
 table { width: 100%; table-layout: fixed; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-caption { text-align: left; padding-bottom: 12px; color: var(--soft); }
-th, td { text-align: left; padding: 7px 20px 7px 0; font-weight: 400; }
-thead th { color: var(--soft); font-size: 15px; border-bottom: 1px solid var(--line); }
-thead th:first-child { width: 10.4em; }
-.bar { display: flex; align-items: center; gap: 9px; }
-.bar::before { content: ""; flex: none; width: calc((100% - 2.4em) * var(--x) / 5.3); height: 18px; border-radius: 0 4px 4px 0; background: #7fa392; }
+caption { text-align: left; padding-bottom: .7rem; color: var(--soft); }
+th, td { text-align: left; padding: .42rem 1.2rem .42rem 0; font-weight: 400; }
+thead th { color: var(--soft); font-size: .9rem; border-bottom: 1px solid var(--line); }
+thead th:first-child { width: 10.4rem; }
+.bar { display: flex; align-items: center; gap: .55em; }
+.bar::before { content: ""; flex: none; width: calc((100% - 2.4em) * var(--x) / 5.3); height: 1.05rem; border-radius: 0 4px 4px 0; background: #7fa392; }
 .smf .bar::before { background: var(--water); }
-.smf { font-weight: 700; } .smf th { font-weight: 700; }
+.smf, .smf th { font-weight: 700; }
 
-.ways { display: grid; gap: 30px 36px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.ways > div { display: grid; gap: 12px; align-content: start; }
-ul { padding-left: 1.15em; display: grid; gap: 8px; }
+.ways { gap: 1.8rem 2.1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr)); }
+.ways > div { display: grid; gap: .7rem; align-content: start; }
+ul { padding-left: 1.15em; display: grid; gap: .6rem; }
 li::marker { color: var(--route); }
-footer { padding: 26px max(5vw, 18px); background: var(--deep); color: var(--soft); font-size: 15.5px; }
-footer p { max-width: 1080px; margin: 0 auto; }
+footer { padding: 1.5rem var(--side); background: var(--deep); color: var(--soft); font-size: .91rem; }
+footer p { max-width: none; }
+
+/* Wide: words on the left, what they are about on the right. The whole map is always visible. */
+@media (min-width: 1100px) {
+  main { --words: calc((100vw - 2 * var(--side) - var(--in) - var(--gap)) * .4); }
+  section { display: grid; grid-template-columns: var(--words) minmax(0, 1fr); column-gap: var(--gap); }
+  .show { margin-top: .3rem; }
+  .hero { display: grid; grid-template-columns: calc(var(--side) + var(--in) + var(--words) + var(--gap)) minmax(0, 1fr); margin-bottom: clamp(28px, 3vw, 64px); }
+  .hero img { order: 2; align-self: start; mask-image: linear-gradient(90deg, transparent, #000 5%); }
+  .hero section { display: grid; grid-template-columns: var(--words); align-content: center; padding-right: 0; padding-bottom: clamp(20px, 3vw, 36px); }
+  .hero section::before { bottom: calc(-1 * clamp(28px, 3vw, 64px)); }
+  .hero h1 { font-size: clamp(2.1rem, .9rem + 1.9vw, 3.5rem); }
+}
 @media (max-width: 760px) {
-  .ways { grid-template-columns: minmax(0, 1fr); }
-  nav { gap: 0 20px; }
   th, td { padding-right: 8px; }
   thead th:first-child { width: 7em; }
   .install pre { padding-left: 14px; gap: 8px 12px; }
   .install pre code { font-size: 15px; }
   button { min-width: 72px; padding: 0 10px; }
-  section::before { left: 6px; width: 4px; }
-  section::after { left: -2px; width: 20px; height: 20px; border-width: 5px; }
-  section:last-child::after { left: -4px; width: 24px; height: 24px; }
+  section::before { width: 4px; }
+  h1::before, h2::before { left: calc(2px - var(--in)); width: 20px; height: 20px; border-width: 5px; }
+  #start h2::before { width: 24px; height: 24px; }
 }
 </style>
 </head>
@@ -101,21 +119,27 @@ footer p { max-width: 1080px; margin: 0 auto; }
   <a href="https://github.com/danlil240/smf-solver">GitHub</a>
   <a href="https://pypi.org/project/smf-solver/">PyPI</a>
 </nav>
-<header id="top">
-  <img src="hero.webp" width="1760" height="752" fetchpriority="high" alt="A green contour map with the letters smf as a blue lake at the bottom of the valley. An orange route, a real IPOPT run, leads from Initial Guess in the mountains down into the lake.">
-</header>
 <main>
+  <div class="hero" id="top">
+  <img src="hero.webp" width="1760" height="752" fetchpriority="high" alt="A green contour map with the letters smf as a blue lake at the bottom of the valley. An orange route, a real IPOPT run, leads from Initial Guess in the mountains down into the lake.">
   <section>
+  <div class="say">
     <h1>A free sparse linear solver that makes IPOPT faster</h1>
     <p class="lead">IPOPT spends much of its time solving linear systems. smf takes over that part from MUMPS, in the IPOPT you already have in CasADi, cyipopt or JuMP. Your model stays as it is, and you need no HSL licence.</p>
     <div class="install">
       <pre><code id="pip">pip install smf-solver</code><button type="button" id="copy" hidden>Copy</button></pre>
       <span class="soft">MIT licence. Linux, macOS and Windows.</span>
     </div>
+  </div>
   </section>
+  </div>
 
   <section id="speed">
+    <div class="say">
     <h2>With MUMPS, IPOPT takes 2.6 times as long</h2>
+    <p>How much you gain depends on your problem: the more of IPOPT's time goes into the linear solver, the larger the gain. On small problems the gain is smaller, and under 1,000 unknowns another solver, often MA27, can be a little faster. <a href="https://github.com/danlil240/smf-solver#where-smf-is-slower">Where smf is slower</a></p>
+    </div>
+    <div class="show">
     <table>
       <caption>Average time of a whole IPOPT run, relative to smf with the same number of threads. Shorter is better.</caption>
       <thead><tr><th scope="col">Linear solver</th><th scope="col">1 thread</th><th scope="col">8 threads</th></tr></thead>
@@ -130,12 +154,16 @@ footer p { max-width: 1080px; margin: 0 auto; }
       </tbody>
     </table>
     <p class="soft">Our own runs of 45 problems from Mittelmann's AMPL-NLP benchmark on a <span style="white-space: nowrap">Core i9-12900K</span>, shortly before release 0.3.7. Each number is a geometric mean over the problems that both solvers solve. One problem is extreme for MUMPS; without it, its numbers are 2.2 and 2.8. <a href="https://github.com/danlil240/smf-solver/blob/main/docs/performance/2027-01-01-ipopt-all-solvers.md">All results and the setup</a></p>
-    <p>How much you gain depends on your problem: the more of IPOPT's time goes into the linear solver, the larger the gain. On small problems the gain is smaller, and under 1,000 unknowns another solver, often MA27, can be a little faster. <a href="https://github.com/danlil240/smf-solver#where-smf-is-slower">Where smf is slower</a></p>
+    </div>
   </section>
 
   <section id="use">
+    <div class="say">
     <h2>Only the solver options change</h2>
-    <div class="ways">
+    <p>Your model stays the same. These are the options for each interface.</p>
+    <p>An IPOPT that was built with the complete HSL library cannot load smf this way. The <a href="https://github.com/danlil240/smf-solver/blob/main/docs/ipopt.md">IPOPT guide</a> says what to do instead, and how to check that smf is in use.</p>
+    </div>
+    <div class="show ways">
       <div>
         <h3>CasADi</h3>
         <pre><code>import casadi as ca
@@ -170,13 +198,14 @@ set_attribute(model, "hsllib",
         <pre class="wrap"><code>python -c "import smf_solver; print(smf_solver.ma97_plugin_path())"</code></pre>
       </div>
     </div>
-    <p>An IPOPT that was built with the complete HSL library cannot load smf this way. The <a href="https://github.com/danlil240/smf-solver/blob/main/docs/ipopt.md">IPOPT guide</a> says what to do instead, and how to check that smf is in use.</p>
   </section>
 
   <section id="alone">
+    <div class="say">
     <h2>It also works without IPOPT</h2>
     <p>smf solves any sparse linear system with a real symmetric matrix, positive definite or indefinite: finite elements, least squares, or your own interior-point or Newton method. It does not support complex numbers or unsymmetric matrices.</p>
-    <ul>
+    </div>
+    <ul class="show">
       <li><strong>Python:</strong> <code>smf_solver.solve(A, b)</code> takes a SciPy sparse matrix. It needs version 0.3.9 or later and <code>pip install "smf-solver[scipy]"</code>.</li>
       <li><strong>C++ and C:</strong> analyse once, then factor and solve again for each matrix with the same pattern. <a href="https://github.com/danlil240/smf-solver/blob/main/docs/building.md">Build from source</a></li>
       <li><strong>Many similar problems at once:</strong> <code>smf_solver.batch</code> is a complete nonlinear solver, made for robots that replan. <a href="https://github.com/danlil240/smf-solver/blob/main/docs/batch.md">Batch guide</a></li>
@@ -184,9 +213,18 @@ set_attribute(model, "hsllib",
   </section>
 
   <section id="start">
+    <div class="say">
     <h2>Try it on your own problem</h2>
     <p>The <a href="https://github.com/danlil240/smf-solver/blob/main/examples/drone.py">drone example</a> solves one trajectory with MUMPS and with smf, and prints both times on your machine. If smf fails, is slower than your current solver or gives a different result, please <a href="https://github.com/danlil240/smf-solver/issues">open an issue</a>. A matrix or a small model that shows it helps most.</p>
     <p><a href="https://github.com/danlil240/smf-solver#readme">Read the documentation on GitHub</a></p>
+    </div>
+    <div class="show">
+    <p class="soft">What the drone example printed on a cloud virtual machine with one thread:</p>
+    <pre><code>9006 variables, 26020 constraints
+MUMPS   13.52 s  83 iterations  objective 25.552628  Solve_Succeeded
+smf      8.97 s  83 iterations  objective 25.552628  Solve_Succeeded
+smf took 0.66 of the time</code></pre>
+    </div>
   </section>
 </main>
 <footer>
