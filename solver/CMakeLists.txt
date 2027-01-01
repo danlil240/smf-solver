@@ -27,6 +27,7 @@ set(_smf_default_use_mkl OFF)
 if(_smf_default_conda_lib AND EXISTS "${_smf_default_conda_lib}/include/mkl.h")
     set(_smf_default_use_mkl ON)
 endif()
+option(SMF_OPENMP_OLD_RUNTIMES "Clang builds: also run on LLVM and Intel OpenMP runtimes older than the compiler" OFF)
 option(SMF_USE_MKL             "Use Intel MKL instead of OpenBLAS"      ${_smf_default_use_mkl})
 option(SMF_USE_METIS           "Enable METIS 5 fill-reducing ordering"  ON)
 # ON: build the vendored METIS 5.2.1 + GKlib (third_party/, static, real
@@ -794,7 +795,8 @@ endif()
 
 # ---- C ABI shared library (libsmf_c + smf-solver.pc) --------------------
 if(SMF_BUILD_C_API)
-    add_library(smf_c SHARED src/smf_c.cpp)
+    add_library(smf_c SHARED src/smf_c.cpp
+        $<$<BOOL:${SMF_OPENMP_OLD_RUNTIMES}>:src/openmp_old_runtime.cpp>)
     target_link_libraries(smf_c PRIVATE $<BUILD_INTERFACE:smf>)
     target_include_directories(smf_c PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -995,7 +997,8 @@ install(FILES
 #   s_opts["linear_solver"] = "ma97";
 #   s_opts["hsllib"]        = "/usr/local/lib/libsmf_ma97.so";
 if(SMF_BUILD_MA97_PLUGIN)
-    add_library(smf_ma97 SHARED src/smf_ma97_plugin.cpp)
+    add_library(smf_ma97 SHARED src/smf_ma97_plugin.cpp
+        $<$<BOOL:${SMF_OPENMP_OLD_RUNTIMES}>:src/openmp_old_runtime.cpp>)
     target_link_libraries(smf_ma97 PRIVATE smf)
     target_include_directories(smf_ma97 PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)

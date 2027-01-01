@@ -61,7 +61,7 @@ LIBRARIES = [
         ["libquadmath-lgpl-2.1.txt", "libquadmath-sun.txt"],
     ),
     (
-        r"libomp",
+        r"lib(omp|iomp5md)",
         "LLVM OpenMP runtime",
         "Apache-2.0 WITH LLVM-exception",
         "https://github.com/llvm/llvm-project",

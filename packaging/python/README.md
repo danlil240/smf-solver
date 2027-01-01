@@ -68,6 +68,10 @@ for k, v in smf_solver.ipopt_options(native=True, num_threads=0).items():
 
 Set `SMF_NUM_THREADS` (or `OMP_NUM_THREADS`) to control thread count, and `SMF_PLUGIN_STATS=1` to confirm `smf` is serving factorizations.
 
+## Together with PyTorch and other packages that use OpenMP
+
+On Windows and macOS, versions up to 0.3.8 could end Python with `OMP: Error #15` in a conda environment, and on Windows also next to PyTorch, because the wheel loaded a second copy of the OpenMP runtime. Newer wheels share the copy that is already loaded. On Windows, import PyTorch before the first solve with smf: PyTorch cannot use the runtime in this wheel.
+
 ## Batches of similar problems (`smf_solver.batch`)
 
 `smf_batch` solves many nonlinear programs of one structure at once, one per SIMD lane: a robot's planner for many
