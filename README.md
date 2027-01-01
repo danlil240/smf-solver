@@ -58,7 +58,7 @@ smf took 0.66 of the time
 
 - **CasADi:** as above. Wheels cover Linux (x86-64 and ARM, glibc 2.17 or later), macOS 11 or later (Apple silicon and Intel), and Windows, for Python 3.9 and later.
 - **cyipopt:** install cyipopt from conda-forge and `smf-solver` with pip in the same environment, then pass each item of `smf_solver.ipopt_options(native=False)` to `add_option`. See [`packaging/python/`](packaging/python/).
-- **Julia (`JuMP` / `Ipopt.jl`, Julia ≥ 1.11, 18 platforms; the package can be a release behind):**
+- **Julia (`JuMP` / `Ipopt.jl`, Julia ≥ 1.11, 18 platforms; the package can be older than the one on PyPI):**
 
   ```julia
   import Pkg
@@ -77,7 +77,7 @@ An IPOPT that was built with the complete HSL library cannot load smf this way. 
 
 ## How it compares
 
-All times here are our own runs on a Core i9-12900K with Linux. Except for the hard matrices, they were measured shortly before release 0.3.7.
+All times here are our own runs on a Core i9-12900K. Except for the 78 hard matrices, they were measured on Linux, shortly before release 0.3.7.
 
 ### Inside IPOPT
 
@@ -114,7 +114,7 @@ This chart counts how often each solver is close to the fastest. A curve further
 
 The [write-up](docs/performance/2026-12-28-broad-comparison.md) has the 8-thread chart, the method and which matrices we tuned smf on.
 
-On 78 hard matrices, each with two pivoting settings, smf took 0.67 of the time of the fastest accurate other solver at 1 thread and 0.50 at 8 (version of 20 November 2026; we also use part of these matrices to tune smf). Accurate answers out of 144 runs at 1 thread: smf 139, MA57 117, MUMPS 105, MA97 103, MKL PARDISO 88. [docs/benchmarks.md](docs/benchmarks.md) has the details.
+On 78 hard matrices, each with two pivoting settings, smf took 0.67 of the time of the fastest accurate other solver at 1 thread and 0.50 at 8 (version of 20 November 2026 with Intel MKL; we also use part of these matrices to tune smf). Accurate answers out of 144 runs at 1 thread: smf 139, MA57 117, MUMPS 105, MA97 103, MKL PARDISO 88. [docs/benchmarks.md](docs/benchmarks.md) has the details.
 
 ### Where smf is slower
 
