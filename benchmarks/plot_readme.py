@@ -253,7 +253,7 @@ def draw_ipopt_solvers(data, theme, path):
         "Geometric means over the problems that both solve. MA57 and MA27 have no threads of their own.",
         f"One problem, dtoc2, is extreme for MUMPS. Without it MUMPS is at {factor(without[0])}× and "
         f"{factor(without[1])}×.",
-        "Problems that only smf of the two solves (1 / 8 threads): " + ", ".join(
+        "Problems that only smf of the two solves within 1 hour and 13 GB (1 / 8 threads): " + ", ".join(
             f"{SOLVERS[s]} {' / '.join(map(str, n))}" for s, n in missed.items()) + "."), theme, path)
 
 
