@@ -32,7 +32,7 @@ still count for the time.
 Matrices are judged by the same rules, with these differences. "Solves" means an accurate answer: normwise backward error at most 1e-10
 and, in `mat1` and `mat8`, componentwise at most 1e-8. The times are small, so rule 4 starts at a loss of 20 ms (`session1`: 0.1 s), and 10 ms
 are added to both times. One process runs at a time, the two versions in random order, three times; systems that take over 40 s run once.
-A system that would break a rule runs up to seven times before it counts. The report lists only the systems that stand out.
+A system over a limit runs up to seven times before it counts; then one outlier of each version is ignored. The report lists only the systems that stand out.
 
 `session1` is there because `mat1` cannot see everything: it runs one factorization per analysis with SuiteSparse's AMD, so it misses a worse
 ordering choice for many factorizations, or in the build without AMD.

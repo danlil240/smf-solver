@@ -42,12 +42,19 @@ def time_ratio(base, head, shift=DEFAULT_LIMITS_S[0]):
     return (th / iters + shift) / (tb + shift), iters
 
 
+def outside(base, head):
+    """Are the head's times above those of the base? From five runs each on, one outlier of each version is left out."""
+    b, h = (sorted(r["t"] / r["iters"] for r in x) for x in (base, head))
+    k = 1 if min(len(b), len(h)) >= 5 else 0
+    return h[k] > b[-1 - k]
+
+
 def differs(a, b, tol):
     return abs(a - b) > tol * max(1.0, abs(b))
 
 
-def score_runs(part, runs, tolerance, fails, rows):
-    """IPOPT, Uno and matrices: a few repeats of one start."""
+def score_runs(part, runs, tolerance, fails, rows, suspect=False):
+    """IPOPT, Uno and matrices: a few repeats of one start. suspect: report a slower problem also while its times overlap the base's."""
     shift, min_loss = limits_s(part)
     for name, arms in runs.items():
         base, head = arms["base"], arms["head"]
@@ -74,9 +81,8 @@ def score_runs(part, runs, tolerance, fails, rows):
             continue
         row["ratio"], row["iters"] = time_ratio(b, h, shift)
         row["tb"], row["th"] = (statistics.median(r["t"] for r in x) for x in (b, h))
-        outside = min(r["t"] / r["iters"] for r in h) > max(r["t"] / r["iters"] for r in b)
         loss = row["tb"] * (row["ratio"] - 1)
-        if row["ratio"] > PROBLEM_LIMIT and outside and loss > min_loss:
+        if row["ratio"] > PROBLEM_LIMIT and (suspect or outside(b, h)) and loss > min_loss:
             row["note"] += " SLOWER"
             fails.append(f"{part} {name}: {row['ratio']:.2f} of the time")
 

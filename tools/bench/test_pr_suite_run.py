@@ -87,6 +87,8 @@ class TestPrSuiteRun(unittest.TestCase):
         self.assertFalse(in_doubt("mat1", "p", dict(base=cell([1, 1, 1]), head=cell([1.05, 1.05, 1.05]))))
         self.assertTrue(in_doubt("mat1", "p", dict(base=cell([1, 1, 1]), head=cell([1.3, 1.3, 1.3]))))
         self.assertTrue(in_doubt("mat1", "p", dict(base=cell([1]), head=cell([1], ok=False))))
+        # one slow run of the base does not hide a slower head
+        self.assertTrue(in_doubt("mat8", "p", dict(base=cell([0.189, 0.132, 0.122]), head=cell([0.197, 0.186, 0.181]))))
 
 
 if __name__ == "__main__":

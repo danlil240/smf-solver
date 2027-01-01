@@ -98,9 +98,9 @@ def run_cell(run, cfg, cases, part, name, arm, rep):
 
 
 def in_doubt(part, name, runs):
-    """Does this cell break a rule with the runs so far?"""
+    """Does this cell break a rule with the runs so far, or could it with more runs?"""
     fails = []
-    score_runs(part, {name: runs}, {}, fails, [])
+    score_runs(part, {name: runs}, {}, fails, [], suspect=True)
     return bool(fails)
 
 

@@ -86,6 +86,18 @@ class TestPrSuiteScore(unittest.TestCase):
         self.check(run(0.4, 0.46, "session1"))       # extrapolated to 25 factorizations: 0.1 s does not count
         self.check(run(1.0, 1.5, "session1"), "p: 1.50 of the time")
 
+    def test_one_outlier_among_many_runs_decides_nothing(self):
+        names = ["p"] + [f"q{i}" for i in range(60)]
+        rest = [rec(a, 0.5, part="mat8", problem=n, iters=1) for n in names[1:] for a in ("base", "head")]
+
+        def run(base, head):
+            return verdict(rest + [rec(a, t, part="mat8", rep=i, iters=1) for a, l in (("base", base), ("head", head)) for i, t in enumerate(l)], "mat8", names)
+
+        quiet = [0.13, 0.12, 0.13, 0.12, 0.13, 0.12]
+        self.check(run([0.19] + quiet, [0.18] * 7), "p: 1.")
+        self.check(run([0.19, 0.19] + quiet[1:], [0.18] * 7))      # two of seven: scatter
+        self.check(run([0.19] + quiet[:2], [0.18] * 3))            # too few runs to call it an outlier
+
     def test_matrix_report_shows_what_stands_out(self):
         records = [rec(a, 0.5 * (2 if a == "head" and n == "bad" else 1), part="mat1", problem=n, iters=1) for n in ("bad", "fine") for a in ("base", "head")]
         text = render(verdict(records, "mat1", ("bad", "fine")))
