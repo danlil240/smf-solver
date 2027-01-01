@@ -2,7 +2,7 @@ schema_version: 1
 
 context:
   name: smf-solver
-  version: "0.3.8"
+  version: "0.3.9"
 
 package:
   name: ${{ name }}
@@ -10,7 +10,7 @@ package:
 
 source:
   url: https://github.com/danlil240/smf-solver/archive/refs/tags/v${{ version }}.tar.gz
-  sha256: 686eb478204d2f54df0d3c15d09909c21ccc2dd313bc7cb9ca395a30e334a961
+  sha256: d5701af5848ccd3fa4ac7b88d86be7b45cdd6b57c353a6e4e5ab8a117cd66e6b
 
 build:
   number: 0
