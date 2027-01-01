@@ -42,6 +42,10 @@ A caller that refines the solutions itself should turn the check off (`smf_set_s
 | C API | `smf_set_solve_check(analysis, 0);` before `smf_factor()`, or `SMF_SOLVE_FULL_UNCHECKED` for one `smf_solve()` |
 | Benchmark harness | `SMF_BENCH_SOLVE_CHECK=0` |
 
+## Threads in the C API
+
+`smf_analyse()` and everything made from its analysis run on one thread. `smf_analyse_threads(&csc, mtype, num_threads, &analysis)` sets the number of threads for the analysis, its factorizations and their solves. 0 is automatic: `SMF_NUM_THREADS`, else `OMP_NUM_THREADS`, else the number of performance cores. `mtype` is the `SMF_POSDEF` or `SMF_INDEF` that `smf_factor()` will get.
+
 ## Opt-in slack-pair elimination
 
 `Control::slack_elimination` (default `Off`) eliminates IPOPT's inequality slack/multiplier pairs as 2x2 blocks before the factorization and factors only the reduced matrix. It runs only at IPOPT's pivot thresholds (`pivot_u <= 1e-6`) with an automatic ordering. A factorization it cannot take, because the guard trips or because of static pivoting or a scale IPOPT keeps, uses the full matrix's own analysis, exactly as without it. Turn it on for trajectory planners and similar problems: many inequality constraints, most of them inactive, solved over hundreds of IPOPT iterations. On a truck-trailer planner (N = 200) it halves IPOPT's wall time, 13.6 s to 6.9 s. Leave it off for short factorization sequences and for problems whose reduced matrix factors no cheaper, such as PGLib AC-OPF, which runs 30-60% slower with it on.

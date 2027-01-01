@@ -92,7 +92,7 @@ jobs:
       - name: Verify wheel metadata, clean-env import, and CasADi HS071 solve
         run: |
           ls -lh dist/
-          python -m pip install --upgrade pip twine pytest casadi
+          python -m pip install --upgrade pip twine pytest casadi scipy
           twine check dist/*.whl
           python - <<'EOF'
           import glob, zipfile
@@ -115,7 +115,7 @@ jobs:
           python -m pip install --force-reinstall --no-deps dist/*.whl
           # A copy outside packaging/python, so that the tests import the installed wheel, not the source tree.
           cp -r packaging/python/tests wheel_tests
-          SMF_REQUIRE_BATCH=1 pytest -q -rs wheel_tests
+          SMF_REQUIRE_BATCH=1 SMF_REQUIRE_LINALG=1 pytest -q -rs wheel_tests
           python -c "from smf_solver import batch; assert '_libs' in batch.library_path(); print('smf_batch:', batch.instruction_set(), batch.native_lanes(), 'lanes')"
           SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
           import os, tomllib, casadi as ca, smf_solver
@@ -194,9 +194,9 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/io:ro" python:3.9 bash -euxo pipefail -c '
             cp -r /io/wheel_tests /tmp/tests
-            python -m pip install "$(ls /io/dist/*.whl)[batch]" pytest
+            python -m pip install "$(ls /io/dist/*.whl)[batch,scipy]" pytest
             cd /tmp
-            SMF_REQUIRE_BATCH=1 python -m pytest -q -rs tests
+            SMF_REQUIRE_BATCH=1 SMF_REQUIRE_LINALG=1 python -m pytest -q -rs tests
           '
 
       # On glibc 2.17 itself, with GCC 10 for the blocks that smf_solver.batch compiles.
@@ -207,9 +207,9 @@ jobs:
             cp -r /io/wheel_tests /tmp/tests
             /opt/python/cp312-cp312/bin/python -m venv /tmp/venv
             # The newest NumPy with a wheel for this glibc, not the source of a newer one.
-            /tmp/venv/bin/python -m pip install --only-binary :all: "$(ls /io/dist/*.whl)[batch]" pytest
+            /tmp/venv/bin/python -m pip install --only-binary :all: "$(ls /io/dist/*.whl)[batch,scipy]" pytest
             cd /tmp
-            SMF_REQUIRE_BATCH=1 venv/bin/python -m pytest -q -rs tests
+            SMF_REQUIRE_BATCH=1 SMF_REQUIRE_LINALG=1 venv/bin/python -m pytest -q -rs tests
           '
 
       - uses: actions/upload-artifact@v4
@@ -306,7 +306,7 @@ jobs:
       - name: Verify wheel metadata, clean-env import, and CasADi HS071 solve
         run: |
           ls -lh dist/
-          python -m pip install --upgrade pip twine pytest casadi
+          python -m pip install --upgrade pip twine pytest casadi scipy
           twine check dist/*.whl
           python - <<'EOF'
           import glob, zipfile
@@ -327,7 +327,7 @@ jobs:
           python -m pip install --force-reinstall --no-deps dist/*.whl
           # A copy outside packaging/python, so that the tests import the installed wheel, not the source tree.
           cp -r packaging/python/tests wheel_tests
-          SMF_REQUIRE_BATCH=1 pytest -q -rs wheel_tests
+          SMF_REQUIRE_BATCH=1 SMF_REQUIRE_LINALG=1 pytest -q -rs wheel_tests
           python -c "from smf_solver import batch; assert '_libs' in batch.library_path(); print('smf_batch:', batch.instruction_set(), batch.native_lanes(), 'lanes')"
           SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
           import os, tomllib, casadi as ca, smf_solver
@@ -483,7 +483,7 @@ jobs:
       - name: Verify wheel metadata, clean-env import, and CasADi HS071 solve
         run: |
           ls -lh dist/
-          python -m pip install --upgrade pip twine pytest casadi
+          python -m pip install --upgrade pip twine pytest casadi scipy
           twine check dist/*.whl
           python - <<'EOF'
           import glob, zipfile
@@ -504,7 +504,7 @@ jobs:
           python -m pip install --force-reinstall --no-deps dist/*.whl
           # A copy outside packaging/python, so that the tests import the installed wheel, not the source tree.
           cp -r packaging/python/tests wheel_tests
-          SMF_REQUIRE_BATCH=1 pytest -q -rs wheel_tests
+          SMF_REQUIRE_BATCH=1 SMF_REQUIRE_LINALG=1 pytest -q -rs wheel_tests
           python -c "from smf_solver import batch; assert '_libs' in batch.library_path(); print('smf_batch:', batch.instruction_set(), batch.native_lanes(), 'lanes')"
           SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
           import os, tomllib, casadi as ca, smf_solver
@@ -576,7 +576,7 @@ jobs:
       - name: Install the wheel and load its libraries
         run: |
           arch -x86_64 python -c "import platform; assert platform.machine() == 'x86_64', platform.machine()"
-          arch -x86_64 python -m pip install --only-binary :all: "$(ls dist/*.whl)[batch]" pytest
+          arch -x86_64 python -m pip install --only-binary :all: "$(ls dist/*.whl)[batch,scipy]" pytest
           cp -r packaging/python/tests "$RUNNER_TEMP/wheel_tests"
           cd "$RUNNER_TEMP"
           arch -x86_64 python -c "
@@ -590,7 +590,7 @@ jobs:
           cd "$RUNNER_TEMP"
           libs=$(arch -x86_64 python -c "import os, smf_solver; print(os.path.dirname(smf_solver.c_library_path()))")
           for lib in "$libs"/*.dylib; do lipo "$lib" -thin x86_64 -output "$lib"; lipo -info "$lib"; done
-          SMF_REQUIRE_BATCH=1 arch -x86_64 python -m pytest -q -rs wheel_tests
+          SMF_REQUIRE_BATCH=1 SMF_REQUIRE_LINALG=1 arch -x86_64 python -m pytest -q -rs wheel_tests
           SMF_PLUGIN_STATS=1 arch -x86_64 python - <<'EOF' 2> smf_stats.log
           import casadi as ca, smf_solver
           x = ca.SX.sym("x", 200)
@@ -678,7 +678,7 @@ jobs:
         shell: bash
         run: |
           ls -lh dist/
-          python -m pip install --upgrade pip twine pytest casadi
+          python -m pip install --upgrade pip twine pytest casadi scipy
           twine check dist/*.whl
           python - <<'EOF'
           import glob, zipfile
@@ -700,7 +700,7 @@ jobs:
           python -m pip install --force-reinstall --no-deps dist/*.whl
           # A copy outside packaging/python, so that the tests import the installed wheel, not the source tree.
           cp -r packaging/python/tests wheel_tests
-          SMF_REQUIRE_BATCH=1 pytest -q -rs wheel_tests
+          SMF_REQUIRE_BATCH=1 SMF_REQUIRE_LINALG=1 pytest -q -rs wheel_tests
           python -c "from smf_solver import batch; assert '_libs' in batch.library_path(); print('smf_batch:', batch.instruction_set(), batch.native_lanes(), 'lanes')"
           SMF_PLUGIN_STATS=1 python - <<'EOF' 2> smf_stats.log
           import os, tomllib, casadi as ca, smf_solver

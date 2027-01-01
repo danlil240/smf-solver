@@ -2,11 +2,13 @@
 
 Provides library discovery, ctypes metadata inspection, and ready-to-use
 option dictionaries for native IPOPT (linear_solver="smf"), cyipopt, and CasADi.
+solve() and factorize() solve sparse symmetric linear systems directly (smf_solver.linalg; they need SciPy).
 """
 
 from __future__ import annotations
 
 import ctypes
+import importlib
 import os
 import pathlib
 import sys
@@ -21,6 +23,12 @@ __all__ = [
     "ipopt_options",
     "casadi_options",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name in ("solve", "factorize", "Factor"):  # need NumPy and SciPy; imported when first used
+        return getattr(importlib.import_module(".linalg", __name__), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _lib_names(stem: str) -> list[str]:

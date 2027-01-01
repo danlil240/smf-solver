@@ -80,6 +80,7 @@ struct smf_analysis_s {
     std::size_t                        nnz;    ///< entries of the analysed matrix
     smf::Pivoting                      pivoting = smf::Pivoting::Threshold;
     bool                               check = true;  ///< smf_set_solve_check
+    int                                num_threads = 1;  ///< of the factorizations and solves
 };
 
 struct smf_factor_s {
@@ -114,7 +115,7 @@ static int map_error(smf::ErrorCode ec) noexcept {
  * Simple C API
  * ------------------------------------------------------------------------- */
 
-int smf_analyse(const smf_csc_t* csc, smf_analysis_t* out) {
+static int analyse(const smf_csc_t* csc, int mtype, int num_threads, smf_analysis_t* out) {
     if (!csc || !out) {
         return SMF_ERR_INVALID_ARG;
     }
@@ -135,7 +136,9 @@ int smf_analyse(const smf_csc_t* csc, smf_analysis_t* out) {
         A.values.assign(csc->values, csc->values + nnz);
 
         smf::Control ctrl;
-        ctrl.matrix_type = smf::MatrixType::RealSymmetricIndefinite;
+        ctrl.matrix_type = mtype == SMF_POSDEF ? smf::MatrixType::RealSymmetricPositiveDefinite
+                                               : smf::MatrixType::RealSymmetricIndefinite;
+        ctrl.num_threads = num_threads;
 
         smf::Info info;
         smf::Solver solver;
@@ -149,12 +152,24 @@ int smf_analyse(const smf_csc_t* csc, smf_analysis_t* out) {
         h->keep = std::move(keep);
         h->n    = csc->n;
         h->nnz  = static_cast<std::size_t>(nnz);
+        h->num_threads = num_threads;
 
         *out = h;
         return SMF_OK;
     } catch (...) {
         return SMF_ERR_INTERNAL;
     }
+}
+
+int smf_analyse(const smf_csc_t* csc, smf_analysis_t* out) {
+    return analyse(csc, SMF_INDEF, 1, out);
+}
+
+int smf_analyse_threads(const smf_csc_t* csc, int mtype, int num_threads, smf_analysis_t* out) {
+    if ((mtype != SMF_POSDEF && mtype != SMF_INDEF) || num_threads < 0) {
+        return SMF_ERR_INVALID_ARG;
+    }
+    return analyse(csc, mtype, num_threads > 0 ? num_threads : smf::plugin_num_threads(), out);
 }
 
 int smf_set_pivoting(smf_analysis_t analysis, int pivoting) {
@@ -200,6 +215,7 @@ int smf_factor(smf_analysis_t analysis,
             ctrl.matrix_type = smf::MatrixType::RealSymmetricIndefinite;
             ctrl.pivoting = analysis->pivoting;
         }
+        ctrl.num_threads = analysis->num_threads;
 
         smf::Info info;
         smf::Solver solver;
@@ -286,6 +302,7 @@ int smf_solve(smf_analysis_t analysis,
 
     try {
         smf::Control ctrl;
+        ctrl.num_threads = analysis->num_threads;
         smf::Info    info;
         smf::Solver  solver;
 

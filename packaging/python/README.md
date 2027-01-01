@@ -68,6 +68,40 @@ for k, v in smf_solver.ipopt_options(native=True, num_threads=0).items():
 
 Set `SMF_NUM_THREADS` (or `OMP_NUM_THREADS`) to control thread count, and `SMF_PLUGIN_STATS=1` to confirm `smf` is serving factorizations.
 
+## Solving `A x = b` directly
+
+`smf_solver.solve` solves a sparse symmetric system, positive definite or indefinite, from any `scipy.sparse` matrix:
+
+```bash
+pip install "smf-solver[scipy]"
+```
+
+```python
+import numpy as np
+import scipy.sparse as sp
+import smf_solver
+
+n = 1000
+A = sp.diags([-np.ones(n - 1), 2.1 * np.ones(n), -np.ones(n - 1)], [-1, 0, 1]).tocsc()
+b = np.ones(n)
+
+x = smf_solver.solve(A, b)       # b may have several columns
+
+f = smf_solver.factorize(A)      # keep the factorization for more right-hand sides
+x1, x2 = f.solve(b), f.solve(2 * b)
+f.refactor(3 * A)                # new values, the same pattern: skips the analysis
+x3 = f.solve(b)
+print(f.inertia)                 # numbers of positive, negative and zero eigenvalues
+```
+
+- `posdef=True` uses Cholesky, for a positive definite matrix. Any other matrix is then an error.
+- `A` holds both triangles, and a matrix that is not symmetric is an error. If yours holds one triangle, pass `triangle="lower"` or `triangle="upper"`.
+- `num_threads=0`, the default, takes `SMF_NUM_THREADS`, `OMP_NUM_THREADS` or the performance cores.
+- A singular matrix raises `numpy.linalg.LinAlgError`. One that is singular only up to rounding may pass, with a very large solution.
+- Each solution is checked against `A` and refined when it is not accurate.
+
+Complex and unsymmetric matrices are not supported.
+
 ## Together with PyTorch and other packages that use OpenMP
 
 On Windows and macOS, versions up to 0.3.8 could end Python with `OMP: Error #15` in a conda environment, and on Windows also next to PyTorch, because the wheel loaded a second copy of the OpenMP runtime. Newer wheels share the copy that is already loaded. On Windows, import PyTorch before the first solve with smf: PyTorch cannot use the runtime in this wheel.
