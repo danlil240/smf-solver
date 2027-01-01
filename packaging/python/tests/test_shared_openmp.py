@@ -11,8 +11,7 @@ import os
 import pathlib
 import subprocess
 import sys
-
-import pytest
+import unittest
 
 REQUIRED = os.environ.get("SMF_REQUIRE_SHARED_OPENMP")
 CONDA = (pathlib.Path(sys.prefix) / "conda-meta").is_dir()
@@ -52,23 +51,30 @@ LOAD_SMF = "import ctypes, smf_solver; smf_solver.ipopt_options(native=False); c
 TORCH = "import torch; a = torch.rand(1500, 1500); a @ a\n"
 
 
-def _run(code: str) -> None:
-    env = {k: v for k, v in os.environ.items() if k != "KMP_DUPLICATE_LIB_OK"}
-    r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=300)
-    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+class SharedOpenMPTest(unittest.TestCase):
+    def run_code(self, code: str) -> None:
+        env = {k: v for k, v in os.environ.items() if k != "KMP_DUPLICATE_LIB_OK"}
+        # Not in packaging/python, where smf_solver is the source folder without the libraries.
+        r = subprocess.run([sys.executable, "-c", code], env=env, cwd=pathlib.Path(__file__).resolve().parent,
+                           capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+
+    @unittest.skipUnless(REQUIRED == "conda" or CONDA and _installed("cyipopt", "numpy"),
+                         "needs a conda environment with cyipopt")
+    def test_conda(self) -> None:
+        for first, code in {"ipopt": SMF_IN_CYIPOPT + NUMPY, "numpy": NUMPY + SMF_IN_CYIPOPT,
+                            "smf": LOAD_SMF + NUMPY + SMF_IN_CYIPOPT}.items():
+            with self.subTest(loaded_first=first):
+                self.run_code(code)
+
+    @unittest.skipUnless(REQUIRED == "torch" or sys.platform == "win32" and _installed("torch", "casadi"),
+                         "needs PyTorch and CasADi on Windows")
+    def test_torch(self) -> None:
+        # PyTorch has to load its own runtime first: its libraries use functions that LLVM's runtime does not have.
+        for imported_first, code in {"torch": "", "smf_solver": "import smf_solver\n"}.items():
+            with self.subTest(imported_first=imported_first):
+                self.run_code(code + TORCH + SMF_IN_CASADI + TORCH)
 
 
-@pytest.mark.skipif(REQUIRED != "conda" and not (CONDA and _installed("cyipopt", "numpy")),
-                    reason="needs a conda environment with cyipopt")
-@pytest.mark.parametrize("code", [SMF_IN_CYIPOPT + NUMPY, NUMPY + SMF_IN_CYIPOPT, LOAD_SMF + NUMPY + SMF_IN_CYIPOPT],
-                         ids=["ipopt first", "numpy first", "smf first"])
-def test_conda(code: str) -> None:
-    _run(code)
-
-
-@pytest.mark.skipif(REQUIRED != "torch" and not (sys.platform == "win32" and _installed("torch", "casadi")),
-                    reason="needs PyTorch and CasADi on Windows")
-@pytest.mark.parametrize("first", ["", "import smf_solver\n"], ids=["torch first", "smf imported first"])
-def test_torch(first: str) -> None:
-    # PyTorch has to load its own runtime first: its libraries use functions that LLVM's runtime does not have.
-    _run(first + TORCH + SMF_IN_CASADI + TORCH)
+if __name__ == "__main__":
+    unittest.main()
