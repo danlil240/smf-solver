@@ -7,12 +7,14 @@
 #include "smf/etree.hpp"
 #include "smf/ldlt_kernel.hpp"
 #include "smf/ordering.hpp"
+#include "smf/ordering_metis.hpp"
 #include "smf/ordering_parallel_nd.hpp"
 #include "smf/scalar_ldlt.hpp"
 #include "smf/scaling_matching.hpp"
 #include "smf/solver.hpp"
 #include "smf/supernode.hpp"
 #include "smf/sym_graph.hpp"
+#include "parallel/thread_plan.hpp"
 #include "prefault.hpp"
 #include <algorithm>
 #include <atomic>
@@ -21,6 +23,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -125,6 +128,68 @@ namespace smf
     // the worst loses 5% in total; at 5 the worst loses 16%, at 25 (the IPOPT
     // plugin's value) 20 lose, up to 58%.
     static constexpr int kKeepDenseRowsRefactors = 4;
+    // Control::weigh_blocked_pivots: the share of blocked columns in n.
+    // Measured with 1 thread on 77 matrices that adopted the matching ordering
+    // and whose METIS ordering was factored too. Up to 0.17 (METIS) METIS's
+    // factor was the faster one in all 22 whose predicted flops were at most
+    // 0.7 of the matching's; from 0.23 on it was slower in 9 of 15, also at
+    // 0.25 of the flops (ncvxqp1). AMD's share tells the two groups apart as
+    // well, before METIS runs (at most 0.20 and at least 0.25).
+    static constexpr double kMetisMaxBlockedShare = 0.2;
+    static constexpr double kAmdMaxBlockedShareForMetis = 0.225;
+    static constexpr double kMetisOverMatchingFlops = 0.75;
+    // METIS on the whole graph is tried after the nested dissection where that
+    // one leaves this many flops per row in the expected factorizations. It
+    // takes 4 to 6 us per row more and saved up to 22% of the flops, at most
+    // 13% on the matrices below.
+    static constexpr double kSecondMetisFlopsPerRow = 2.5e6;
+    // Below this share of AMD's there are no delays for a matching to prevent.
+    static constexpr double kNoTrialBlockedShare = 0.005;
+    // From this one on the trial runs in spite of the gate: qp_CONT-050, -100
+    // and -101 (0.44-0.48) factor 4 times as fast. At 0.40 and below the
+    // matching ordering loses (mario001/002, darcy003, stokes64).
+    static constexpr double kForceTrialBlockedShare = 0.42;
+    static constexpr Int kForceTrialMinN = 1000;
+    // The matching ordering's flops limit (kMatchingFlopsRatio) at these two
+    // ends. With no blocked columns the extra flops buy nothing: of 38 such
+    // matrices the 3 it speeds up by more than 11% with at least AMD's flops
+    // need up to 1.14 of them, and an optimal control problem's (1.39)
+    // delays pivots later on. With AMD blocking nearly every second column,
+    // the delays multiply its predicted flops: at 2.2 and 2.6 times these the
+    // matching ordering was the faster (4 and 2 times), at 4.5 the slower one.
+    static constexpr double kUnblockedMatchingFlopsRatio = 1.25;
+    static constexpr double kBlockedMatchingFlopsRatio = 3.0;
+
+    // Dissection for the threads (step 6): at more than one thread an
+    // AMD or matching tree that is one long path of fronts is compared with
+    // nested dissection by tree_costs (thread_plan.hpp), not by flops.
+    // Measured at 2, 4, 8 and 16 threads on about 140 matrices, analysis and
+    // 25 factorizations with 2 solves each. A tree is such a path when its
+    // planned speed-up is below kPathSpeedup: trajectory and collocation
+    // problems have 1.0 to 1.31. Of the next four, at 1.44 to 1.56, three get
+    // slower (1.21 to 1.36 of the time); from 2 on most do.
+    static constexpr double kPathSpeedup = 4.0 / 3.0;
+    // No dissection unless perfectly parallel work would halve the cost:
+    // at 2 threads the delays and flops it adds eat the gain.
+    static constexpr double kPathMinGain = 2.0;
+    // The dissection's own cost per row and adjacency entry, in f^2 p: 50 to
+    // 120 ns at 4 to 16 threads.
+    static constexpr double kDissectionCostPerEntry = 1750.0;
+    // expected_refactors steps must be able to save this many times that cost.
+    // Many interior point runs are shorter, and at 1.4 to 2.9 times some
+    // problems lost (cops_catmix_800 1.16) or took other steps in IPOPT
+    // (clnlbeam: about 500 or about 2500 iterations instead of 574).
+    static constexpr double kDissectionMinRepay = 3.0;
+    // It replaces the ordering at up to this share of its predicted cost.
+    static constexpr double kDissectionMaxCost = 0.75;
+    // No dissection where more than this share of the columns lacks a usable
+    // diagonal. The problems it speeds up have 0 to 0.445. At 0.5 it delayed
+    // half of marine_1600's pivots (0.06 before), and IPOPT took 13 to 21
+    // iterations on it instead of always 13.
+    static constexpr double kDissectionMaxNoPivotShare = 0.47;
+    // One factorization comes with about two solves, and an entry of a solve
+    // (p f) takes about 25 times as long as a unit of f^2 p.
+    static constexpr double kSolvesInFrontWork = 50.0;
     // Widest band the identity ordering is considered for (step 2).
     static constexpr Int kIdentityMaxBandwidth = 64;
 
@@ -965,7 +1030,8 @@ namespace smf
             }
             if (!matching_ordered && amd_backend)
                 amd_ordered = amd_order_adjacency(n, xadj, adj, perm.data(), amd_work,
-                                                  control.expected_refactors < kKeepDenseRowsRefactors
+                                                  control.expected_refactors < kKeepDenseRowsRefactors ||
+                                                          control.weigh_blocked_pivots
                                                       ? AmdDenseRows::WholeMatrix
                                                       : AmdDenseRows::BySize);
             if (!matching_ordered && !amd_ordered)
@@ -1036,20 +1102,159 @@ namespace smf
         Int depth0 = symbolic_counts(perm.data(), sym0);
         lap(phases.etree_counts);
 
+        // Control::weigh_blocked_pivots: columns without a usable diagonal,
+        // and the share of n that an ordering puts before all their
+        // neighbours (of the ordering last given to symbolic_counts: iperm_w).
+        const bool weigh_blocked =
+            control.weigh_blocked_pivots && amd_ordered && auto_order && n >= kForceTrialMinN &&
+            control.ordering == OrderingMethod::AutoParallel &&
+            control.matching_trigger == MatchingTrigger::Predicted &&
+            control.matrix_type == MatrixType::RealSymmetricIndefinite &&
+            C.values.size() == C.row_idx.size();
+        std::vector<std::uint8_t> no_pivot;
+        const auto find_no_pivot = [&] {
+            std::vector<double> col_max(sn_sz, 0.0), diag(sn_sz, 0.0);
+            for (Int j = 0; j < n; ++j)
+                for (Int p = C.col_ptr[static_cast<std::size_t>(j)]; p < C.col_ptr[static_cast<std::size_t>(j) + 1]; ++p)
+                {
+                    const auto i = static_cast<std::size_t>(C.row_idx[static_cast<std::size_t>(p)]);
+                    const auto js = static_cast<std::size_t>(j);
+                    const double a = std::abs(C.values[static_cast<std::size_t>(p)]);
+                    if (i == js)
+                    {
+                        diag[js] = a;
+                        continue;
+                    }
+                    col_max[i] = std::max(col_max[i], a);
+                    col_max[js] = std::max(col_max[js], a);
+                }
+            no_pivot.resize(sn_sz);
+            for (std::size_t j = 0; j < sn_sz; ++j)
+                no_pivot[j] = !(diag[j] > control.pivot_u * col_max[j]);
+        };
+        if (weigh_blocked)
+            find_no_pivot();
+        const auto blocked_share = [&] {
+            Int blocked = 0;
+            for (Int j = 0; j < n; ++j)
+            {
+                if (!no_pivot[static_cast<std::size_t>(j)] || xadj[j] == xadj[j + 1])
+                    continue;
+                bool first = true;
+                for (Int k = xadj[j]; k < xadj[j + 1] && first; ++k)
+                    first = iperm_w[adj[k]] > iperm_w[j];
+                blocked += first ? 1 : 0;
+            }
+            return static_cast<double>(blocked) / static_cast<double>(n);
+        };
+        const double amd_blocked = weigh_blocked ? blocked_share() : 0.0;
+        // METIS is worth its time for a factor of these predicted flops.
+        const auto pays_for_metis = [&](double flops) {
+            return kHaveMetis && n > 8192 &&
+                   flops * std::max(1, control.expected_refactors) >= kMetisFlopsPerRow * static_cast<double>(n);
+        };
+        const bool force_trial = weigh_blocked && amd_blocked >= kForceTrialBlockedShare;
+        // Both only where the gate is armed: without it the trial has already
+        // run at one thread.
+        const bool pointless_trial = gate_armed && weigh_blocked && amd_blocked < kNoTrialBlockedShare &&
+                                     pays_for_metis(factor_flops(sym0));
+        const bool metis_may_win = gate_armed && weigh_blocked && amd_blocked <= kAmdMaxBlockedShareForMetis &&
+                                   pays_for_metis(factor_flops(sym0));
+        const double matching_ratio = !weigh_blocked                       ? kMatchingFlopsRatio
+                                      : force_trial                        ? kBlockedMatchingFlopsRatio
+                                      : amd_blocked < kNoTrialBlockedShare ? kUnblockedMatchingFlopsRatio
+                                                                           : kMatchingFlopsRatio;
+        const double initial_reject_ratio =
+            std::max(kMatchingInitialRejectRatio, kMatchingInitialRejectRatio / kMatchingFlopsRatio * matching_ratio);
+        if (force_trial && !auto_matching && n < kAutoMatchingMinN && !use_identity_ordering &&
+            provably_not_diagonal(C))
+        {
+            auto_matching = true;
+            deferred_gated = true;
+        }
+
+        // Control::weigh_blocked_pivots: nested dissection where its time is
+        // paid for and AMD blocks few columns. It goes before the matching
+        // trial, which it spares where its factor is cheaper than AMD's: on
+        // such matrices the matching ordering lost to it in the end, after a
+        // trial of up to 3.9 s (kkt_nug08-3rd). Where it is not, the trial runs
+        // and the dissection is compared with an adopted matching ordering.
+        //
+        // parallel_nd_order comes first: half the time of METIS on the whole
+        // graph at one thread, and it scales. METIS follows where the first is
+        // no use (kkt_fome21: 1.24 and 0.62 of AMD's flops) or the
+        // factorizations to come are dear enough for a better one
+        // (kkt_pds-40: 0.41 and 0.32).
+        std::vector<Int> nd_perm, metis_perm;  // empty: not tried yet, or failed
+        bool nd_tried = false, metis_tried = false;
+        const auto adopt_dissection = [&](double max_flops) {
+            Int depth_c = 0;
+            // The candidate's flops, in sym1; infinite where it is no use.
+            const auto flops_of = [&](const std::vector<Int> &candidate) {
+                if (candidate.empty())
+                    return std::numeric_limits<double>::infinity();
+                depth_c = symbolic_counts(candidate.data(), sym1);
+                const double f = factor_flops(sym1);
+                return f <= max_flops && blocked_share() <= kMetisMaxBlockedShare
+                           ? f
+                           : std::numeric_limits<double>::infinity();
+            };
+            if (!std::exchange(nd_tried, true))
+            {
+                nd_perm.resize(sn_sz);
+                if (!parallel_nd_order(n, xadj, adj, nullptr, std::max(1, control.num_threads), nd_perm.data()))
+                    nd_perm.clear();
+            }
+            const double nd_flops = flops_of(nd_perm);
+            std::vector<Int> *best = std::isfinite(nd_flops) ? &nd_perm : nullptr;
+            if (nd_flops * std::max(1, control.expected_refactors) >= kSecondMetisFlopsPerRow * static_cast<double>(n))
+            {
+                if (!std::exchange(metis_tried, true))
+                {
+                    std::vector<Int> miperm(sn_sz);
+                    std::vector<Int> mxadj(xadj, xadj + sn_sz + 1), madj(adj, adj + nz_adj);  // METIS takes mutable arrays
+                    metis_perm.resize(sn_sz);
+                    if (!metis_node_nd(n, mxadj.data(), madj.data(), nullptr, metis_perm.data(), miperm.data()))
+                        metis_perm.clear();
+                }
+                if (flops_of(metis_perm) < nd_flops)
+                    best = &metis_perm;
+                else if (best)
+                    flops_of(nd_perm);  // back into sym1
+            }
+            if (!best)
+                return false;
+            perm = std::move(*best);
+            best->clear();
+            std::swap(sym0, sym1);
+            depth0 = depth_c;
+            info.ordering_used = static_cast<int>(OrderingMethod::METIS);
+            return true;
+        };
+
         // Control::skip_trial_gate: decide on the base AMD ordering's flops
         // per row (AMD: the same at every num_threads). A diagonal trial is
         // kept (its partial scale); otherwise, inside the band the trial is
         // skipped (the concurrent one stopped), else it runs as it would
         // have: serially from here (the same results as before the base
         // ordering), concurrently as already started.
-        if (auto_matching && gate_armed && amd_ordered && (gated_matcher || deferred_gated || concurrent))
+        if (auto_matching && gate_armed && amd_ordered &&
+            (gated_matcher || deferred_gated || concurrent))
         {
             const bool diagonal = (gated_matcher || deferred_gated) ? false : concurrent->wait_initial_phase();
             if (!diagonal)
             {
                 const double flr = factor_flops(sym0) / static_cast<double>(n);
                 info.matching_gate_flops_per_row = flr;
-                if (flr >= gate_min && flr <= control.skip_trial_max_flops_per_row)
+                const bool in_band = flr >= gate_min && flr <= control.skip_trial_max_flops_per_row;
+                bool skip = (in_band && !force_trial) || pointless_trial;
+                if (!skip && metis_may_win)
+                {
+                    lap(phases.matching);
+                    skip = adopt_dissection(factor_flops(sym0));
+                    lap(phases.ordering);
+                }
+                if (skip)
                 {
                     info.matching_trial_skipped = true;
                     auto_matching = false;
@@ -1122,7 +1327,7 @@ namespace smf
             if (!auto_matching)
                 return false;
             info.matching_initial_ratio = matching_stats.flops / fl0;
-            if (matching_stats.flops <= kMatchingInitialRejectRatio * fl0 || matching_stats.flops >= dear_flops)
+            if (matching_stats.flops <= initial_reject_ratio * fl0 || matching_stats.flops >= dear_flops)
                 return true;
             rejected_initial = true;
             info.matching_trial = MatchingTrial::RejectedInitial;
@@ -1182,7 +1387,7 @@ namespace smf
         {
             const double fl0 = factor_flops(sym0);
             info.matching_exact_ratio = matching_stats.flops / fl0;
-            if (matching_stats.flops <= kMatchingFlopsRatio * fl0)
+            if (matching_stats.flops <= matching_ratio * fl0)
             {
                 // The candidate's etree and counts, as its flop prediction
                 // computed them (same adjacency, same routines).
@@ -1198,13 +1403,23 @@ namespace smf
                 {
                     depth_m = symbolic_counts(matching_perm.data(), sym1);
                 }
-                perm = std::move(matching_perm);
+                std::swap(perm, matching_perm); // AMD's is used once more in step 6
                 std::swap(sym0, sym1);
                 depth0 = depth_m;
                 info.ordering_used = static_cast<int>(OrderingMethod::Matching);
             }
         }
         lap(phases.matching);
+
+        // Control::weigh_blocked_pivots: nested dissection against the adopted
+        // matching ordering. Its predicted flops alone mislead (see the next
+        // comment); with few blocked columns they hold.
+        if (weigh_blocked && info.ordering_used == static_cast<int>(OrderingMethod::Matching) &&
+            amd_blocked <= kAmdMaxBlockedShareForMetis && pays_for_metis(matching_stats.flops))
+        {
+            adopt_dissection(kMetisOverMatchingFlops * matching_stats.flops);
+            lap(phases.ordering);
+        }
 
         // AutoParallel on large matrices: METIS costs several us per vertex
         // (up to ~85% of analysis) and only pays off when AMD's factor is
@@ -1220,8 +1435,9 @@ namespace smf
         // with 16k-39k delays instead of 3.6k-7.1k, and TSOPF_FS_b300 / _c1
         // at u = 1e-8 came out at omega 0.3-0.9. An adopted matching ordering
         // also spares the METIS call (it doubled those analyses).
+        std::vector<Int> rejected_nd; // more flops than AMD
         if (kHaveMetis && amd_ordered &&
-            info.ordering_used != static_cast<int>(OrderingMethod::Matching) &&
+            info.ordering_used == static_cast<int>(OrderingMethod::AMD) &&
             control.ordering == OrderingMethod::AutoParallel && n > 8192)
         {
             const double fl = factor_flops(sym0);
@@ -1234,6 +1450,10 @@ namespace smf
                     if (spec_nd->th.joinable()) spec_nd->th.join();
                     if (spec_nd->ok) mperm = std::move(spec_nd->perm);
                     spec_nd.reset();
+                }
+                else if (!nd_perm.empty())
+                {
+                    mperm = std::move(nd_perm);
                 }
                 else
                 {
@@ -1255,6 +1475,10 @@ namespace smf
                         std::swap(sym0, sym1);
                         depth0 = depth_m;
                         info.ordering_used = static_cast<int>(OrderingMethod::METIS);
+                    }
+                    else
+                    {
+                        rejected_nd = std::move(mperm);
                     }
                 }
             }
@@ -1285,8 +1509,9 @@ namespace smf
         // further topological reordering making merged groups contiguous.
         // Step 5 left that relabelling unless the kept ordering is not the
         // last one it evaluated.
-        if (relabelled_for != sym0)
-        {
+        const auto relabel = [&] {
+            if (relabelled_for == sym0)
+                return;
             for (Int k = 0; k < n; ++k)
                 inv_po[post0[k]] = k;
             for (Int k = 0; k < n; ++k)
@@ -1296,7 +1521,9 @@ namespace smf
                 parent1[k] = (par >= 0) ? inv_po[par] : -1;
                 colcount1[k] = colcount0[old];
             }
-        }
+            relabelled_for = sym0;
+        };
+        relabel();
         // User 2x2 pairs: perm is still user_perm here, so a pair's
         // positions in the permuted numbering are user_iperm; the earlier
         // one is flagged (in the postordered numbering, via inv_po) when the
@@ -1322,6 +1549,121 @@ namespace smf
                            order, snodes,
                            keep_with_parent.empty() ? nullptr : keep_with_parent.data(),
                            amal_work, control.amalgamation);
+
+        // Control::num_threads: an ordering whose tree is one path of fronts
+        // gives the threads nothing to share. Nested dissection, whose parts
+        // are independent, then takes its place when it is cheaper on them.
+        const bool may_dissect =
+            kHaveMetis && control.num_threads > 1 && control.auto_threads && !deterministic_mode(control) &&
+            control.ordering == OrderingMethod::AutoParallel && amd_ordered && n > 8192 &&
+            (info.ordering_used == static_cast<int>(OrderingMethod::AMD) ||
+             info.ordering_used == static_cast<int>(OrderingMethod::Matching));
+        if (may_dissect)
+        {
+            lap(phases.amalgamate);
+            std::vector<Int> tree_parent, tree_rows, tree_pivots;
+            const auto costs_of = [&](const std::vector<Int> &ord, const std::vector<Supernode> &tree) {
+                tree_parent.clear();
+                tree_rows.clear();
+                tree_pivots.clear();
+                for (const Supernode &sn : tree)
+                {
+                    tree_parent.push_back(sn.parent);
+                    tree_pivots.push_back(sn.width());
+                    tree_rows.push_back(sn.width() +
+                                        colcount1[ord[static_cast<std::size_t>(sn.col_end) - 1]] - 1);
+                }
+                return tree_costs(tree_parent, tree_rows, tree_pivots, control);
+            };
+            // A factorization and its solves.
+            const auto step = [](double factor, double solve) { return factor + kSolvesInFrontWork * solve; };
+            const double refactors = std::max(1, control.expected_refactors);
+            const double dissection_cost =
+                rejected_nd.empty() ? kDissectionCostPerEntry * static_cast<double>(sn_sz + nz_adj) : 0.0;
+            // Whether a step of this cost leaves enough to gain, if all of its
+            // work on one thread were parallel.
+            const auto repays = [&](double cost, double serial) {
+                double best = serial;
+                for (const int t : candidate_threads(control.num_threads))
+                    if (t > 1)
+                        best = std::min(best, serial / t + t * step(control.thread_cost_per_thread,
+                                                                    control.solve_cost_per_thread));
+                return cost >= kPathMinGain * best &&
+                       refactors * (cost - best) >= kDissectionMinRepay * dissection_cost;
+            };
+            // The sum over the fronts first: it settles most matrices.
+            double serial = 0.0;
+            for (const Supernode &sn : snodes)
+            {
+                const double p = static_cast<double>(sn.width());
+                const double f =
+                    p + static_cast<double>(colcount1[order[static_cast<std::size_t>(sn.col_end) - 1]]) - 1.0;
+                serial += step(f * f * (p + control.thread_cost_per_front_entry) + control.thread_cost_per_front,
+                               p * f);
+            }
+            TreeCosts base;
+            bool dissect = repays(serial, serial);
+            if (dissect)
+            {
+                base = costs_of(order, snodes);
+                dissect = base.serial < kPathSpeedup * base.factor && repays(step(base.factor, base.solve), serial);
+            }
+            if (dissect && control.matrix_type == MatrixType::RealSymmetricIndefinite)
+            {
+                // Not where the pivots need the matching's 2x2 pairs, which a
+                // dissection separates: its delays multiply the predicted
+                // cost. That is where about half of the columns or more lack a
+                // usable diagonal, or AMD blocks nearly every column it can.
+                dissect = C.values.size() == C.row_idx.size();
+                if (dissect)
+                {
+                    if (no_pivot.empty())
+                        find_no_pivot();
+                    dissect = static_cast<double>(std::count(no_pivot.begin(), no_pivot.end(), std::uint8_t{1})) <=
+                              kDissectionMaxNoPivotShare * static_cast<double>(n);
+                }
+                if (dissect)
+                {
+                    const std::vector<Int> &amd_perm =
+                        info.ordering_used == static_cast<int>(OrderingMethod::AMD) ? perm : matching_perm;
+                    for (Int i = 0; i < n; ++i)
+                        iperm_w[amd_perm[static_cast<std::size_t>(i)]] = i;
+                    dissect = blocked_share() < kForceTrialBlockedShare;
+                }
+            }
+            std::vector<Int> nd_perm = std::move(rejected_nd);
+            if (dissect && nd_perm.empty())
+            {
+                nd_perm.resize(sn_sz);
+                dissect = parallel_nd_order(n, xadj, adj, nullptr, control.num_threads, nd_perm.data());
+            }
+            if (dissect)
+            {
+                const Int depth_nd = symbolic_counts(nd_perm.data(), sym1);
+                std::vector<Int> nd_order;
+                std::vector<Supernode> nd_snodes;
+                amalgamate_relaxed(n, parent1, colcount1, static_cast<Int>(control.nemin), nd_order, nd_snodes,
+                                   nullptr, amal_work, control.amalgamation);
+                const TreeCosts nd = costs_of(nd_order, nd_snodes);
+                if (step(nd.factor, nd.solve) <= kDissectionMaxCost * step(base.factor, base.solve))
+                {
+                    perm = std::move(nd_perm);
+                    std::swap(sym0, sym1);
+                    parent0 = sym0;
+                    post0 = sym0 + sn_sz;
+                    colcount0 = sym0 + 2 * sn_sz;
+                    depth0 = depth_nd;
+                    order = std::move(nd_order);
+                    snodes = std::move(nd_snodes);
+                    info.ordering_used = static_cast<int>(OrderingMethod::METIS);
+                }
+                else
+                {
+                    relabel();
+                }
+            }
+            lap(phases.ordering);
+        }
 
         // A factor over the storage limit (factor_indefinite's check; the
         // positive definite path has none): try the stricter merge rules.
