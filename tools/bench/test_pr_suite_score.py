@@ -8,8 +8,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent / "pr_suite"))
 from score import render, score, sign_test  # noqa: E402
 
 
-def rec(arm, t=10.0, *, part="ipopt1", problem="p", rep=0, ok=True, iters=100, obj=1.0):
-    return dict(part=part, problem=problem, arm=arm, rep=rep, ok=ok, status="Optimal" if ok else "Failed", iters=iters, obj=obj, t=t)
+def rec(arm, t=10.0, *, part="ipopt1", problem="p", rep=0, ok=True, iters=100, obj=1.0, smf=None):
+    return dict(part=part, problem=problem, arm=arm, rep=rep, ok=ok, status="Optimal" if ok else "Failed", iters=iters, obj=obj, t=t, smf=smf)
 
 
 def verdict(records, part="ipopt1", names=("p",), **kw):
@@ -69,6 +69,24 @@ class TestPrSuiteScore(unittest.TestCase):
         r = verdict(rest + [rec("base"), rec("head", 15.0, iters=150)], names=names)
         self.check(r)
         self.assertAlmostEqual(r["rows"][0]["ratio"], 1.0)
+
+    def test_time_in_smf_counts_by_itself(self):
+        names = ["p"] + [f"q{i}" for i in range(60)]
+
+        def run(base, head, t=200.0):
+            cells = {n: (base, head) if n == "p" else (1.0, 1.0) for n in names}
+            return verdict([rec(a, t, problem=n, smf=s) for n, x in cells.items() for a, s in zip(("base", "head"), x)], names=names)
+
+        self.check(run(0.30, 0.31))
+        r = run(0.30, 0.60)                          # lost in 200 s of function evaluations
+        self.check(r, "p: 1.94 of the time in smf")
+        self.assertIn("1.94", render(r))
+        self.check(run(0.10, 0.13))                  # 30 ms: scatter
+
+    def test_average_time_in_smf(self):
+        names = [f"p{i}" for i in range(10)]
+        r = verdict([rec(a, 10.0, problem=n, smf=1.05 if a == "head" else 1.0) for n in names for a in ("base", "head")], names=names)
+        self.check(r, "1.049 of the time in smf on average")
 
     def test_more_iterations_everywhere_fail(self):
         self.check(verdict([rec("base"), rec("head", 11.0, iters=110)]), "iterations on average")

@@ -6,8 +6,9 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent / "pr_suite"))
 
-from matrices import in_doubt, read_replay, read_session  # noqa: E402
+from matrices import read_replay, read_session  # noqa: E402
 from run import LISTS, PROBLEMS, parse, wanted  # noqa: E402
+from score import in_doubt  # noqa: E402
 
 IPOPT = """
 Number of Iterations....: 35
@@ -15,6 +16,9 @@ Number of Iterations....: 35
                                    (scaled)                 (unscaled)
 Objective...............:   5.3319998847e-01    9.1414671e+00
 OverallAlgorithm....................:      0.340 (sys:      0.014 wall:      0.355)
+LinearSystemSymbolicFactorization..:      0.004 (sys:      0.002 wall:      0.006)
+LinearSystemFactorization..........:      0.901 (sys:      0.014 wall:      0.270)
+LinearSystemBackSolve..............:      0.054 (sys:      0.001 wall:      0.023)
 EXIT: Optimal Solution Found.
 """
 UNO = """
@@ -26,13 +30,17 @@ Solve time:\t\t\t\t14.66435s
 """
 
 
-def run(t, ok=True):
-    return dict(t=t, ok=ok)
+def run(t, ok=True, smf=None):
+    return dict(t=t, ok=ok, iters=10, obj=1.0, status="", smf=smf)
+
+
+def repeats(base, head):
+    return wanted("ipopt8", "p", base, head)
 
 
 class TestPrSuiteRun(unittest.TestCase):
     def test_ipopt_log(self):
-        self.assertEqual(parse("ipopt", IPOPT), dict(iters=35, obj=9.1414671, t=0.355, status="Optimal Solution Found.", ok=True))
+        self.assertEqual(parse("ipopt", IPOPT), dict(iters=35, obj=9.1414671, t=0.355, smf=0.299, status="Optimal Solution Found.", ok=True))
         r = parse("ipopt", IPOPT.replace("Optimal Solution Found.", "Maximum Number of Iterations Exceeded."))
         self.assertEqual((r["ok"], r["iters"]), (False, 35))
 
@@ -47,12 +55,20 @@ class TestPrSuiteRun(unittest.TestCase):
         self.assertIn("Segmentation fault", r["status"])
 
     def test_repeats(self):
-        self.assertEqual(wanted([], []), 1)
-        self.assertEqual(wanted([run(2)], [run(2)]), 3)
-        self.assertEqual(wanted([run(60)], [run(60)]), 1)
-        self.assertEqual(wanted([run(60)], [run(60, False)]), 3)
-        self.assertEqual(wanted([run(2500)], [run(2500, False)]), 1)
-        self.assertEqual(wanted([run(60)], [run(None, False)]), 1)  # ran into the time limit
+        self.assertEqual(repeats([], []), 1)
+        self.assertEqual(repeats([run(2)], [run(2)]), 3)
+        self.assertEqual(repeats([run(60)], [run(60)]), 1)
+        self.assertEqual(repeats([run(60)], [run(60, False)]), 3)
+        self.assertEqual(repeats([run(2500)], [run(2500, False)]), 2)
+        self.assertEqual(repeats([run(60)], [run(None, False)]), 1)  # ran into the time limit
+
+    def test_a_slower_problem_runs_again_before_it_counts(self):
+        self.assertEqual(repeats([run(191)], [run(235)]), 3)        # equal versions: the machine was disturbed
+        self.assertEqual(repeats([run(191)] * 2, [run(235), run(191)]), 3)
+        self.assertEqual(repeats([run(2500)], [run(3000)]), 2)
+        self.assertEqual(repeats([run(2)] * 3, [run(2.5)] * 3), 5)
+        self.assertEqual(repeats([run(2)] * 3, [run(2)] * 3), 3)
+        self.assertEqual(repeats([run(191, smf=0.3)], [run(191, smf=0.6)]), 3)  # smf alone is slower
 
     def test_problem_lists(self):
         self.assertEqual(len(set(PROBLEMS["ipopt"])), 42)

@@ -23,7 +23,7 @@ import threading
 import time
 
 import matrices
-from score import render, score
+from score import in_doubt, render, score
 
 HERE = pathlib.Path(__file__).resolve().parent
 PROBLEMS = json.loads((HERE / "problems.json").read_text())
@@ -35,7 +35,9 @@ LISTS = {"ipopt": PROBLEMS["ipopt"], "uno": PROBLEMS["uno"], "asb": PROBLEMS["as
          "session": [n for n in PROBLEMS["matrices"]["indefinite"] if n.startswith(("kkt_", "qp_", "c-"))]}
 ARMS = ("base", "head")
 LIMIT_S = {"ipopt": 7200, "uno": 600}
-REPS, REPEAT_BELOW_S, SETTLE_BELOW_S = 3, 20, 600
+# (time below, repeats, repeats while the result is in doubt); a run into the time limit is not repeated
+REPEATS = ((20, 3, 5), (600, 1, 3), (7200, 1, 2))
+IN_SMF = ("LinearSystemSymbolicFactorization", "LinearSystemFactorization", "LinearSystemBackSolve")
 SOLVED = ("Optimal Solution Found.", "Solved To Acceptable Level.", "Success")
 
 COMMON = ["-DCMAKE_BUILD_TYPE=Release", "-DBLA_VENDOR=OpenBLAS", "-DSMF_USE_MKL=OFF", "-DSMF_BUILD_TESTS=OFF",
@@ -89,6 +91,8 @@ def parse(tool, text):
         status = find(r"EXIT: (.*)", text, str)
         r = dict(iters=find(r"Number of Iterations\.+:\s*(\d+)", text, int), obj=find(r"Objective\.+:\s*\S+\s+(\S+)", text),
                  t=find(r"OverallAlgorithm\.+:.*?wall:\s*([\d.]+)", text))
+        in_smf = [find(k + r"\.*:.*?wall:\s*([\d.]+)", text) for k in IN_SMF]
+        r["smf"] = None if None in in_smf else round(sum(in_smf), 3)
     else:
         status = find(r"Optimization status:\s*(.*)", text, str)
         if find(r"Solution status:\s*(.*)", text, str) not in ("Feasible KKT point", None):
@@ -147,13 +151,14 @@ class Records:
             return list(self.cells.get((part, name, arm), []))
 
 
-def wanted(b, h):
-    """How many repeats a problem needs after these runs: short ones three, and all whose outcome is in doubt."""
+def wanted(part, name, b, h):
+    """How many repeats a problem needs after these runs: more if it is short, and more while its outcome is in doubt."""
     if not b or not h:
         return 1
     longest = max((r["t"] or LIMIT_S["ipopt"]) for r in b + h)
-    doubt = any(r["ok"] for r in b) != any(r["ok"] for r in h) or not all(r["ok"] for r in b + h) and any(r["ok"] for r in b + h)
-    return REPS if longest < REPEAT_BELOW_S or (doubt and longest < SETTLE_BELOW_S) else 1
+    solved = [r["ok"] for r in b + h]
+    doubt = any(solved) and not all(solved) or in_doubt(part, name, dict(base=b, head=h), PROBLEMS["objective_tolerance"])
+    return next((more if doubt else reps for below, reps, more in REPEATS if longest < below), 1)
 
 
 def let_others_through():
@@ -170,9 +175,9 @@ def bench(run, cfg, parts, names):
 
     def problem(part, name, lanes):
         """lanes: the CPUs of each version. Two lanes: both versions at the same time. One: one after the other."""
-        for rep in range(REPS):
+        for rep in range(max(more for _, _, more in REPEATS)):
             have = {a: rec.of(part, name, a) for a in ARMS}
-            if rep >= wanted(have["base"], have["head"]):
+            if rep >= wanted(part, name, have["base"], have["head"]):
                 break
             order = ARMS if rep % 2 == 0 else ARMS[::-1]
             todo = [(a, lanes[i % len(lanes)]) for i, a in enumerate(order) if not any(r["rep"] == rep for r in have[a])]

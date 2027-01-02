@@ -12,8 +12,9 @@ PASS or FAIL before a change of the solver becomes a pull request. Other linear 
 | `session1` | 312 of these matrices (LPs, QPs, `c-*`), 1 thread | the C interface with Uno's options: one analysis, 25 factorizations and solves (5 run, the rest extrapolated) |
 
 The lists are in `problems.json`. `robot_a`, `robot_b` and `robot_c` are left out: IPOPT with smf reaches its iteration limit on them. Both versions run in the same job: at 1 thread side by side on neighbouring cores, at 8 threads one
-after the other. Times of earlier runs are never used. Problems under 20 s run three times, and so do those under 10 minutes that only
-one version solves. The next section has the differences for matrices.
+after the other. Times of earlier runs are never used. Problems under 20 s run three times, the others once.
+A problem whose result would fail the check, or that is solved only sometimes, runs again before it counts: up to five times under 20 s, three times
+under 10 minutes, twice above. The next section has the differences for matrices.
 
 ## Rules
 
@@ -24,7 +25,9 @@ FAIL if any of these holds, for a part:
 3. The average time (geometric mean of the ratios) is above 1.02.
 4. One problem takes more than 1.10 of the time, outside the times of the base, and the loss is over 0.1 s.
 5. The average number of iterations is above 1.05.
-6. AeroSandbox: more starts lost than gained, with a chance below 1% for equal versions, in one problem or in all.
+6. In IPOPT, rules 3 and 4 also hold for the time in smf alone (analysis, factorizations and solves, from IPOPT's own timing; one problem from a loss of 50 ms).
+   Function evaluations take most of the time in many of these models, over 99% in some, and would hide a slower smf.
+7. AeroSandbox: more starts lost than gained, with a chance below 1% for equal versions, in one problem or in all.
 
 Where the iteration counts differ, times are compared per iteration; rule 5 covers the iterations. Problems that neither version solves
 still count for the time.

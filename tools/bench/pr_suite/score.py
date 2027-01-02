@@ -1,7 +1,7 @@
 """Pass rules of the pre-PR suite: base and head records in, a verdict and a table out. See README.md.
 
 A record is a dict: part ("ipopt1", "ipopt8", "uno1", "asb1", "mat1", "mat8" or "session1"), problem, arm ("base" or "head"), rep (asb: the start),
-ok, status, iters, obj, t (seconds).
+ok, status, iters, obj, t (seconds) and, where the solver tells it, smf: the seconds of these spent in smf.
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ PROBLEM_LIMIT = 1.10   # one problem, if its times also lie outside those of the
 # (SHIFT_S, MIN_LOSS_S): added to both times, so that the shortest runs do not decide; a smaller loss on one problem is scatter
 LIMITS_S = {"mat": (0.010, 0.020), "session": (0.010, 0.1)}
 DEFAULT_LIMITS_S = (0.1, 0.1)
+IN_SMF_LIMITS_S = (0.020, 0.050)  # for the time in smf alone: it does not scatter with the function evaluations
 SHOWN = 40             # rows of a matrix part in the report; result.json has all
 OBJ_TOL = 1e-4
 SIGN_P = 0.01          # asb: chance of so many more failed starts with equal versions
@@ -34,17 +35,17 @@ def limits_s(part):
     return LIMITS_S.get(part.rstrip("0123456789"), DEFAULT_LIMITS_S)
 
 
-def time_ratio(base, head, shift=DEFAULT_LIMITS_S[0]):
+def time_ratio(base, head, shift=DEFAULT_LIMITS_S[0], key="t"):
     """(ratio of the times, ratio of the iterations). Times are per iteration where the iterations differ."""
-    tb, th = (statistics.median(r["t"] for r in x) for x in (base, head))
+    tb, th = (statistics.median(r[key] for r in x) for x in (base, head))
     ib, ih = (statistics.median(r["iters"] for r in x) for x in (base, head))
     iters = ih / ib if ib and ih else 1.0
     return (th / iters + shift) / (tb + shift), iters
 
 
-def outside(base, head):
+def outside(base, head, key="t"):
     """Are the head's times above those of the base? From five runs each on, one outlier of each version is left out."""
-    b, h = (sorted(r["t"] / r["iters"] for r in x) for x in (base, head))
+    b, h = (sorted(r[key] / r["iters"] for r in x) for x in (base, head))
     k = 1 if min(len(b), len(h)) >= 5 else 0
     return h[k] > b[-1 - k]
 
@@ -85,6 +86,20 @@ def score_runs(part, runs, tolerance, fails, rows, suspect=False):
         if row["ratio"] > PROBLEM_LIMIT and (suspect or outside(b, h)) and loss > min_loss:
             row["note"] += " SLOWER"
             fails.append(f"{part} {name}: {row['ratio']:.2f} of the time")
+        if all(r.get("smf") is not None for r in b + h):
+            shift, min_loss = IN_SMF_LIMITS_S
+            row["smf"] = time_ratio(b, h, shift, "smf")[0]
+            loss = (statistics.median(r["smf"] for r in b) + shift) * (row["smf"] - 1)
+            if row["smf"] > PROBLEM_LIMIT and (suspect or outside(b, h, "smf")) and loss > min_loss:
+                row["note"] += " SLOWER in smf"
+                fails.append(f"{part} {name}: {row['smf']:.2f} of the time in smf")
+
+
+def in_doubt(part, name, runs, tolerance=None):
+    """Does this problem break a rule with the runs so far, or could it with more runs?"""
+    fails = []
+    score_runs(part, {name: runs}, tolerance or {}, fails, [], suspect=True)
+    return bool(fails)
 
 
 def score_starts(part, runs, tolerance, fails, rows):
@@ -132,6 +147,10 @@ def score(records, expected, tolerance=None):
         parts[part] = dict(problems=len(names), timed=len(timed), time=t, iterations=i)
         if t > PART_LIMIT:
             fails.append(f"{part}: {t:.3f} of the time on average")
+        if in_smf := [r["smf"] for r in timed if "smf" in r]:
+            parts[part]["smf"] = geomean(in_smf)
+            if parts[part]["smf"] > PART_LIMIT:
+                fails.append(f"{part}: {parts[part]['smf']:.3f} of the time in smf on average")
         if i > ITER_LIMIT:
             fails.append(f"{part}: {i:.3f} of the iterations on average")
     return dict(verdict="FAIL" if fails else "PASS", fails=fails, parts=parts, rows=rows)
@@ -140,14 +159,14 @@ def score(records, expected, tolerance=None):
 def render(result, title=""):
     out = [f"# {result['verdict']} {title}".rstrip(), ""]
     out += [f"- {f}" for f in result["fails"]] + [""] * bool(result["fails"])
-    out += ["| part | problems | timed | time, head/base | iterations, head/base |", "|---|---:|---:|---:|---:|"]
-    out += [f"| {p} | {v['problems']} | {v['timed']} | {v['time']:.3f} | {v['iterations']:.3f} |" for p, v in result["parts"].items()]
-    out += ["", "| part | problem | solved base | solved head | base s | head s | time | iterations | |", "|---|---|---:|---:|---:|---:|---:|---:|---|"]
+    out += ["| part | problems | timed | time, head/base | time in smf | iterations, head/base |", "|---|---:|---:|---:|---:|---:|"]
+    out += [f"| {p} | {v['problems']} | {v['timed']} | {v['time']:.3f} | {format(v['smf'], '.3f') if 'smf' in v else ''} | {v['iterations']:.3f} |" for p, v in result["parts"].items()]
+    out += ["", "| part | problem | solved base | solved head | base s | head s | time | in smf | iterations | |", "|---|---|---:|---:|---:|---:|---:|---:|---:|---|"]
     shown = collections.Counter()
     for r in sorted(result["rows"], key=lambda r: (r["part"], not r["note"], -r.get("ratio", 9))):
         shown[r["part"]] += 1
         if r["part"].rstrip("0123456789") in LIMITS_S and (shown[r["part"]] > SHOWN or not r["note"] and r.get("ratio", 9) < PROBLEM_LIMIT):
             continue
-        num = [f"{r[k]:.3f}" if k in r else "" for k in ("tb", "th", "ratio", "iters")]
+        num = [f"{r[k]:.3f}" if k in r else "" for k in ("tb", "th", "ratio", "smf", "iters")]
         out.append("| " + " | ".join([r["part"], r["problem"], r["base"], r["head"], *num, r["note"].strip()]) + " |")
     return "\n".join(out) + "\n"

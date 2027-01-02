@@ -12,7 +12,7 @@ import random
 import subprocess
 import time
 
-from score import score_runs
+from score import in_doubt
 
 ARMS = ("base", "head")
 REPS, RECHECK_REPS, MAX_RECHECKS = 3, 7, 40
@@ -95,13 +95,6 @@ def run_cell(run, cfg, cases, part, name, arm, rep):
         ok, status, t = False, f"no result ({why}): " + " ".join(out.read_text(errors="replace")[-200:].split()), None
     # no iterations and no objective here: constants, so that the rules of the other parts apply as they are
     return dict(part=part, problem=name, arm=arm, rep=rep, ok=ok, status=status, t=t, iters=1, obj=0.0, process_s=took)
-
-
-def in_doubt(part, name, runs):
-    """Does this cell break a rule with the runs so far, or could it with more runs?"""
-    fails = []
-    score_runs(part, {name: runs}, {}, fails, [], suspect=True)
-    return bool(fails)
 
 
 def bench(run, cfg, parts, names, rec, pause):
