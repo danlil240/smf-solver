@@ -25,7 +25,12 @@ bool half_block(const DiagSolveEntry &e, HalfBlock &m) {
   m.m00 = std::sqrt(e.d00);
   if (e.tag != 2) return true;
   m.m10 = e.d10 / m.m00;
-  const double rest = e.d11 - m.m10 * m.m10;
+  // The sign as the factorization counts it: d11 - m10^2 can round to the
+  // wrong side of zero.
+  double scale = 0.0;
+  const double det = scaled_det_2x2(e.d00, e.d10, e.d11, scale);
+  if (!(det > 0.0)) return false;
+  const double rest = det / (e.d00 / scale) * scale;
   if (!(rest > 0.0) || !std::isfinite(rest)) return false;
   m.m11 = std::sqrt(rest);
   return true;
