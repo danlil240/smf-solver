@@ -114,7 +114,7 @@ The C interface is `smf/smf_c.h` in `libsmf_c`. CMake finds smf with `find_packa
 Other ways to use it:
 
 - **Without IPOPT, for many similar problems:** [`smf_solver.batch`](docs/batch.md) is a complete nonlinear solver.
-- **Uno:** an interface for this nonlinear solver is [in review](https://github.com/cvanaret/Uno/pull/1149).
+- **Uno:** the [interface for this nonlinear solver](https://github.com/cvanaret/Uno/pull/1149) is in its development branch, not in a release yet.
 
 Not supported: complex numbers and unsymmetric matrices.
 
