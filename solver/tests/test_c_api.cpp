@@ -10,6 +10,7 @@
 #include "kkt_test_matrices.hpp"
 #include "optional_libraries.hpp"
 #include "smf/control.hpp"
+#include "smf/determinism.hpp"
 #include "smf/info.hpp"
 #include "smf/refinement.hpp"
 #include "smf/solver.hpp"
@@ -1465,7 +1466,8 @@ TEST(CApiTest, IpmSessionKeepsAmdWhereEveryVariableIsAPivot) {
 
 // AMD eliminates a trajectory from its ends towards the middle: one path of
 // fronts, which one thread factors alone. At several threads the ordering is a
-// dissection, whose parts are independent.
+// dissection, whose parts are independent; an SMF_DETERMINISTIC build keeps the
+// ordering of one thread.
 TEST(CApiTest, IpmSessionSplitsATrajectoryForItsThreads) {
     SMF_NEEDS_AMD();
     SMF_NEEDS_METIS();
@@ -1476,7 +1478,12 @@ TEST(CApiTest, IpmSessionSplitsATrajectoryForItsThreads) {
     EXPECT_EQ(serial.ordering_used, amd.ordering_used);
     EXPECT_EQ(serial.num_flops, amd.num_flops);
     const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO, 8);
-    EXPECT_EQ(used.ordering_used, metis.ordering_used);
+    if (smf::deterministic_mode(smf::Control{})) {
+        EXPECT_EQ(used.ordering_used, serial.ordering_used);
+        EXPECT_EQ(used.num_flops, serial.num_flops);
+    } else {
+        EXPECT_EQ(used.ordering_used, metis.ordering_used);
+    }
     EXPECT_EQ(used.num_neg, amd.num_neg);
     EXPECT_LT(used.num_delay, a.n / 100);
 }
@@ -1591,7 +1598,7 @@ TEST(CApiTest, ATrajectoryIsSplitOnlyWhereThreadsMayChangeTheOrdering) {
     ASSERT_EQ(static_cast<int>(serial.size()), a.n);
     ctrl.num_threads = 8;
     const auto split = order();
-    EXPECT_NE(split, serial);
+    EXPECT_EQ(split != serial, !smf::deterministic_mode(ctrl));
     EXPECT_EQ(order(), split);
     ctrl.expected_refactors = 1;
     EXPECT_EQ(order(), serial);
