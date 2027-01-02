@@ -81,6 +81,12 @@ struct IpmControl {
   double     rescue_ordering_work   = 4.0;   // front work over the delay-free work that asks for it
   double     rescue_ordering_mean   = 2.0;   // and the mean flops so far, over the delay-free ones
   double     rescue_ordering_flops  = 0.8;   // adopt only if predicted flops <= ratio * that mean
+  // Feature 9, nested dissection of AMD's core in a session longer than the
+  // analysis planned for; see IpmSession.
+  bool       dissect_core           = false;
+  double     dissect_core_after     = 2.0;   // not before this many times Control::expected_refactors
+  double     dissect_core_share     = 0.04;  // nor before it is estimated at this share of the time so far
+  double     dissect_core_flops     = 0.7;   // adopt only if predicted flops <= ratio * AMD's
 };
 
 enum class IpmFactorStatus { Ok, WrongInertia, Singular, Error };
@@ -115,6 +121,8 @@ struct IpmStats {
   int searched = 0;                // factorizations that looked for better pivots (all without search_on_demand)
   // Feature 8 (its time counts in reanalyse_seconds).
   int orderings_tried = 0, orderings_adopted = 0, orderings_reverted = 0;
+  // Feature 9 (its time too).
+  int cores_tried = 0, cores_adopted = 0, cores_reverted = 0;
 };
 
 /// One KKT pattern factorized repeatedly by an interior-point method.
@@ -303,6 +311,23 @@ struct IpmStats {
 /// enough, and there are at most kOrderingTries. An adopted ordering is on
 /// probation like Feature 2's: it is reverted, for good, if its first
 /// complete factorization delays more pivots than the one that asked for it.
+///
+/// Feature 9, IpmControl::dissect_core: the analysis plans for
+/// Control::expected_refactors factorizations, which repay METIS only where a
+/// factor is dear. A session that goes on for dissect_core_after times as many
+/// has more to gain. Where AMD's ordering was the automatic choice for an
+/// indefinite matrix of more than 8192 rows, and its factor can gain from
+/// another one (core_may_pay), the next factor() then dissects the core of
+/// that ordering (order_core), a few times cheaper than the whole graph, once
+/// it is estimated to cost at most dissect_core_share of the factorizations so
+/// far: CoreOrdering::cost, times 1 + log2(threads) / 3 because a factorization
+/// gains more from threads than the dissection does (not in deterministic mode).
+/// That happens once per history, and depends on the pattern, the ordering, the
+/// threads and the number of factorizations, not on a clock. The result is
+/// adopted if it has at most dissect_core_flops of AMD's predicted flops, and
+/// reverted, for good, if its first complete factorization takes more than
+/// kCoreMaxActualFlops of the actual flops of the last one before. Shorter
+/// sessions do not change in any way.
 class IpmSession {
  public:
   /// Store the pattern (lower CSC; its own values are ignored) and start a
@@ -462,6 +487,20 @@ class IpmSession {
   std::uint64_t free_serial_ = 0;      // AnalysisKeep::serial that the next two belong to; 0: none
   double free_work_ = 0.0;             // its delay-free front work
   double free_flops_ = 0.0;            // and kernel flops
+  // Feature 9: dissect the core when due, and adopt its ordering if it pays.
+  static constexpr Int kCoreMinN = 8192;  // as for METIS in the analysis
+  static constexpr double kCoreMaxActualFlops = 0.8;
+  // Below so many flops per row the time goes with the rows, and a factor that
+  // is mostly one dense front has it in any ordering. Of 140 KKT matrices over
+  // kCoreMinN the dissection is due within 100 factorizations on 15; these two
+  // leave out 4 of them, none that would switch.
+  static constexpr double kCoreMinFlopsPerRow = 2000.0;
+  static constexpr double kCoreMaxDenseShare = 0.7;
+  bool core_may_pay() const;
+  void prepare_core();
+  double core_from_ = 0.0;             // factorizations to wait for; negative: no more tries
+  double last_flops_ = 0.0;            // actual flops of the last complete factorization
+  double probation_flops_ = 0.0;       // those an ordering of Feature 9 is judged on; 0: another feature's
   // Free prev_ak_ after a passed probation (kept if fk_ still points at it).
   void drop_previous_analysis();
   // Copy input values (input entry order) into mat_ (through entry_map_).

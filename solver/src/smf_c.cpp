@@ -449,6 +449,13 @@ static void release_to_cache(smf_ipm_session_s* s) {
     s->session.reset();
 }
 
+// What a session of this interface does beside its Control.
+static smf::IpmControl c_session_control() noexcept {
+    smf::IpmControl ipm;
+    ipm.dissect_core = true;
+    return ipm;
+}
+
 static void reset_ipm_info(smf_ipm_info_t* info, int status) noexcept {
     if (!info) return;
     std::memset(info, 0, sizeof(*info));
@@ -502,6 +509,8 @@ static bool validate_and_apply_ipm_control(const smf_ipm_control_t* c,
     out.small_pivot = c->small;
     out.zero_pivot_tol = c->zero_pivot_tol;  // 0: `small` alone is the zero threshold
     out.nemin = c->nemin;
+    out.expected_refactors = smf::kIpoptExpectedRefactors;  // sessions refactor one pattern, as in IPOPT
+    out.weigh_blocked_pivots = true;
     out.factor_memory_multiplier = c->multiplier;
     out.continue_on_singular = (c->continue_on_singular != 0);
     out.matching_required = !out.continue_on_singular;  // such a factor is of no use to the caller
@@ -755,7 +764,7 @@ static int ipm_analyse(smf_ipm_session_t        session,
         }
 
         const smf::BlasThreadGuard blas(smf_ctrl.num_threads);
-        const smf::IpmControl ipm_ctrl{};
+        const smf::IpmControl ipm_ctrl = c_session_control();
         const smf::ErrorCode ec = session->reused
                                       ? (session->session->restart(smf_ctrl) ? smf::ErrorCode::Success
                                                                              : smf::ErrorCode::NotInitialised)
@@ -867,7 +876,7 @@ int smf_ipm_factor(smf_ipm_session_t        session,
             options += smf::zero_diagonal_signature(session->mat);
             if (!session->key->first_factorization(std::move(options)) && session->reused) {
                 const smf::ErrorCode ec =
-                    session->session->analyse(session->mat, {}, session->last_ctrl, smf::IpmControl{});
+                    session->session->analyse(session->mat, {}, session->last_ctrl, c_session_control());
                 if (ec != smf::ErrorCode::Success) {
                     reset_ipm_info(info, map_error(ec));
                     return map_error(ec);

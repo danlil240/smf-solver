@@ -1763,7 +1763,7 @@ ErrorCode multifrontal_factor_serial(const AnalysisKeep &keep, const Int *acp,
   // plan stands: priced, mid-size subtree fronts weighed more than the top's
   // and the plan took 16 threads, E-cores included on the 12900K
   // (obstacle_surface_200 +28%, acopf_grid_80 / pde_control_120 +20% at 16T).
-  if (front_costs && tree_work >= kBudgetRegionMinWork) {
+  if (front_costs && !plan_prices_fronts(ctrl, tree_work)) {
     front_costs = false;
     front_cost_model = FrontCostModel{};
     tree_cost = tree_work;

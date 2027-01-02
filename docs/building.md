@@ -1,6 +1,6 @@
 # Building
 
-You need CMake 3.20 or later, a C++20 compiler (MSVC 2022 or clang-cl, GCC 10+ or Clang 14+), BLAS and LAPACK (MKL or OpenBLAS), and GoogleTest for the tests. SuiteSparse AMD and METIS 5 are optional but recommended, since the ordering policy relies on both.
+You need CMake 3.20 or later, a C++20 compiler (MSVC 2022 or clang-cl, GCC 10+ or Clang 14+), BLAS and LAPACK (MKL or OpenBLAS), and GoogleTest for the tests. smf includes the sources of METIS and AMD, which its ordering policy relies on. It uses the system's SuiteSparse AMD instead where it finds one.
 
 ```bash
 cmake -S solver -B build -DCMAKE_BUILD_TYPE=Release
@@ -16,7 +16,8 @@ The options most people touch:
 |---|---|---|
 | `SMF_USE_MKL` | platform dependent | Use Intel MKL instead of OpenBLAS |
 | `SMF_USE_METIS` | ON | METIS nested dissection ordering |
-| `SMF_USE_SUITESPARSE_AMD` | ON | SuiteSparse AMD ordering |
+| `SMF_USE_SUITESPARSE_AMD` | ON | Use the system's SuiteSparse AMD where found |
+| `SMF_VENDORED_AMD` | ON | Build the vendored AMD where the system's is not used |
 | `SMF_DETERMINISTIC` | OFF | Reproducible factors at every thread count |
 | `SMF_BUILD_MA97_PLUGIN` | ON | Build `libsmf_ma97` for IPOPT's dynamic loader |
 | `SMF_BUILD_IPOPT_ADAPTER` | OFF | Build the IPOPT `TSymLinearSolver` adapter |

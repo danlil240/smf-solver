@@ -216,6 +216,13 @@ struct ThreadCosts {
   int split_cap = 8;                    // threads past which split work stops speeding up (< 1: 1)
   double min_work = kBudgetRegionMinWork;  // below this total work: no candidate past 1
 };
+// Whether the plan prices fronts beyond their flops (FrontCostModel): only
+// trees of less than kBudgetRegionMinWork flops (sum of f^2 p), with no floor
+// on the work.
+inline bool plan_prices_fronts(const Control &ctrl, double tree_work) {
+  return ctrl.thread_plan_front_costs && tree_work < kBudgetRegionMinWork;
+}
+
 struct ThreadPlan {
   int threads = 1;
   double predicted_speedup = 1.0;  // total / cost(threads)
@@ -335,6 +342,22 @@ SolvePlanTerms solve_plan_terms(std::span<const double> subtree_work,
 
 // cost(T) of plan_solve_threads (T = 1: sub_total + top_total).
 double solve_plan_cost(const SolvePlanTerms &k, int threads, const SolveCosts &c);
+
+// What an analysis expects of a tree at Control::num_threads, to compare two
+// orderings of one matrix. Front costs (FrontCostModel) are always included:
+// orderings differ in their number of small fronts.
+struct TreeCosts {
+  int threads = 1;      // plan_threads' count
+  double serial = 0.0;  // the factorization on one thread, in f^2 p
+  double factor = 0.0;  // on `threads`
+  double solve = 0.0;   // one solve on the count its own model picks, in p f
+};
+
+// parent, rows and pivots per supernode, numbered in postorder. Fronts are
+// taken as untiled, with BLAS on several threads (split marks by size):
+// the result depends on the tree and the control alone.
+TreeCosts tree_costs(std::span<const Int> parent, std::span<const Int> rows,
+                     std::span<const Int> pivots, const Control &ctrl);
 
 // The plan trace: one "plan-solve T=.." line per candidate_threads(
 // max_threads), then "plan-solve chosen=..".

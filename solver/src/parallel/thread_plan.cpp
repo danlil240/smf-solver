@@ -700,6 +700,73 @@ double solve_plan_cost(const SolvePlanTerms &k, int threads, const SolveCosts &c
          n_top * c.per_top_step + T * rows * c.per_top_row;
 }
 
+TreeCosts tree_costs(std::span<const Int> parent, std::span<const Int> rows,
+                     std::span<const Int> pivots, const Control &ctrl) {
+  const std::size_t ns = parent.size();
+  std::vector<Int> postorder(ns);
+  std::vector<double> flops(ns), priced(ns), solve(ns);
+  std::vector<std::uint8_t> split(ns);
+  TreeCosts out;
+  double tree_work = 0.0;
+  for (std::size_t s = 0; s < ns; ++s) {
+    const double f = static_cast<double>(rows[s]);
+    const double p = static_cast<double>(pivots[s]);
+    postorder[s] = static_cast<Int>(s);
+    flops[s] = f * f * p;
+    priced[s] = flops[s] + ctrl.thread_cost_per_front_entry * f * f + ctrl.thread_cost_per_front;
+    solve[s] = p * f;
+    split[s] = rows[s] < kMidBlasMinFront   ? std::uint8_t{0}
+               : rows[s] < kTopBlasMinFront ? kSplitMidBlas
+                                            : kSplitBlas;
+    tree_work += flops[s];
+    out.serial += priced[s];
+    out.solve += solve[s];
+  }
+  out.factor = out.serial;
+  if (ctrl.num_threads < 2) return out;
+
+  const bool fronts = plan_prices_fronts(ctrl, tree_work);
+  const ThreadCosts costs{ctrl.thread_cost_per_thread, ctrl.thread_cost_per_top_front,
+                          ctrl.thread_cost_per_split_front_thread, ctrl.thread_split_scaling_cap,
+                          fronts ? 0.0 : kBudgetRegionMinWork};
+  const TreeView flops_view{postorder, parent, flops, split};
+  const TreeView priced_view{postorder, parent, priced, split};
+  SubtreeSums sums;
+  subtree_sums(priced_view, sums);
+  out.threads = fronts ? plan_threads(priced_view, sums, ctrl.num_threads, costs).threads
+                       : plan_threads(flops_view, ctrl.num_threads, costs).threads;
+  if (out.threads < 2) return out;
+  for (const FactorPlanTerms &k : factor_plan_terms(priced_view, sums, ctrl.num_threads, 0.0))
+    if (k.threads == out.threads && k.ok) out.factor = factor_plan_cost(k, costs);
+
+  // The solve runs on the factorization's tasks, split by flops alone.
+  std::vector<std::uint8_t> top;
+  std::vector<double> task_solve, top_solve;
+  for (const auto &[first, last] : partition_tasks(flops_view, out.threads, 0.0, top)) {
+    double work = 0.0;
+    for (std::size_t s = first; s <= last; ++s) work += solve[s];
+    task_solve.push_back(work);
+  }
+  std::vector<Int> top_index(ns, -1), top_parent;
+  std::size_t top_rows = 0;
+  for (std::size_t s = 0; s < ns; ++s) {
+    if (!top[s]) continue;
+    top_index[s] = static_cast<Int>(top_solve.size());
+    top_solve.push_back(solve[s]);
+    top_rows += static_cast<std::size_t>(pivots[s]);
+  }
+  for (std::size_t s = 0; s < ns; ++s)
+    if (top[s])
+      top_parent.push_back(parent[s] >= 0 ? top_index[static_cast<std::size_t>(parent[s])] : -1);
+  const SolveCosts solve_costs{ctrl.solve_cost_per_thread, ctrl.solve_cost_per_top_step,
+                               ctrl.solve_cost_per_top_row};
+  const int solve_threads = plan_solve_threads(task_solve, top_solve, top_parent, top_rows,
+                                               ctrl.num_threads, solve_costs);
+  out.solve = solve_plan_cost(solve_plan_terms(task_solve, top_solve, top_parent, top_rows),
+                              solve_threads, solve_costs);
+  return out;
+}
+
 std::string solve_plan_trace(const SolvePlanTerms &k, int max_threads, int chosen) {
   std::string out;
   char line[512];

@@ -36,7 +36,10 @@ option(SMF_USE_METIS           "Enable METIS 5 fill-reducing ordering"  ON)
 # serialised by a process-wide mutex (conda-forge's MSVC metis.dll keeps
 # GKlib's state in process globals and crashes under concurrent calls).
 option(SMF_VENDORED_METIS      "Build the vendored, thread-safe METIS (OFF: find_package(METIS))" ON)
-option(SMF_USE_SUITESPARSE_AMD "Enable SuiteSparse AMD ordering"        ON)
+option(SMF_USE_SUITESPARSE_AMD "Use the system's SuiteSparse AMD where found" ON)
+# The ordering policy relies on AMD: without it every matrix above 8192 rows is
+# ordered by METIS alone, and the matching ordering does not exist.
+option(SMF_VENDORED_AMD        "Build the vendored AMD where the system's is not used" ON)
 option(SMF_DETERMINISTIC       "Enable deterministic (reproducible) mode" OFF)
 option(SMF_BUILD_TESTS         "Build unit tests"                       ON)
 option(SMF_BUILD_BENCHMARKS    "Build benchmarks"                       ON)
@@ -257,20 +260,28 @@ if(SMF_ENABLE_OPENMP)
     endif()
 endif()
 
-# ---- Optional: SuiteSparse AMD (soft-fail with warning) -----------------
+# ---- AMD: the system's SuiteSparse, else the vendored copy --------------
 # Decision D-001: AMD and METIS are non-fatal; warn and set flags so the
 # build succeeds even in constrained environments.
 set(SMF_HAS_AMD OFF)
+set(SMF_LINKS_SYSTEM_AMD OFF)
 if(SMF_USE_SUITESPARSE_AMD)
     find_package(SuiteSparseAMD QUIET)
     if(SuiteSparseAMD_FOUND)
         set(SMF_HAS_AMD ON)
+        set(SMF_LINKS_SYSTEM_AMD ON)
         message(STATUS "smf: SuiteSparse AMD found -- SMF_HAS_AMD=ON")
-    else()
-        message(WARNING "smf: SuiteSparse AMD NOT found -- SMF_HAS_AMD=OFF; "
-                        "AMD ordering will be unavailable. "
-                        "Install libsuitesparse-dev or libsuitesparse-amd-dev.")
     endif()
+endif()
+if(NOT SMF_HAS_AMD AND SMF_VENDORED_AMD)
+    enable_language(C)
+    add_subdirectory(third_party/amd)
+    set(SMF_HAS_AMD ON)
+    message(STATUS "smf: vendored AMD 3.3.3 -- SMF_HAS_AMD=ON")
+elseif(NOT SMF_HAS_AMD)
+    message(WARNING "smf: no AMD -- SMF_HAS_AMD=OFF; "
+                    "the AMD and matching orderings will be unavailable. "
+                    "Set SMF_VENDORED_AMD=ON or install libsuitesparse-dev.")
 endif()
 
 # ---- Optional: METIS 5 (soft-fail with warning) -------------------------
@@ -565,6 +576,7 @@ add_library(smf STATIC
     src/ordering_matching.cpp
     src/ordering_metis.cpp
     src/ordering_parallel_nd.cpp
+    src/ordering_core.cpp
     src/sym_graph.cpp
     src/etree.cpp
     src/supernode_detection.cpp
@@ -672,7 +684,10 @@ if(SMF_ENABLE_OPENMP AND TARGET OpenMP::OpenMP_CXX)
     endif()
 endif()
 
-if(SMF_HAS_AMD)
+if(TARGET smf_amd)
+    target_link_libraries(smf PUBLIC smf_amd)
+    target_compile_definitions(smf PRIVATE SMF_VENDORED_AMD=1)
+elseif(SMF_HAS_AMD)
     target_link_libraries(smf PUBLIC SuiteSparseAMD::amd)
     get_filename_component(_amd_parent_inc "${SuiteSparseAMD_INCLUDE_DIR}" DIRECTORY)
     target_include_directories(smf PUBLIC
@@ -872,13 +887,16 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 option(SMF_INSTALL_STATIC_LIBS
-    "Install static C++ archives (smf, smf_metis) and C++ headers alongside the C ABI shared library"
+    "Install static C++ archives (smf, smf_metis, smf_amd) and C++ headers alongside the C ABI shared library"
     ON)
 
 if(SMF_INSTALL_STATIC_LIBS)
     set(_smf_dev_install_targets smf)
     if(TARGET smf_metis)
         list(APPEND _smf_dev_install_targets smf_metis)
+    endif()
+    if(TARGET smf_amd)
+        list(APPEND _smf_dev_install_targets smf_amd)
     endif()
     if(TARGET smf_batch)
         list(APPEND _smf_dev_install_targets smf_batch)
@@ -950,6 +968,15 @@ if(TARGET smf_metis)
         COMPONENT runtime)
     install(FILES third_party/gklib/LICENSE.txt
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/smf/third_party/gklib
+        COMPONENT runtime)
+endif()
+if(TARGET smf_amd)
+    # The same for the vendored AMD.
+    install(FILES third_party/README.md
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/smf/third_party
+        COMPONENT runtime)
+    install(FILES third_party/amd/LICENSE.txt
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/smf/third_party/amd
         COMPONENT runtime)
 endif()
 if(SMF_BUILD_MA97_PLUGIN)
@@ -1030,7 +1057,7 @@ if(NOT MSVC AND NOT SMF_SANITIZE)
 endif()
 message(STATUS "  OpenMP        : ${SMF_ENABLE_OPENMP}")
 message(STATUS "  MKL           : ${SMF_USE_MKL}")
-message(STATUS "  AMD found     : ${SMF_HAS_AMD}")
+message(STATUS "  AMD found     : ${SMF_HAS_AMD} (system: ${SMF_LINKS_SYSTEM_AMD})")
 message(STATUS "  METIS found   : ${SMF_HAS_METIS} (vendored, thread-safe: ${SMF_METIS_THREADSAFE})")
 message(STATUS "  CHOLMOD found : ${SMF_HAS_CHOLMOD}")
 message(STATUS "  MA27 (CoinHSL): ${SMF_HAS_MA27}")

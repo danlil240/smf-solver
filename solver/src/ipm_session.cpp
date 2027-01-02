@@ -1,7 +1,9 @@
 #include "smf/ipm_session.hpp"
 #include "smf/slack_elimination.hpp"
 
+#include "smf/determinism.hpp"
 #include "smf/factor_indef.hpp"
+#include "smf/ordering_core.hpp"
 #include "smf/pivot_order.hpp"
 #include "smf/refinement.hpp"
 #include "smf/scaling.hpp"
@@ -434,6 +436,7 @@ IpmFactorStatus IpmSession::factor(std::span<const double> values,
   }
   scalar_unconfirmed_ = false;
   consider_ordering();
+  if (solvable_) last_flops_ = info_.actual_flops;
   if (result == IpmFactorStatus::WrongInertia) {
     ++stats_.aborted;
     stats_.flops_avoided += info_.aborted_flops_skipped;
@@ -642,10 +645,12 @@ IpmFactorStatus IpmSession::run_factor(int max_negative_pivots) {
   if (solvable_ && ran) stats_.static_pivots += info_.static_pivots;
   if (probation_ && solvable_ && ran) {
     probation_ = false;
-    if (info_.delayed_pivots > probation_delays_) {
+    const bool core = probation_flops_ > 0.0;
+    if (core ? info_.actual_flops > kCoreMaxActualFlops * probation_flops_
+             : info_.delayed_pivots > probation_delays_) {
       // Worse than the old analysis. fk_ points at the adopted analysis and
       // may still be solved with, so the switch back waits for factor().
-      ++(ordering_probation_ ? stats_.orderings_reverted : stats_.reanalyses_reverted);
+      ++(core ? stats_.cores_reverted : ordering_probation_ ? stats_.orderings_reverted : stats_.reanalyses_reverted);
       revert_pending_ = true;
       reanalyse_stopped_ = true;
     } else {
@@ -700,7 +705,10 @@ void IpmSession::prepare_analysis() {
     order_pairs_.clear();
     return;
   }
-  if (!reanalyse_armed_) return;
+  if (!reanalyse_armed_) {
+    prepare_core();
+    return;
+  }
   reanalyse_armed_ = false;
   last_attempt_ = stats_.factorizations + 1;
   ++stats_.reanalyses_tried;
@@ -752,6 +760,7 @@ void IpmSession::adopt_analysis(std::unique_ptr<AnalysisKeep> nak, const Info& a
   info_ = ainfo;
   probation_ = true;
   probation_delays_ = delays;
+  probation_flops_ = 0.0;
 }
 
 void IpmSession::reset_ordering() {
@@ -761,6 +770,9 @@ void IpmSession::reset_ordering() {
   ordering_flops_ = 0.0;
   work_flops_ = 0.0;
   work_factors_ = 0;
+  core_from_ = 0.0;
+  last_flops_ = 0.0;
+  probation_flops_ = 0.0;
 }
 
 void IpmSession::consider_ordering() {
@@ -812,6 +824,72 @@ bool IpmSession::prepare_ordering() {
   reordered_serial_ = nak->serial;
   adopt_analysis(std::move(nak), ainfo, ordering_delays_);
   return true;
+}
+
+bool IpmSession::core_may_pay() const {
+  double largest = 0.0;
+  for (std::size_t s = 0; s < ak_->supernodes.size(); ++s)
+    largest = std::max(largest, static_cast<double>(ak_->front_size(static_cast<Int>(s))));
+  const double flops = delay_free_kernel_flops(*ak_);
+  return flops >= kCoreMinFlopsPerRow * mat_.n && largest * largest * largest / 3.0 <= kCoreMaxDenseShare * flops;
+}
+
+void IpmSession::prepare_core() {
+  if (!ipm_.dissect_core || core_from_ < 0.0 || reanalyse_stopped_ || probation_ || prev_ak_) return;
+  const double done = stats_.factorizations;
+  if (done < core_from_ || done < ipm_.dissect_core_after * std::max(1, ctrl_.expected_refactors) ||
+      !(last_flops_ > 0.0))
+    return;
+  core_from_ = -1.0;
+  if (ctrl_.ordering != OrderingMethod::AutoParallel || mat_.n <= kCoreMinN || ak_->slack ||
+      info_.ordering_used != static_cast<int>(OrderingMethod::AMD) || ipm_.static_mode != StaticMode::Off ||
+      factor_ctrl_.matrix_type == MatrixType::RealSymmetricPositiveDefinite || !core_may_pay())
+    return;
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto spent = [&t0] {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  };
+  CoreOrdering core;
+  const int threads = std::max(1, factor_ctrl_.num_threads);
+  const double slower = deterministic_mode(factor_ctrl_) ? 1.0 : 1.0 + std::log2(threads) / 3.0;
+  const double share = ipm_.dissect_core_share / slower;
+  if (!order_core(ak_->cleaned, ak_->perm, share * done, threads, core)) {
+    const double enough = std::ceil(core.cost / share);
+    if (enough > done) core_from_ = enough;
+    stats_.reanalyse_seconds += spent();
+    return;
+  }
+  ++stats_.cores_tried;
+  if (core.flops > ipm_.dissect_core_flops * core.flops_before) {
+    stats_.reanalyse_seconds += spent();
+    return;
+  }
+  Control actrl = factor_ctrl_;
+  actrl.check_input = !ak_->input_clean;
+  actrl.ordering = OrderingMethod::UserSupplied;
+  actrl.user_perm = core.perm.data();
+  actrl.user_pair_first = nullptr;
+  actrl.user_num_pairs = 0;
+  Info ainfo;
+  std::unique_ptr<AnalysisKeep> nak = solver_.analyse(mat_, actrl, ainfo);
+  ainfo.analyse_seconds = spent();
+  stats_.reanalyse_seconds += ainfo.analyse_seconds;
+  if (!nak || ainfo.status != ErrorCode::Success) return;
+  // What the analysis found out about the values holds for any ordering.
+  if (nak->cleaned.values.size() == ak_->cleaned.values.size()) {
+    nak->cleaned.values = ak_->cleaned.values;
+    nak->matching_scale = ak_->matching_scale;
+    nak->matching_scale_partial = ak_->matching_scale_partial;
+    nak->matching_rejected = ak_->matching_rejected;
+    nak->rejected_matching_scale = ak_->rejected_matching_scale;
+    nak->matching_trial_skipped = ak_->matching_trial_skipped;
+  }
+  ainfo.ordering_used = static_cast<int>(OrderingMethod::METIS);
+  ainfo.matching_trial_skipped = info_.matching_trial_skipped;
+  ++stats_.cores_adopted;
+  ordering_probation_ = false;
+  adopt_analysis(std::move(nak), ainfo, 0);
+  probation_flops_ = last_flops_;
 }
 
 void IpmSession::reset_refinement() {

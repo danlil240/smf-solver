@@ -8,7 +8,7 @@
 - GCC ≥ 10 or Clang ≥ 14 with C++20 support (GCC ≥ 11 for `SMF_BUILD_BATCH=ON`)
 - BLAS and LAPACK (e.g. `libopenblas-dev`)
 - OpenMP (included with GCC/Clang)
-- SuiteSparse AMD (e.g. `libsuitesparse-dev`) — optional but recommended
+- SuiteSparse AMD (e.g. `libsuitesparse-dev`) — optional: without it smf builds its own copy
 - METIS 5 (e.g. `libmetis-dev`) — optional but recommended
 - GoogleTest (e.g. `libgtest-dev`) — required for tests
 
@@ -35,7 +35,8 @@ Available CMake options (all `ON` unless noted):
 | `SMF_ENABLE_OPENMP`     | ON      | Enable OpenMP parallelism                |
 | `SMF_USE_MKL`           | OFF     | Use Intel MKL instead of OpenBLAS        |
 | `SMF_USE_METIS`         | ON      | Enable METIS 5 fill-reducing ordering    |
-| `SMF_USE_SUITESPARSE_AMD` | ON   | Enable SuiteSparse AMD ordering          |
+| `SMF_USE_SUITESPARSE_AMD` | ON   | Use the system's SuiteSparse AMD where found |
+| `SMF_VENDORED_AMD` | ON   | Build the vendored AMD where the system's is not used |
 | `SMF_DETERMINISTIC`     | OFF     | Enable reproducible (deterministic) mode |
 | `SMF_KERNEL_DISPATCH`   | ON      | Builds for every x86-64 processor: hold the dense kernels for AVX2 too and choose at run time |
 | `SMF_BUILD_TESTS`       | ON      | Build unit tests                         |

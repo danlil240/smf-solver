@@ -199,6 +199,7 @@ The benchmarks in this repository would not be possible without the solvers smf 
 
 MIT, see `LICENSE`. The vendored METIS 5.2.1 and GKlib in `solver/third_party/`
 (built into smf by default) keep their own licence, Apache-2.0, plus a few
-BSD-style headers. See `solver/third_party/README.md`.
+BSD-style headers. The vendored AMD there (built in when the system has none)
+is BSD 3-clause. See `solver/third_party/README.md`.
 The MA97 plugin's C interface follows STFC's BSD-licensed header `hsl_ma97d.h`
 (`solver/third_party/LICENSE-hsl_ma97d.txt`); smf contains no HSL solver code.

@@ -635,6 +635,27 @@ struct Control {
     double         slack_omega_target = 1e-8;
     double         factor_memory_multiplier = 1.1;
     int            expected_refactors = 1;
+    // The auto ordering also weighs the pivots an ordering is sure to delay:
+    // columns whose diagonal entry is at most pivot_u times their largest
+    // entry and that come before all their neighbours (blocked columns).
+    // Predicted flops do not show them. For an AutoParallel analysis of an
+    // indefinite matrix with many expected_refactors:
+    //  - AMD blocks almost no column and its factor is dear enough for METIS:
+    //    no matching trial, METIS is compared with AMD alone. Where the
+    //    trial runs, fewer extra flops than usual are accepted;
+    //  - AMD blocks nearly every column it can: the matching trial runs,
+    //    whatever skip_trial_gate says and on small matrices too, and more
+    //    flops are accepted: the delays multiply AMD's;
+    //  - AMD's factor is dear enough for METIS and it blocks few columns:
+    //    nested dissection goes first, and where its factor is cheaper than
+    //    AMD's and it blocks few columns too, it is kept and the matching
+    //    trial spared;
+    //  - an adopted matching ordering is compared with METIS, which replaces
+    //    it when its factor is clearly cheaper and it blocks few columns;
+    //  - AMD keeps the dense-row threshold of a single factorization.
+    // Measured with the thresholds in symbolic_analysis.cpp. Set by the C
+    // interface's sessions (smf_ipm_*); elsewhere off.
+    bool           weigh_blocked_pivots = false;
 
     // Parallelism
     // num_threads > 1: independent subtrees of the assembly tree are
@@ -697,6 +718,15 @@ struct Control {
     // model chooses a count (both are evaluated for the plan trace alone,
     // SMF_BENCH_PLAN_TRACE), so thread counts are fixed for scaling
     // measurements.
+    // auto_threads also covers the ordering, which then depends on
+    // num_threads: where an AutoParallel analysis (n > 8192) ends with an
+    // ordering whose fronts form one long path, and num_threads > 1, nested
+    // dissection is tried too. It is kept when a factorization with its solves
+    // is predicted clearly faster on the threads, whatever flops it adds, and
+    // tried only when expected_refactors of them can repay it. Typical for
+    // trajectory and collocation problems. Not where about half of the columns
+    // or more lack a usable diagonal (see weigh_blocked_pivots: the delays),
+    // and never in deterministic mode.
     bool           auto_threads  = true;
     // The factor cost model's terms in front-work units (f^2 p). Fitted
     // offline on the Ryzen 9950X3D (2 CCDs of 8 cores) against measured
