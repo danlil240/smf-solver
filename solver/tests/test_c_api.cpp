@@ -1289,6 +1289,30 @@ LowerCsc flow_kkt(int k, int commodities) {
     return LowerCsc(std::move(cols));
 }
 
+// The same with one commodity and no capacities, on a k x k x k grid.
+LowerCsc grid_flow_kkt(int k) {
+    std::vector<std::pair<int, int>> edges;
+    const auto at = [k](int x, int y, int z) { return x + k * (y + k * z); };
+    for (int z = 0; z < k; ++z)
+        for (int y = 0; y < k; ++y)
+            for (int x = 0; x < k; ++x) {
+                if (x + 1 < k) edges.emplace_back(at(x, y, z), at(x + 1, y, z));
+                if (y + 1 < k) edges.emplace_back(at(x, y, z), at(x, y + 1, z));
+                if (z + 1 < k) edges.emplace_back(at(x, y, z), at(x, y, z + 1));
+            }
+    const int vars = static_cast<int>(edges.size()), balances = k * k * k - 1;
+    std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(vars + balances));
+    for (int j = 0; j < vars; ++j) {
+        const auto [from, to] = edges[static_cast<std::size_t>(j)];
+        auto& c = cols[static_cast<std::size_t>(j)];
+        c.emplace_back(j, 1.0 + 0.1 * (j % 7));
+        if (from > 0) c.emplace_back(vars + from - 1, 1.0);
+        c.emplace_back(vars + to - 1, -1.0);
+    }
+    for (int r = vars; r < vars + balances; ++r) cols[static_cast<std::size_t>(r)].emplace_back(r, 0.0);
+    return LowerCsc(std::move(cols));
+}
+
 // KKT matrix of an optimal control problem on `steps` intervals: two states
 // and a control per node, two trapezoidal equations per interval. Every
 // variable is a usable pivot.
@@ -1493,6 +1517,50 @@ TEST(CApiTest, IpmSessionKeepsTheMatchingOnALongPdeStrip) {
     EXPECT_EQ(used.ordering_used, serial.ordering_used);
     EXPECT_EQ(used.num_flops, serial.num_flops);
     EXPECT_LT(used.num_delay, a.n / 100);
+}
+
+// Beyond twice the factorizations the analysis planned for, a session dissects
+// what AMD's cheap columns leave, if its factor shrinks enough.
+TEST(CApiTest, ALongIpmSessionFindsACheaperOrdering) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_THREADSAFE_METIS();
+    const LowerCsc a = grid_flow_kkt(18);
+    smf_ipm_control_t ctrl;
+    smf_ipm_default_control(&ctrl);
+    ctrl.num_threads = 1;
+    smf_ipm_info_t info;
+    std::memset(&info, 0, sizeof(info));
+    info.struct_size = static_cast<int>(sizeof(info));
+    smf_ipm_session_t session = nullptr;
+    ASSERT_EQ(smf_ipm_create(&session), SMF_OK);
+    ASSERT_EQ(smf_ipm_analyse(session, a.n, a.col_ptr.data(), a.row_idx.data(), nullptr, &ctrl, &info), SMF_OK);
+    double first = 0.0;
+    int switched = 0;
+    for (int k = 1; k <= 80; ++k) {
+        ASSERT_EQ(smf_ipm_factor(session, SMF_INDEF, a.values.data(), &ctrl, &info, nullptr), SMF_OK);
+        ASSERT_EQ(info.num_neg, 18 * 18 * 18 - 1);
+        const double flops = static_cast<double>(info.num_flops);
+        if (k == 1) first = flops;
+        if (k <= 50) {
+            ASSERT_EQ(flops, first) << k;
+        }
+        if (switched == 0 && flops != first) switched = k;
+        if (switched > 0) {
+            ASSERT_LT(flops, 0.7 * first) << k;
+        }
+    }
+    EXPECT_GT(switched, 50);
+    std::vector<double> x(static_cast<std::size_t>(a.n), 1.0), r(x);
+    ASSERT_EQ(smf_ipm_solve(session, 0, 1, x.data(), a.n, &ctrl, &info), SMF_OK);
+    for (int j = 0; j < a.n; ++j)
+        for (int q = a.col_ptr[static_cast<std::size_t>(j)]; q < a.col_ptr[static_cast<std::size_t>(j) + 1]; ++q) {
+            const int i = a.row_idx[static_cast<std::size_t>(q)];
+            const double v = a.values[static_cast<std::size_t>(q)];
+            r[static_cast<std::size_t>(i)] -= v * x[static_cast<std::size_t>(j)];
+            if (i != j) r[static_cast<std::size_t>(j)] -= v * x[static_cast<std::size_t>(i)];
+        }
+    for (const double v : r) ASSERT_LT(std::abs(v), 1e-8);
+    smf_ipm_free(&session);
 }
 
 // The same choice in a Solver, and what it depends on: deterministic mode has

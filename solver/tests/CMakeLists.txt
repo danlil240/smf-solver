@@ -86,6 +86,10 @@ add_executable(test_parallel_nd test_parallel_nd.cpp)
 target_link_libraries(test_parallel_nd PRIVATE smf GTest::GTest GTest::Main)
 add_test(NAME ParallelNd COMMAND test_parallel_nd)
 
+add_executable(test_ordering_core test_ordering_core.cpp)
+target_link_libraries(test_ordering_core PRIVATE smf GTest::GTest GTest::Main)
+add_test(NAME OrderingCore COMMAND test_ordering_core)
+
 # --- pg:3a test targets ---
 
 add_executable(test_frontal_matrix test_frontal_matrix.cpp)
