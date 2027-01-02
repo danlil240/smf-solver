@@ -1,6 +1,9 @@
 """Tests for tools/bench/pr_suite/run.py and matrices.py: reading the logs, and the number of repeats."""
 import json
+import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -8,7 +11,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).parent / "pr_suite"))
 
 from matrices import read_replay, read_session  # noqa: E402
-from run import LISTS, PROBLEMS, parse, pause, wanted  # noqa: E402
+from run import LISTS, PROBLEMS, bench, parse, pause, wanted  # noqa: E402
 from score import in_doubt  # noqa: E402
 
 IPOPT = """
@@ -21,6 +24,23 @@ LinearSystemSymbolicFactorization..:      0.004 (sys:      0.002 wall:      0.00
 LinearSystemFactorization..........:      0.901 (sys:      0.014 wall:      0.270)
 LinearSystemBackSolve..............:      0.054 (sys:      0.001 wall:      0.023)
 EXIT: Optimal Solution Found.
+"""
+# a solver whose answer to every system comes from the environment
+FAKE_SMF = """
+#include "smf/smf_c.h"
+#include <cstdlib>
+extern "C" {
+void smf_ipm_default_control(smf_ipm_control_t *) {}
+int smf_ipm_create(smf_ipm_session_t *) { return 0; }
+void smf_ipm_free(smf_ipm_session_t *) {}
+int smf_ipm_analyse(smf_ipm_session_t, int, const int *, const int *, const double *, const smf_ipm_control_t *, smf_ipm_info_t *) { return 0; }
+int smf_ipm_factor(smf_ipm_session_t, int, const double *, const smf_ipm_control_t *, smf_ipm_info_t *, double *) { return 0; }
+int smf_ipm_solve(smf_ipm_session_t, int, int, double *x, int, const smf_ipm_control_t *, smf_ipm_info_t *) {
+    const char *answer = std::getenv("ANSWER");
+    x[0] = answer ? std::atof(answer) : x[0] / 1e10;
+    return 0;
+}
+}
 """
 UNO = """
 Optimization status:\t\t\tSuccess
@@ -61,6 +81,31 @@ class TestPrSuiteRun(unittest.TestCase):
             pause({"between": f'echo x > "{d}/ran"'})
             self.assertTrue((pathlib.Path(d) / "ran").exists())
             pause({"between": "exit 3"})
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("c++"), "needs Linux and a C++ compiler")
+    def test_session_replay_rejects_useless_solutions(self):
+        here = pathlib.Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "fake.cpp").write_text(FAKE_SMF)
+            (d / "a.mtx").write_text("%%MatrixMarket matrix coordinate real symmetric\n1 1 1\n1 1 1e10\n")
+            subprocess.run(["c++", "-std=c++17", f"-I{here.parents[1] / 'solver/include'}", str(here / "pr_suite/session_replay.cpp"),
+                            str(d / "fake.cpp"), "-o", str(d / "replay")], check=True)
+
+            def accurate(**env):
+                run = subprocess.run([str(d / "replay"), str(d / "a.mtx"), "indefinite", "1", "1", "1"], env={**os.environ, **env}, capture_output=True, text=True, check=True)
+                return read_session(run.stdout)[0]
+
+            self.assertTrue(accurate())
+            for answer in ("nan", "inf", "-inf", "1e305", "7"):
+                self.assertFalse(accurate(ANSWER=answer), answer)
+
+    def test_cores_for_the_paired_runs(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = {"cores": [0], "models": []}
+            self.assertEqual(bench(pathlib.Path(d), cfg, ["ipopt8"], {"ipopt8": []}), 0)
+            with self.assertRaisesRegex(SystemExit, "two cores"):
+                bench(pathlib.Path(d), cfg, ["uno1"], {"uno1": ["dtoc2"]})
 
     def test_repeats(self):
         self.assertEqual(repeats([], []), 1)

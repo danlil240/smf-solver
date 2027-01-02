@@ -27,7 +27,9 @@ FAIL if any of these holds, for a part:
 5. The average number of iterations is above 1.05.
 6. In IPOPT, rules 3 and 4 also hold for the time in smf alone (analysis, factorizations and solves, from IPOPT's own timing; one problem from a loss of 50 ms).
    Function evaluations take most of the time in many of these models, over 99% in some, and would hide a slower smf.
-7. AeroSandbox: more starts lost than gained, with a chance below 1% for equal versions, in one problem or in all.
+7. AeroSandbox: more starts lost than gained, with a chance below 1% for equal versions, in one problem or in all; or a planned start has no result.
+   Rule 2 holds for each start where the base finds the same objective from all starts. The airfoil problems have many local optima, and any change of the
+   rounding errors moves some starts to another one: there the head fails if its objective is more often worse than better, with the same 1%.
 
 Where the iteration counts differ, times are compared per iteration; rule 5 covers the iterations. Problems that neither version solves
 still count for the time.

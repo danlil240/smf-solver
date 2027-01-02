@@ -77,10 +77,16 @@ static bool read_text(const std::string &path, Matrix &a) {
     return true;
 }
 
+static const double USELESS = 1e300;  // the error of a solution with NaN or infinite entries; still a number in the JSON
+
 static double max_abs(const Vec &v) {
     double m = 0;
-    for (double x : v) m = std::max(m, std::isfinite(x) ? std::fabs(x) : 1e300);
+    for (double x : v) m = std::max(m, std::isfinite(x) ? std::fabs(x) : USELESS);
     return m;
+}
+
+static bool all_finite(const Vec &v) {
+    return std::all_of(v.begin(), v.end(), [](double x) { return std::isfinite(x); });
 }
 
 static void multiply(const Matrix &a, const Vec &val, const Vec &x, Vec &y) {
@@ -135,7 +141,8 @@ int main(int argc, char **argv) {
             const auto backward_error = [&] {  // leaves the residual in r
                 multiply(a, val, x, r);
                 for (int i = 0; i < a.n; ++i) r[i] = b[i] - r[i];
-                return max_abs(r) / (norm * max_abs(x) + max_abs(b));
+                const double scale = norm * max_abs(x) + max_abs(b), e = max_abs(r) / scale;
+                return all_finite(x) && all_finite(r) && std::isfinite(scale) && std::isfinite(e) ? e : USELESS;
             };
             const auto solve = [&](Vec &v) {
                 t0 = now();
@@ -146,7 +153,7 @@ int main(int argc, char **argv) {
             x = b;
             if (!solve(x)) {
                 error = backward_error();
-                while (error > 1e-14 && refinements < 5) {
+                while (error > 1e-14 && error < USELESS && refinements < 5) {
                     best = x;
                     Vec d = r;
                     if (solve(d)) break;

@@ -18,7 +18,7 @@ DEFAULT_LIMITS_S = (0.1, 0.1)
 IN_SMF_LIMITS_S = (0.020, 0.050)  # for the time in smf alone: it does not scatter with the function evaluations
 SHOWN = 40             # rows of a matrix part in the report; result.json has all
 OBJ_TOL = 1e-4
-SIGN_P = 0.01          # asb: chance of so many more failed starts with equal versions
+SIGN_P = 0.01          # asb: chance of so many more failed starts, or starts with a worse objective, with equal versions
 
 
 def sign_test(lost: int, gained: int) -> float:
@@ -87,10 +87,10 @@ def score_runs(part, runs, tolerance, fails, rows, suspect=False):
             row["note"] += " SLOWER"
             fails.append(f"{part} {name}: {row['ratio']:.2f} of the time")
         if all(r.get("smf") is not None for r in b + h):
-            shift, min_loss = IN_SMF_LIMITS_S
-            row["smf"] = time_ratio(b, h, shift, "smf")[0]
-            loss = (statistics.median(r["smf"] for r in b) + shift) * (row["smf"] - 1)
-            if row["smf"] > PROBLEM_LIMIT and (suspect or outside(b, h, "smf")) and loss > min_loss:
+            smf_shift, smf_min_loss = IN_SMF_LIMITS_S
+            row["smf"] = time_ratio(b, h, smf_shift, "smf")[0]
+            loss = (statistics.median(r["smf"] for r in b) + smf_shift) * (row["smf"] - 1)
+            if row["smf"] > PROBLEM_LIMIT and (suspect or outside(b, h, "smf")) and loss > smf_min_loss:
                 row["note"] += " SLOWER in smf"
                 fails.append(f"{part} {name}: {row['smf']:.2f} of the time in smf")
 
@@ -102,12 +102,31 @@ def in_doubt(part, name, runs, tolerance=None):
     return bool(fails)
 
 
-def score_starts(part, runs, tolerance, fails, rows):
-    """AeroSandbox: one run each from many starts, paired by start."""
+def compare_objectives(b, h, tol):
+    """What is wrong with the head's objectives of the starts that both versions solve, or None. b, h: {start: objective}, all minimized.
+
+    Where the base finds one objective from all its starts, the head has to find it too. Problems with several local optima
+    often end in another one after any change of the rounding errors, so there only the direction counts.
+    """
+    other = [s for s in b if differs(h[s], b[s], tol)]
+    worse = sum(h[s] > b[s] for s in other)
+    first = next(iter(b.values()), 0.0)
+    if not any(differs(x, first, tol) for x in b.values()):
+        return f"{len(other)} starts with another objective" if other else None
+    if sign_test(worse, len(other) - worse) < SIGN_P:
+        return f"{worse} starts with a worse objective, {len(other) - worse} with a better one"
+    return None
+
+
+def score_starts(part, runs, tolerance, fails, rows, starts=None):
+    """AeroSandbox: one run each from many starts, paired by start. starts: {problem: how many there should be}."""
     total = [0, 0]
     for name, arms in runs.items():
         b, h = ({r["rep"]: r for r in arms[a]} for a in ("base", "head"))
         both = sorted(b.keys() & h.keys())
+        planned = (starts or {}).get(name, len(b.keys() | h.keys()))
+        if len(both) < planned:
+            fails.append(f"{part} {name}: {planned - len(both)} of {planned} starts not run")
         lost = sum(b[s]["ok"] and not h[s]["ok"] for s in both)
         gained = sum(h[s]["ok"] and not b[s]["ok"] for s in both)
         total[0] += lost
@@ -118,6 +137,10 @@ def score_starts(part, runs, tolerance, fails, rows):
         if sign_test(lost, gained) < SIGN_P:
             row["note"] = f"{lost} starts lost, {gained} gained"
             fails.append(f"{part} {name}: {row['note']}")
+        solved = [s for s in both if b[s]["ok"] and h[s]["ok"]]
+        if wrong := compare_objectives({s: b[s]["obj"] for s in solved}, {s: h[s]["obj"] for s in solved}, tolerance.get(name, OBJ_TOL)):
+            row["note"] += f" {wrong}"
+            fails.append(f"{part} {name}: {wrong}")
         ok = [s for s in both if b[s]["ok"] and h[s]["ok"] and b[s]["iters"] and h[s]["iters"]]
         if ok:
             pairs = [time_ratio([b[s]], [h[s]]) for s in ok]
@@ -130,8 +153,8 @@ def score_starts(part, runs, tolerance, fails, rows):
         fails.append(f"{part}: {total[0]} starts lost, {total[1]} gained in all")
 
 
-def score(records, expected, tolerance=None):
-    """expected: {part: [problem, ...]}. A problem without records of both versions is a failure, not a pass."""
+def score(records, expected, tolerance=None, starts=None):
+    """expected: {part: [problem, ...]}, starts: {AeroSandbox problem: number}. What has no records of both versions is a failure, not a pass."""
     tolerance = tolerance or {}
     runs = collections.defaultdict(lambda: collections.defaultdict(lambda: {"base": [], "head": []}))
     for r in records:
@@ -141,7 +164,10 @@ def score(records, expected, tolerance=None):
         have = {n: runs[part][n] for n in names if runs[part][n]["base"] and runs[part][n]["head"]}
         fails += [f"{part} {n}: not run" for n in names if n not in have]
         first = len(rows)
-        (score_starts if part.startswith("asb") else score_runs)(part, have, tolerance, fails, rows)
+        if part.startswith("asb"):
+            score_starts(part, have, tolerance, fails, rows, starts)
+        else:
+            score_runs(part, have, tolerance, fails, rows)
         timed = [r for r in rows[first:] if "ratio" in r]
         t, i = geomean([r["ratio"] for r in timed]), geomean([r["iters"] for r in timed])
         parts[part] = dict(problems=len(names), timed=len(timed), time=t, iterations=i)

@@ -130,6 +130,31 @@ class TestPrSuiteScore(unittest.TestCase):
         # as many gained as lost: scatter
         self.check(verdict(starts([True, False] * 20, [False, True] * 20), "asb1"))
 
+    def test_limits_do_not_depend_on_the_order(self):
+        timed = [rec(a, 1.0, problem="timed", smf=0.5) for a in ("base", "head")]
+        other = [rec("base", 0.20), rec("head", 0.27)]                  # 70 ms: under the limit for the whole time
+        rest = [rec(a, problem=f"q{i}") for i in range(60) for a in ("base", "head")]
+        names = [f"q{i}" for i in range(60)]
+        self.check(verdict(timed + other + rest, names=["p", "timed"] + names))
+        self.check(verdict(timed + other + rest, names=["timed", "p"] + names))
+
+    def test_all_starts_are_needed(self):
+        half = starts([True] * 10, [True] * 9)
+        self.check(verdict(starts([True] * 10, [True] * 10), "asb1", starts={"p": 10}))
+        self.check(verdict(half, "asb1", starts={"p": 10}), "p: 1 of 10 starts not run")
+
+    def test_objective_of_starts(self):
+        def run(base, head):
+            return verdict([rec(a, 1.0, part="asb1", rep=i, obj=o) for a, l in (("base", base), ("head", head)) for i, o in enumerate(l)], "asb1")
+
+        self.check(run([1.0] * 20, [1.0] * 19 + [1.00001]))
+        self.check(run([1.0] * 20, [1.0] * 19 + [0.9]), "1 starts with another objective")    # the base has one optimum
+        self.check(run([1.0], [100.0]), "1 starts with another objective")
+        many = [1.0, 2.0] * 20                                                                # local optima
+        self.check(run(many, many[1:] + many[:1]))
+        self.check(run(many, [2.0] * 40), "20 starts with a worse objective, 0 with a better one")
+        self.check(run(many, [1.0] * 40))
+
     def test_render(self):
         text = render(verdict([rec("base"), rec("head", ok=False)]), "abc")
         self.assertTrue(text.startswith("# FAIL abc"))

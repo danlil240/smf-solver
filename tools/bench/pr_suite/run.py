@@ -199,8 +199,11 @@ def bench(run, cfg, parts, names):
                 part, name = single.pop(0)
             problem(part, name, [[pair[0]], [pair[1]]])
 
-    with cf.ThreadPoolExecutor(len(pairs)) as pool:
-        list(pool.map(lane, pairs))
+    if single:
+        if not pairs:
+            sys.exit("ipopt1 and uno1 need two cores: see cores and single_cores in the config")
+        with cf.ThreadPoolExecutor(len(pairs)) as pool:
+            list(pool.map(lane, pairs))
     if "ipopt8" in parts:
         for name in names["ipopt8"]:
             pause(cfg)
@@ -219,7 +222,7 @@ def bench(run, cfg, parts, names):
 
 def report(run, parts, names, whole):
     records = [json.loads(l) for f in ("runs.jsonl", "asb.jsonl") if (run / f).exists() for l in (run / f).read_text().splitlines()]
-    result = score(records, {p: names[p] for p in parts}, PROBLEMS["objective_tolerance"])
+    result = score(records, {p: names[p] for p in parts}, PROBLEMS["objective_tolerance"], PROBLEMS["asb"])
     info = (run / "VERSIONS").read_text().strip() if (run / "VERSIONS").exists() else ""
     text = render(result, ("" if whole else "(a part of the suite only) ") + info.replace("\n", ", "))
     (run / "REPORT.md").write_text(text)
