@@ -639,6 +639,10 @@ struct Control {
     //  - AMD blocks nearly every column it can: the matching trial runs,
     //    whatever skip_trial_gate says and on small matrices too, and more
     //    flops are accepted: the delays multiply AMD's;
+    //  - AMD's factor is dear enough for METIS and it blocks few columns:
+    //    nested dissection goes first, and where its factor is cheaper than
+    //    AMD's and it blocks few columns too, it is kept and the matching
+    //    trial spared;
     //  - an adopted matching ordering is compared with METIS, which replaces
     //    it when its factor is clearly cheaper and it blocks few columns;
     //  - AMD keeps the dense-row threshold of a single factorization.

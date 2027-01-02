@@ -23,6 +23,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -137,6 +138,11 @@ namespace smf
     static constexpr double kMetisMaxBlockedShare = 0.2;
     static constexpr double kAmdMaxBlockedShareForMetis = 0.225;
     static constexpr double kMetisOverMatchingFlops = 0.75;
+    // METIS on the whole graph is tried after the nested dissection where that
+    // one leaves this many flops per row in the expected factorizations. It
+    // takes 4 to 6 us per row more and saved up to 22% of the flops, at most
+    // 13% on the matrices below.
+    static constexpr double kSecondMetisFlopsPerRow = 2.5e6;
     // Below this share of AMD's there are no delays for a matching to prevent.
     static constexpr double kNoTrialBlockedShare = 0.005;
     // From this one on the trial runs in spite of the gate: qp_CONT-050, -100
@@ -1148,8 +1154,12 @@ namespace smf
                    flops * std::max(1, control.expected_refactors) >= kMetisFlopsPerRow * static_cast<double>(n);
         };
         const bool force_trial = weigh_blocked && amd_blocked >= kForceTrialBlockedShare;
-        const bool pointless_trial =
-            weigh_blocked && amd_blocked < kNoTrialBlockedShare && pays_for_metis(factor_flops(sym0));
+        // Both only where the gate is armed: without it the trial has already
+        // run at one thread.
+        const bool pointless_trial = gate_armed && weigh_blocked && amd_blocked < kNoTrialBlockedShare &&
+                                     pays_for_metis(factor_flops(sym0));
+        const bool metis_may_win = gate_armed && weigh_blocked && amd_blocked <= kAmdMaxBlockedShareForMetis &&
+                                   pays_for_metis(factor_flops(sym0));
         const double matching_ratio = !weigh_blocked                       ? kMatchingFlopsRatio
                                       : force_trial                        ? kBlockedMatchingFlopsRatio
                                       : amd_blocked < kNoTrialBlockedShare ? kUnblockedMatchingFlopsRatio
@@ -1163,13 +1173,72 @@ namespace smf
             deferred_gated = true;
         }
 
+        // Control::weigh_blocked_pivots: nested dissection where its time is
+        // paid for and AMD blocks few columns. It goes before the matching
+        // trial, which it spares where its factor is cheaper than AMD's: on
+        // such matrices the matching ordering lost to it in the end, after a
+        // trial of up to 3.9 s (kkt_nug08-3rd). Where it is not, the trial runs
+        // and the dissection is compared with an adopted matching ordering.
+        //
+        // parallel_nd_order comes first: half the time of METIS on the whole
+        // graph at one thread, and it scales. METIS follows where the first is
+        // no use (kkt_fome21: 1.24 and 0.62 of AMD's flops) or the
+        // factorizations to come are dear enough for a better one
+        // (kkt_pds-40: 0.41 and 0.32).
+        std::vector<Int> nd_perm, metis_perm;  // empty: not tried yet, or failed
+        bool nd_tried = false, metis_tried = false;
+        const auto adopt_dissection = [&](double max_flops) {
+            Int depth_c = 0;
+            // The candidate's flops, in sym1; infinite where it is no use.
+            const auto flops_of = [&](const std::vector<Int> &candidate) {
+                if (candidate.empty())
+                    return std::numeric_limits<double>::infinity();
+                depth_c = symbolic_counts(candidate.data(), sym1);
+                const double f = factor_flops(sym1);
+                return f <= max_flops && blocked_share() <= kMetisMaxBlockedShare
+                           ? f
+                           : std::numeric_limits<double>::infinity();
+            };
+            if (!std::exchange(nd_tried, true))
+            {
+                nd_perm.resize(sn_sz);
+                if (!parallel_nd_order(n, xadj, adj, nullptr, std::max(1, control.num_threads), nd_perm.data()))
+                    nd_perm.clear();
+            }
+            const double nd_flops = flops_of(nd_perm);
+            std::vector<Int> *best = std::isfinite(nd_flops) ? &nd_perm : nullptr;
+            if (nd_flops * std::max(1, control.expected_refactors) >= kSecondMetisFlopsPerRow * static_cast<double>(n))
+            {
+                if (!std::exchange(metis_tried, true))
+                {
+                    std::vector<Int> miperm(sn_sz);
+                    std::vector<Int> mxadj(xadj, xadj + sn_sz + 1), madj(adj, adj + nz_adj);  // METIS takes mutable arrays
+                    metis_perm.resize(sn_sz);
+                    if (!metis_node_nd(n, mxadj.data(), madj.data(), nullptr, metis_perm.data(), miperm.data()))
+                        metis_perm.clear();
+                }
+                if (flops_of(metis_perm) < nd_flops)
+                    best = &metis_perm;
+                else if (best)
+                    flops_of(nd_perm);  // back into sym1
+            }
+            if (!best)
+                return false;
+            perm = std::move(*best);
+            best->clear();
+            std::swap(sym0, sym1);
+            depth0 = depth_c;
+            info.ordering_used = static_cast<int>(OrderingMethod::METIS);
+            return true;
+        };
+
         // Control::skip_trial_gate: decide on the base AMD ordering's flops
         // per row (AMD: the same at every num_threads). A diagonal trial is
         // kept (its partial scale); otherwise, inside the band the trial is
         // skipped (the concurrent one stopped), else it runs as it would
         // have: serially from here (the same results as before the base
         // ordering), concurrently as already started.
-        if (auto_matching && (gate_armed || pointless_trial) && amd_ordered &&
+        if (auto_matching && gate_armed && amd_ordered &&
             (gated_matcher || deferred_gated || concurrent))
         {
             const bool diagonal = (gated_matcher || deferred_gated) ? false : concurrent->wait_initial_phase();
@@ -1177,8 +1246,15 @@ namespace smf
             {
                 const double flr = factor_flops(sym0) / static_cast<double>(n);
                 info.matching_gate_flops_per_row = flr;
-                const bool in_band = gate_armed && flr >= gate_min && flr <= control.skip_trial_max_flops_per_row;
-                if ((in_band && !force_trial) || pointless_trial)
+                const bool in_band = flr >= gate_min && flr <= control.skip_trial_max_flops_per_row;
+                bool skip = (in_band && !force_trial) || pointless_trial;
+                if (!skip && metis_may_win)
+                {
+                    lap(phases.matching);
+                    skip = adopt_dissection(factor_flops(sym0));
+                    lap(phases.ordering);
+                }
+                if (skip)
                 {
                     info.matching_trial_skipped = true;
                     auto_matching = false;
@@ -1335,36 +1411,13 @@ namespace smf
         }
         lap(phases.matching);
 
-        // Control::weigh_blocked_pivots: METIS against the adopted matching
-        // ordering. Its predicted flops alone mislead (see the next comment);
-        // with few blocked columns they hold. Where METIS on the whole graph
-        // is not clearly cheaper, the nested dissection of the trial below
-        // gets its turn (kkt_lp_pds_20: 0.67 and 0.30 of the flops).
+        // Control::weigh_blocked_pivots: nested dissection against the adopted
+        // matching ordering. Its predicted flops alone mislead (see the next
+        // comment); with few blocked columns they hold.
         if (weigh_blocked && info.ordering_used == static_cast<int>(OrderingMethod::Matching) &&
             amd_blocked <= kAmdMaxBlockedShareForMetis && pays_for_metis(matching_stats.flops))
         {
-            std::vector<Int> mperm(sn_sz);
-            const auto metis_wins = [&] {
-                const Int depth_m = symbolic_counts(mperm.data(), sym1);
-                if (factor_flops(sym1) > kMetisOverMatchingFlops * matching_stats.flops ||
-                    blocked_share() > kMetisMaxBlockedShare)
-                    return false;
-                perm = std::move(mperm);
-                std::swap(sym0, sym1);
-                depth0 = depth_m;
-                info.ordering_used = static_cast<int>(OrderingMethod::METIS);
-                return true;
-            };
-            bool adopted = false;
-            {
-                std::vector<Int> miperm(sn_sz);
-                std::vector<Int> mxadj(xadj, xadj + sn_sz + 1), madj(adj, adj + nz_adj);  // METIS takes mutable arrays
-                adopted = metis_node_nd(n, mxadj.data(), madj.data(), nullptr, mperm.data(), miperm.data()) &&
-                          metis_wins();
-            }
-            if (!adopted &&
-                parallel_nd_order(n, xadj, adj, nullptr, std::max(1, control.num_threads), mperm.data()))
-                metis_wins();
+            adopt_dissection(kMetisOverMatchingFlops * matching_stats.flops);
             lap(phases.ordering);
         }
 
@@ -1397,6 +1450,10 @@ namespace smf
                     if (spec_nd->th.joinable()) spec_nd->th.join();
                     if (spec_nd->ok) mperm = std::move(spec_nd->perm);
                     spec_nd.reset();
+                }
+                else if (!nd_perm.empty())
+                {
+                    mperm = std::move(nd_perm);
                 }
                 else
                 {

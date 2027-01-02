@@ -321,6 +321,55 @@ TEST(SkipTrialGate, DiagonalTrialIsKept) {
     }
 }
 
+// Control::weigh_blocked_pivots: a METIS ordering cheaper than AMD's that
+// blocks few columns spares the matching trial, at every thread count.
+TEST(SkipTrialGate, ACheaperMetisOrderingSparesTheTrial) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_METIS();
+    const CscLower A = multicommodity_kkt(24, 12);
+    Control c = gate_on(ipopt_control(1), kInf, kInf);  // skips nothing by itself
+    c.ordering = OrderingMethod::AutoParallel;
+    c.expected_refactors = 25;
+    Info amd_info, trial;
+    Solver solver;
+    Control amd = c;
+    amd.ordering = OrderingMethod::AMD;
+    ASSERT_NE(solver.analyse(A, amd, amd_info), nullptr);
+    ASSERT_NE(solver.analyse(A, c, trial), nullptr);
+    ASSERT_NE(trial.matching_trial, MatchingTrial::None) << "no trial to spare";
+    c.weigh_blocked_pivots = true;
+    std::vector<Int> order;
+    for (const int threads : {1, 4}) {
+        c.num_threads = threads;
+        c.deterministic = threads > 1;
+        Info info;
+        const auto ak = solver.analyse(A, c, info);
+        ASSERT_NE(ak, nullptr);
+        EXPECT_EQ(info.ordering_used, static_cast<int>(OrderingMethod::METIS)) << threads;
+        EXPECT_EQ(info.matching_trial, MatchingTrial::None) << threads;
+        EXPECT_TRUE(info.matching_trial_skipped) << threads;
+        EXPECT_LT(info.predicted_flops, amd_info.predicted_flops) << threads;
+        if (threads == 1) order = ak->perm;
+        EXPECT_EQ(ak->perm, order) << threads;
+        const RunResult r = run(A, c);
+        ASSERT_EQ(r.st, FactorStatus::Success);
+        for (const double x : r.x) ASSERT_NEAR(x, 1.0, 1e-6) << threads;
+    }
+    // Without the gate the trial runs, whatever the thread count.
+    c.skip_trial_gate = false;
+    for (const int threads : {1, 4}) {
+        c.num_threads = threads;
+        c.deterministic = true;
+        Info info;
+        const auto ak = solver.analyse(A, c, info);
+        ASSERT_NE(ak, nullptr);
+        EXPECT_NE(info.matching_trial, MatchingTrial::None) << threads;
+        EXPECT_FALSE(info.matching_trial_skipped) << threads;
+        if (threads == 1) order = ak->perm;
+        EXPECT_EQ(ak->perm, order) << threads;
+    }
+}
+
 // The safety net: a badly scaled KKT (D_i = 10^U(-6, 6)) whose skipped
 // trial leaves the base AMD ordering unscaled, so even at u = 1e-8 its
 // delays inflate the front work past the rescue's ratio (86x on the Smf
