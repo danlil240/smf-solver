@@ -162,6 +162,7 @@ TEST(CApiTest, AnalyseThreads) {
                 }
                 double error = 0.0, size = 0.0;
                 for (int i = 0; i < n; ++i) {
+                    ASSERT_TRUE(std::isfinite(r[i]) && std::isfinite(x[i])) << "entry " << i;
                     error = std::max(error, std::abs(r[i]));
                     size  = std::max(size, std::abs(x[i]));
                 }
@@ -1944,14 +1945,20 @@ std::vector<double> random_vector(int n, unsigned seed) {
 
 double largest(const std::vector<double>& x) {
     double m = 0.0;
-    for (const double v : x) m = std::max(m, std::abs(v));
+    for (const double v : x) {
+        EXPECT_TRUE(std::isfinite(v)); /* std::max would drop a NaN */
+        m = std::max(m, std::abs(v));
+    }
     return m;
 }
 
 void expect_close(const std::vector<double>& a, const std::vector<double>& b, double tol) {
     ASSERT_EQ(a.size(), b.size());
     double worst = 0.0;
-    for (std::size_t i = 0; i < a.size(); ++i) worst = std::max(worst, std::abs(a[i] - b[i]));
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        ASSERT_TRUE(std::isfinite(a[i]) && std::isfinite(b[i])) << "entry " << i;
+        worst = std::max(worst, std::abs(a[i] - b[i]));
+    }
     EXPECT_LE(worst, tol * std::max(largest(b), 1e-300));
 }
 
