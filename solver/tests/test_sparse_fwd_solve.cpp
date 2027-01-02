@@ -397,6 +397,45 @@ TEST(SparseFwdSolve, BandedSpdSolveForwardSparseVisitsOnlyItsReach) {
 }
 
 // ===========================================================================
+// Test 3d — SolveForwardSparseSumsDuplicatesBeforeScaling
+//
+// Two entries of one row that cancel, and that the row's scale factor alone
+// would take to infinity, leave the result as if they were not there.
+// ===========================================================================
+TEST(SparseFwdSolve, SolveForwardSparseSumsDuplicatesBeforeScaling) {
+    const int n = 60;
+    CscLower A = make_tridiag(n);
+    for (double &v : A.values) v *= 0.01;
+    Control ctrl;
+    ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+    ctrl.scaling = ScalingMethod::Equilibration;
+    Info info;
+    Solver s;
+    FactorKeep fk;
+    const auto ak = s.analyse(A, ctrl, info);
+    ASSERT_NE(ak.get(), nullptr);
+    ASSERT_EQ(s.factor(*ak, ctrl, info, fk), FactorStatus::Success);
+    ASSERT_FALSE(fk.solve_steps.empty());
+    ASSERT_EQ(fk.scale.size(), static_cast<std::size_t>(n));
+
+    SparseForwardWork work;
+    std::vector<Int> slot(static_cast<std::size_t>(n)), slot1 = slot;
+    std::vector<double> val(static_cast<std::size_t>(n)), val1 = val;
+    for (int r = 0; r < n; ++r) {
+        ASSERT_GT(fk.scale[static_cast<std::size_t>(r)], 2.0) << "premise: scaling 1e308 overflows";
+        const Int q = (r + 7) % n;
+        const Int nx1 = solve_forward_sparse(fk, work, std::vector<Int>{q}, std::vector<double>{1.0}, slot1, val1);
+        const Int nx = solve_forward_sparse(fk, work, std::vector<Int>{r, q, r}, std::vector<double>{1e308, 1.0, -1e308},
+                                            slot, val);
+        ASSERT_EQ(nx, nx1) << r;
+        for (std::size_t k = 0; k < static_cast<std::size_t>(nx); ++k) {
+            EXPECT_EQ(slot[k], slot1[k]) << r;
+            EXPECT_DOUBLE_EQ(val[k], val1[k]) << r;
+        }
+    }
+}
+
+// ===========================================================================
 // Test 4 — ZeroRHS
 //
 // Any matrix, RHS = all-zeros → x_out = all-zeros, reach empty.

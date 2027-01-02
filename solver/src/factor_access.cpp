@@ -178,13 +178,19 @@ Int solve_forward_sparse(const FactorKeep &fkeep, SparseForwardWork &w, std::spa
     x_val[z(nx)] = v;
     ++nx;
   };
-  for (std::size_t t = 0; t < idx.size(); ++t)
-    w.x[z(fkeep.iperm[z(idx[t])])] += scaled ? val[t] * fkeep.scale[z(idx[t])] : val[t];
+  // Scaled after the sum, like a dense b: large duplicates that cancel would
+  // overflow the other way round.
+  for (std::size_t t = 0; t < idx.size(); ++t) w.x[z(fkeep.iperm[z(idx[t])])] += val[t];
+  w.rows.assign(idx.begin(), idx.end());
+  std::sort(w.rows.begin(), w.rows.end());
+  w.rows.erase(std::unique(w.rows.begin(), w.rows.end()), w.rows.end());
+  if (scaled)
+    for (const Int i : w.rows) w.x[z(fkeep.iperm[z(i)])] *= fkeep.scale[z(i)];
 
   if (fkeep.use_banded_spd) {
     const Int kd = fkeep.band_kd, lda = kd + 1;
     w.reach.clear();
-    for (const Int i : idx) w.reach.push_back(fkeep.iperm[z(i)]);
+    for (const Int i : w.rows) w.reach.push_back(fkeep.iperm[z(i)]);
     std::sort(w.reach.begin(), w.reach.end());
     Int j = 0; // the slots below it are done
     for (const Int start : w.reach) {
@@ -211,7 +217,7 @@ Int solve_forward_sparse(const FactorKeep &fkeep, SparseForwardWork &w, std::spa
   // front. The rows a front leaves are all in the front that takes the next of
   // them, so that one leads on to the others.
   w.reach.clear();
-  for (const Int i : idx) {
+  for (const Int i : w.rows) {
     Int k = w.row_step[z(fkeep.iperm[z(i)])];
     while (k >= 0 && !w.in_reach[z(k)]) {
       w.in_reach[z(k)] = 1;
