@@ -1,4 +1,5 @@
 #include "smf/ipm_session.hpp"
+#include "smf/factor_access.hpp"
 #include "smf/slack_elimination.hpp"
 
 #include "smf/factor_indef.hpp"
@@ -306,8 +307,19 @@ ErrorCode IpmSession::run_analysis() {
   return ErrorCode::Success;
 }
 
+bool IpmSession::factor_accessible() const {
+  return solvable_ && !aborted_ && !scalar_active_ && factor_access_supported(fk_);
+}
+
+bool IpmSession::set_factor_pivots(std::span<const double> d) {
+  if (!factor_accessible() || !set_pivots(fk_, d)) return false;
+  pivots_replaced_ = true;
+  return true;
+}
+
 IpmFactorStatus IpmSession::factor(std::span<const double> values,
                                    std::optional<int> expected_negatives) {
+  pivots_replaced_ = false;
   solvable_ = false;
   aborted_ = false;
   pending_accept_ = false;
@@ -1030,7 +1042,7 @@ int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
   // Control::static_fallback_after_cascade, both off by default: otherwise
   // the solve is as before.
   const bool static_refine = fk_.static_path && refinement_advised(fk_) && !regularized();
-  bool refine_solve = (regularized() || static_refine) && job == SolveJob::Full && b != nullptr &&
+  bool refine_solve = (regularized() || static_refine) && !pivots_replaced_ && job == SolveJob::Full && b != nullptr &&
                       n == mat_.n && nrhs > 0 && fk_.analysis != nullptr && !fk_.is_posdef;
   if (refine_solve && static_refine) {
     // The refinement matrix outside the regularized mode: its pattern
@@ -1051,7 +1063,7 @@ int IpmSession::solve(double* b, int n, int nrhs, SolveJob job) {
   const std::size_t len = static_cast<std::size_t>(n > 0 ? n : 0) * static_cast<std::size_t>(nrhs > 0 ? nrhs : 0);
   // Feature 5: refine the solve, unless it is the caller's own refinement.
   const bool plain = job == SolveJob::Full && b != nullptr && n == mat_.n && nrhs > 0 && !last_spd_ok_ &&
-                     ipm_.static_mode == StaticMode::Off && !refine_solve;
+                     ipm_.static_mode == StaticMode::Off && !refine_solve && !pivots_replaced_;
   const bool matching = plain && ipm_.refine == IpmRefine::Matching && !caller_refines_ && amplifying_scale();
   bool refine_own = matching || (plain && refine_active_);
   // Matching alone needs to know the caller only once there is such a scale.
