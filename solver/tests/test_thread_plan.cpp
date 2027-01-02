@@ -1118,3 +1118,46 @@ TEST(ThreadPlan, SmallTreeStaysSerialWithoutFloor) {
     EXPECT_TRUE(plan_is_serial(total, c));
     EXPECT_EQ(plan_threads(t.view(), 8, c).threads, 1);
 }
+
+// The costs an analysis compares orderings by: the thread count is the one the
+// factorization picks, above and below the front-cost floor; one thread costs
+// every front's work and every solve entry; threads make both cheaper.
+TEST(ThreadPlan, TreeCostsFollowTheFactorizationsPlan) {
+    for (const int m : {20, 60, 120, 200}) {
+        const CscLower A = laplacian_2d(m);
+        Control ctrl;
+        ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
+        ctrl.pivot_u = 1e-8;
+        Solver solver;
+        Info info;
+        auto ak = solver.analyse(A, ctrl, info);
+        ASSERT_NE(ak.get(), nullptr);
+        std::vector<Int> parent, rows, pivots;
+        double work = 0.0, entries = 0.0;
+        for (std::size_t s = 0; s < ak->supernodes.size(); ++s) {
+            parent.push_back(ak->supernodes[s].parent);
+            rows.push_back(ak->front_size(static_cast<Int>(s)));
+            pivots.push_back(ak->supernodes[s].width());
+            const double f = rows.back(), p = pivots.back();
+            work += f * f * p + ctrl.thread_cost_per_front_entry * f * f;
+            entries += f * p;
+        }
+        for (const int threads : {1, 2, 4, 8}) {
+            ctrl.num_threads = threads;
+            FactorKeep fk;
+            NumericWorkspace ws;
+            ASSERT_EQ(solver.factor(*ak, A.values, ctrl, info, fk, ws), FactorStatus::Success);
+            const TreeCosts c = tree_costs(parent, rows, pivots, ctrl);
+            EXPECT_EQ(c.threads, info.threads_used) << "m=" << m << ", " << threads << " threads";
+            EXPECT_EQ(c.serial, work);
+            EXPECT_LE(c.solve, entries);
+            if (c.threads == 1) {
+                EXPECT_EQ(c.factor, c.serial);
+                EXPECT_EQ(c.solve, entries);
+            } else {
+                EXPECT_LT(c.factor, c.serial);
+                EXPECT_GT(c.factor, c.serial / c.threads);
+            }
+        }
+    }
+}

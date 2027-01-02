@@ -707,6 +707,15 @@ struct Control {
     // model chooses a count (both are evaluated for the plan trace alone,
     // SMF_BENCH_PLAN_TRACE), so thread counts are fixed for scaling
     // measurements.
+    // auto_threads also covers the ordering, which then depends on
+    // num_threads: where an AutoParallel analysis (n > 8192) ends with an
+    // ordering whose fronts form one long path, and num_threads > 1, nested
+    // dissection is tried too. It is kept when a factorization with its solves
+    // is predicted clearly faster on the threads, whatever flops it adds, and
+    // tried only when expected_refactors of them can repay it. Typical for
+    // trajectory and collocation problems. Not where about half of the columns
+    // or more lack a usable diagonal (see weigh_blocked_pivots: the delays),
+    // and never in deterministic mode.
     bool           auto_threads  = true;
     // The factor cost model's terms in front-work units (f^2 p). Fitted
     // offline on the Ryzen 9950X3D (2 CCDs of 8 cores) against measured

@@ -105,7 +105,8 @@ inline int plugin_threads_parse(const char *v)
 /// as unset.
 /// Note: with num_threads > 1 the analysis changes too, not only the
 /// factorization's speed: AutoParallel orders large matrices with parallel
-/// nested dissection instead of serial METIS and the matching trial runs
+/// nested dissection instead of serial METIS, also where only the threads
+/// repay it (Control::auto_threads), and the matching trial runs
 /// concurrently, so orderings, delays, fill and hence IPOPT's iterates can
 /// differ from the serial plugin and depend on the thread count.
 /// SMF_NUM_THREADS=1 restores the serial plugin; Control::deterministic

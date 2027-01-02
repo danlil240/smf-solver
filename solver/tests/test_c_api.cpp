@@ -1188,13 +1188,14 @@ struct LowerCsc {
     }
 };
 
-// KKT matrix [D A'; A 0] of a discretized PDE with k x k states: A is a
-// 5-point stencil, D is far too small to pivot on.
-LowerCsc pde_kkt(int k) {
-    const int m = k * k;
+// KKT matrix [D A'; A 0] of a discretized PDE with k x ny states (ny 0: k): A
+// is a 5-point stencil, D is far too small to pivot on.
+LowerCsc pde_kkt(int k, int ny = 0) {
+    if (ny == 0) ny = k;
+    const int m = k * ny;
     std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(2) * m);
     const auto at = [k](int x, int y) { return x + k * y; };
-    for (int y = 0; y < k; ++y)
+    for (int y = 0; y < ny; ++y)
         for (int x = 0; x < k; ++x) {
             const int s = at(x, y);
             auto& c = cols[static_cast<std::size_t>(s)];
@@ -1203,7 +1204,7 @@ LowerCsc pde_kkt(int k) {
             if (x > 0) c.emplace_back(m + at(x - 1, y), -1.0);
             if (x + 1 < k) c.emplace_back(m + at(x + 1, y), -1.0);
             if (y > 0) c.emplace_back(m + at(x, y - 1), -1.0);
-            if (y + 1 < k) c.emplace_back(m + at(x, y + 1), -1.0);
+            if (y + 1 < ny) c.emplace_back(m + at(x, y + 1), -1.0);
             cols[static_cast<std::size_t>(m + s)].emplace_back(m + s, 0.0);
         }
     return LowerCsc(std::move(cols));
@@ -1311,6 +1312,35 @@ LowerCsc trajectory_kkt(int steps) {
     return LowerCsc(std::move(cols));
 }
 
+// The same with 12 states in a row, each coupled to its neighbours, and 4
+// controls per node: larger fronts. free_states: the objective leaves out two
+// states of every node but the first, and half of the diagonal is zero.
+LowerCsc dynamics_kkt(int steps, bool free_states = false) {
+    const int states = 12, width = 16, vars = width * (steps + 1);
+    const double h = 1.0 / steps;
+    std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(vars + states * steps));
+    for (int node = 0; node <= steps; ++node)
+        for (int k = 0; k < width; ++k) {
+            const int j = node * width + k;
+            auto& c = cols[static_cast<std::size_t>(j)];
+            c.emplace_back(j, free_states && node > 0 && k < 2 ? 0.0 : k < states ? 1e-2 : 1e-4);
+            for (const int i : {node - 1, node}) {
+                if (i < 0 || i == steps) continue;
+                const double step = i < node ? 1.0 : -1.0;
+                for (int e = 0; e < states; ++e) {
+                    const int row = vars + i * states + e;
+                    if (k >= states) {
+                        if (e / 3 == k - states) c.emplace_back(row, -0.5 * h);
+                    } else if (std::abs(e - k) <= 1) {
+                        c.emplace_back(row, e == k ? step + h : -0.5 * h);
+                    }
+                }
+            }
+        }
+    for (int r = vars; r < vars + states * steps; ++r) cols[static_cast<std::size_t>(r)].emplace_back(r, 0.0);
+    return LowerCsc(std::move(cols));
+}
+
 // KKT matrix of a heat equation with a boundary control: implicit Euler, nt
 // steps on nx points. The states' diagonal is too small to pivot on.
 LowerCsc heat_kkt(int nx, int nt) {
@@ -1333,11 +1363,11 @@ LowerCsc heat_kkt(int nx, int nt) {
     return LowerCsc(std::move(cols));
 }
 
-// The first factorization of a session with the default control, 1 thread.
-smf_ipm_info_t ipm_first_factor(const LowerCsc& a, int ordering) {
+// The first factorization of a session with the default control.
+smf_ipm_info_t ipm_first_factor(const LowerCsc& a, int ordering, int num_threads = 1) {
     smf_ipm_control_t ctrl;
     smf_ipm_default_control(&ctrl);
-    ctrl.num_threads = 1;
+    ctrl.num_threads = num_threads;
     ctrl.ordering = ordering;
     smf_ipm_info_t info;
     std::memset(&info, 0, sizeof(info));
@@ -1407,4 +1437,102 @@ TEST(CApiTest, IpmSessionKeepsAmdWhereEveryVariableIsAPivot) {
     const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO);
     EXPECT_EQ(used.ordering_used, amd.ordering_used);
     EXPECT_LE(used.num_flops, amd.num_flops);
+}
+
+// AMD eliminates a trajectory from its ends towards the middle: one path of
+// fronts, which one thread factors alone. At several threads the ordering is a
+// dissection, whose parts are independent.
+TEST(CApiTest, IpmSessionSplitsATrajectoryForItsThreads) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_METIS();
+    const LowerCsc a = dynamics_kkt(3000);
+    const smf_ipm_info_t amd = ipm_first_factor(a, SMF_ORDER_AMD);
+    const smf_ipm_info_t metis = ipm_first_factor(a, SMF_ORDER_METIS);
+    const smf_ipm_info_t serial = ipm_first_factor(a, SMF_ORDER_AUTO);
+    EXPECT_EQ(serial.ordering_used, amd.ordering_used);
+    EXPECT_EQ(serial.num_flops, amd.num_flops);
+    const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO, 8);
+    EXPECT_EQ(used.ordering_used, metis.ordering_used);
+    EXPECT_EQ(used.num_neg, amd.num_neg);
+    EXPECT_LT(used.num_delay, a.n / 100);
+}
+
+// Not where as many columns lack a usable diagonal as have one: the dissection
+// delays too many pivots, and the factors then depend on the threads' timing
+// enough to change an interior point method's steps.
+TEST(CApiTest, IpmSessionKeepsATrajectoryWithFreeStatesWhole) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_METIS();
+    const LowerCsc a = dynamics_kkt(3000, true);
+    const smf_ipm_info_t serial = ipm_first_factor(a, SMF_ORDER_AUTO);
+    const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO, 8);
+    EXPECT_EQ(used.ordering_used, serial.ordering_used);
+    EXPECT_EQ(used.num_flops, serial.num_flops);
+}
+
+// Nor where the fronts are so small that 25 factorizations gain little more
+// than the dissection costs: most runs are not that long.
+TEST(CApiTest, IpmSessionKeepsATrajectoryOfSmallFrontsWhole) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_METIS();
+    const LowerCsc a = trajectory_kkt(20000);
+    const smf_ipm_info_t serial = ipm_first_factor(a, SMF_ORDER_AUTO);
+    const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO, 8);
+    EXPECT_EQ(used.ordering_used, serial.ordering_used);
+    EXPECT_EQ(used.num_flops, serial.num_flops);
+}
+
+// Not where the states have no usable diagonal either: a dissection, without
+// the matching's 2x2 pivots, delays them by the thousand.
+TEST(CApiTest, IpmSessionKeepsTheMatchingOnALongPdeStrip) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_METIS();
+    const LowerCsc a = pde_kkt(10, 4000);
+    const smf_ipm_info_t serial = ipm_first_factor(a, SMF_ORDER_AUTO);
+    const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO, 8);
+    EXPECT_EQ(used.ordering_used, serial.ordering_used);
+    EXPECT_EQ(used.num_flops, serial.num_flops);
+    EXPECT_LT(used.num_delay, a.n / 100);
+}
+
+// The same choice in a Solver, and what it depends on: deterministic mode has
+// one ordering at every thread count, and a single factorization does not
+// repay the dissection.
+TEST(CApiTest, ATrajectoryIsSplitOnlyWhereThreadsMayChangeTheOrdering) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_METIS();
+    const LowerCsc a = dynamics_kkt(3000);
+    smf::CscLower m;
+    m.n = a.n;
+    m.col_ptr.assign(a.col_ptr.begin(), a.col_ptr.end());
+    m.row_idx.assign(a.row_idx.begin(), a.row_idx.end());
+    m.values = a.values;
+    smf::Control ctrl;
+    ctrl.matrix_type = smf::MatrixType::RealSymmetricIndefinite;
+    ctrl.ordering = smf::OrderingMethod::AutoParallel;
+    ctrl.pivot_u = 1e-8;
+    ctrl.expected_refactors = 25;
+    const auto order = [&] {
+        smf::Info info;
+        smf::Solver solver;
+        const auto ak = solver.analyse(m, ctrl, info);
+        return ak ? std::vector<smf::Int>(ak->perm.begin(), ak->perm.end()) : std::vector<smf::Int>();
+    };
+    ctrl.num_threads = 1;
+    const auto serial = order();
+    ASSERT_EQ(static_cast<int>(serial.size()), a.n);
+    ctrl.num_threads = 8;
+    const auto split = order();
+    EXPECT_NE(split, serial);
+    EXPECT_EQ(order(), split);
+    ctrl.expected_refactors = 1;
+    EXPECT_EQ(order(), serial);
+    ctrl.expected_refactors = 25;
+    ctrl.auto_threads = false;
+    EXPECT_EQ(order(), serial);
+    ctrl.auto_threads = true;
+    ctrl.deterministic = true;
+    const auto deterministic = order();
+    ctrl.num_threads = 1;
+    EXPECT_EQ(order(), deterministic);
 }
