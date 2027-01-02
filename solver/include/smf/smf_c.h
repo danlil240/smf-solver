@@ -483,7 +483,8 @@ SMF_C_API int smf_ipm_solve_forward_sparse(smf_ipm_session_t session,
  * tol times the largest entry. tol = 0 takes 1e-10; a small pivot threshold
  * (ctrl->u) or a badly scaled matrix may need more. Zero pivots must have been
  * recognised as such: see zero_pivot_tol in smf_ipm_control_t. SMF_INDEF
- * factors only.
+ * factors only. SMF_ERR_INVALID_ARG, x unchanged, when b has a NaN or an infinity
+ * or its forward solve overflows.
  *
  * @param x  Length n: b on input, the result on output.
  */
