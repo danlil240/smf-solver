@@ -1206,6 +1206,8 @@ int smf_ipm_solve_fredholm(smf_ipm_session_t session, double* x, double tol, int
         // pivots: A x = S^{-1} P L D z = 0, and b^T x = y^T z.
         std::vector<double> y(x, x + n), z(static_cast<std::size_t>(n), 0.0);
         if (s.solve(y.data(), n, 1, smf::SolveJob::Forward) != 0) return SMF_ERR_INTERNAL;
+        // The comparison below says nothing about an infinity or a NaN.
+        if (!std::all_of(y.begin(), y.end(), [](double v) { return std::isfinite(v); })) return SMF_ERR_INVALID_ARG;
         double largest = 0.0, at_zero = 0.0;
         for (const double v : y) largest = std::max(largest, std::abs(v));
         for (const smf::DiagSolveEntry& e : s.factor_keep().diag())

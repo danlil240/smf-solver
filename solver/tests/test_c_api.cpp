@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <gtest/gtest.h>
 #include <random>
 #include <span>
@@ -2222,6 +2223,30 @@ TEST(CApiFactorAccess, ReplacedDIsUsedByEverySolve) {
         expect_close(s.solve(SMF_SOLVE_FULL, b1), x1, 1e-9);
     }
     EXPECT_GT(nearly_singular, 0);
+}
+
+TEST(CApiFactorAccess, FredholmRefusesWhatIsNotFinite) {
+    Lower a; /* diag(1, 0) */
+    a.entry(0, 1.0);
+    a.end_column();
+    a.entry(1, 0.0);
+    a.end_column();
+    Session s;
+    s.ctrl.scaling = SMF_SCALE_NONE;
+    s.ctrl.keep_scale = 1;
+    double scale[] = {1.0, 2.0};
+    ASSERT_EQ(s.factor(a, SMF_INDEF, scale), SMF_ERR_SINGULAR);
+    int consistent = -1;
+    std::vector<double> x = {1.0, 1e307};
+    ASSERT_EQ(smf_ipm_solve_fredholm(s.s, x.data(), 0.0, &consistent), SMF_OK);
+    EXPECT_EQ(consistent, 0);
+    const double inf = std::numeric_limits<double>::infinity(), nan = std::numeric_limits<double>::quiet_NaN();
+    /* The first is finite, and the scale factor 2 takes it to infinity. */
+    for (const std::vector<double>& b : {std::vector<double>{1.0, 1e308}, {1.0, inf}, {1.0, nan}, {nan, 1.0}}) {
+        x = b;
+        EXPECT_EQ(smf_ipm_solve_fredholm(s.s, x.data(), 0.0, &consistent), SMF_ERR_INVALID_ARG);
+        EXPECT_EQ(std::memcmp(x.data(), b.data(), 2 * sizeof(double)), 0);
+    }
 }
 
 TEST(CApiFactorAccess, FredholmAlternative) {
