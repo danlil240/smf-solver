@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -822,6 +823,46 @@ int smf_ipm_analyse_user_order(smf_ipm_session_t        session,
                                const smf_ipm_control_t* ctrl,
                                smf_ipm_info_t*          info) {
     return ipm_analyse(session, n, col_ptr, row_idx, values, true, perm, ctrl, info);
+}
+
+int smf_ipm_analyse_64(smf_ipm_session_t        session,
+                       int64_t                  n,
+                       const int64_t*           col_ptr,
+                       const int64_t*           row_idx,
+                       const double*            values,
+                       const int64_t*           perm,
+                       const smf_ipm_control_t* ctrl,
+                       smf_ipm_info_t*          info) {
+    reset_ipm_info(info, SMF_ERR_INVALID_ARG);
+    if (!session || n <= 0 || !col_ptr || !row_idx) return SMF_ERR_INVALID_ARG;
+    constexpr int64_t kMaxOrder = std::numeric_limits<int>::max();
+    constexpr int64_t kMaxEntries = kMaxOrder / 2;  // the symmetric adjacency holds each twice
+    if (n > kMaxOrder || col_ptr[n] > kMaxEntries) {
+        reset_ipm_info(info, SMF_ERR_TOO_LARGE);
+        return SMF_ERR_TOO_LARGE;
+    }
+    if (col_ptr[0] != 0 || col_ptr[n] < 0) return SMF_ERR_INVALID_ARG;
+    try {
+        // Every value in [0, limit], else false; the order of col_ptr is
+        // checked with the pattern.
+        const auto narrow = [](const int64_t* from, int64_t count, int64_t limit, std::vector<int>& to) {
+            to.resize(static_cast<std::size_t>(count));
+            for (std::size_t k = 0; k < to.size(); ++k) {
+                if (from[k] < 0 || from[k] > limit) return false;
+                to[k] = static_cast<int>(from[k]);
+            }
+            return true;
+        };
+        std::vector<int> cp, ri, pv;
+        if (!narrow(col_ptr, n + 1, col_ptr[n], cp) || !narrow(row_idx, col_ptr[n], n - 1, ri) ||
+            (perm && !narrow(perm, n, n - 1, pv)))
+            return SMF_ERR_INVALID_ARG;
+        return ipm_analyse(session, static_cast<int>(n), cp.data(), ri.data(), values, perm != nullptr, pv.data(),
+                           ctrl, info);
+    } catch (...) {
+        reset_ipm_info(info, SMF_ERR_INTERNAL);
+        return SMF_ERR_INTERNAL;
+    }
 }
 
 int smf_ipm_factor(smf_ipm_session_t        session,

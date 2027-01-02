@@ -88,6 +88,7 @@ typedef struct smf_ipm_session_s* smf_ipm_session_t;
 #define SMF_ERR_WRONG_INERTIA    4   /**< Factor aborted early after exceeding target negs;
                                           SMF_SOLVE_HALF_*: D is not positive definite     */
 #define SMF_ERR_INEXACT_INERTIA  5   /**< Static pivot perturbed inertia; regularize       */
+#define SMF_ERR_TOO_LARGE        6   /**< smf_ipm_analyse_64: beyond the limits given there */
 
 /* -------------------------------------------------------------------------
  * Matrix type  (passed to smf_factor / smf_ipm_factor)
@@ -360,6 +361,25 @@ SMF_C_API int smf_ipm_analyse_user_order(smf_ipm_session_t        session,
                                          const int*               perm,
                                          const smf_ipm_control_t* ctrl,
                                          smf_ipm_info_t*          info);
+
+/**
+ * smf_ipm_analyse() and smf_ipm_analyse_user_order() for a pattern held in
+ * 64-bit integers. perm may be NULL: a computed order (ctrl->ordering). The
+ * session's other calls take no pattern and are the same for both.
+ *
+ * The matrix is stored with 32-bit indices: this saves the caller a conversion,
+ * and is no way to larger matrices. n > 2^31 - 1 or col_ptr[n] > 2^30 - 1 gives
+ * SMF_ERR_TOO_LARGE, before row_idx is read. The factor is addressed with 64
+ * bits and may have more entries than that (smf_ipm_info_t::num_factor).
+ */
+SMF_C_API int smf_ipm_analyse_64(smf_ipm_session_t        session,
+                                 int64_t                  n,
+                                 const int64_t*           col_ptr,
+                                 const int64_t*           row_idx,
+                                 const double*            values,
+                                 const int64_t*           perm,
+                                 const smf_ipm_control_t* ctrl,
+                                 smf_ipm_info_t*          info);
 
 /**
  * Factorize new numerical values (in the same entry order passed to
