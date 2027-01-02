@@ -53,6 +53,7 @@ A JSON file says where they are:
 
 `matrices` is a list of `{"name": ..., "path": ..., "mtype": "spd" or "indefinite"}`, for recorded sequences also `"mode": "warm_sequence"` and
 `"seq"`, the file with the values. A process over `memory_gb` is stopped and counts as not solved.
+Optional: `between`, a shell command that runs between two measurements while nothing is timed, for example to let a job queue run short jobs.
 
 `uno` is a folder with `uno_ampl`, `uno_mittelmann.opt` and `lib/`. `libraries` holds OpenBLAS and SuiteSparse AMD, with their headers in `../include`.
 `cores` are one CPU number per physical core. `single_cores` of them run the 1-thread part, two per problem.

@@ -161,11 +161,10 @@ def wanted(part, name, b, h):
     return next((more if doubt else reps for below, reps, more in REPEATS if longest < below), 1)
 
 
-def let_others_through():
-    """Inside a job queue that asks for it: let short waiting jobs run between two measurements."""
-    flag, command = os.environ.get("JOBQ_YIELD"), os.path.expanduser("~/tools/jobq/jobq")
-    if flag and os.path.exists(flag) and os.path.exists(command):
-        subprocess.run([command, "yield"])
+def pause(cfg):
+    """The config's own command between two measurements, for example to let short jobs of a queue run. Its result does not matter."""
+    if cfg.get("between"):
+        subprocess.run(cfg["between"], shell=True)
 
 
 def bench(run, cfg, parts, names):
@@ -204,7 +203,7 @@ def bench(run, cfg, parts, names):
         list(pool.map(lane, pairs))
     if "ipopt8" in parts:
         for name in names["ipopt8"]:
-            let_others_through()
+            pause(cfg)
             problem("ipopt8", name, [cores[:8]])
     if "asb1" in parts:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("SMF_", "OMP_", "OPENBLAS_", "LD_"))}
@@ -214,7 +213,7 @@ def bench(run, cfg, parts, names):
         subprocess.run(["taskset", "-c", ",".join(map(str, cores)), cfg["python"], str(HERE / "asb_problems.py"), str(run / "asb.jsonl"),
                         str(len(cores)), *(str(run / a / "libsmf_ma97.so") for a in ARMS), *plan], env=env, check=True)
     if single := [p for p in parts if p.startswith(("mat", "session"))]:
-        matrices.bench(run, cfg, single, names, rec, let_others_through)
+        matrices.bench(run, cfg, single, names, rec, lambda: pause(cfg))
     return 0
 
 

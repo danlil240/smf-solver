@@ -2,12 +2,13 @@
 import json
 import pathlib
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent / "pr_suite"))
 
 from matrices import read_replay, read_session  # noqa: E402
-from run import LISTS, PROBLEMS, parse, wanted  # noqa: E402
+from run import LISTS, PROBLEMS, parse, pause, wanted  # noqa: E402
 from score import in_doubt  # noqa: E402
 
 IPOPT = """
@@ -53,6 +54,13 @@ class TestPrSuiteRun(unittest.TestCase):
         r = parse("ipopt", "Segmentation fault")
         self.assertFalse(r["ok"])
         self.assertIn("Segmentation fault", r["status"])
+
+    def test_command_between_measurements(self):
+        pause({})
+        with tempfile.TemporaryDirectory() as d:
+            pause({"between": f'echo x > "{d}/ran"'})
+            self.assertTrue((pathlib.Path(d) / "ran").exists())
+            pause({"between": "exit 3"})
 
     def test_repeats(self):
         self.assertEqual(repeats([], []), 1)
