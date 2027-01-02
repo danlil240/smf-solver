@@ -286,7 +286,7 @@ bool SmfSolverInterface::InitializeImpl(
    options.GetStringValue("smf_deterministic", opt, prefix);
    control_.deterministic = (opt == "yes") ? 1 : 0;
 
-   control_.continue_on_singular = 0;
+   control_.continue_on_singular = 1;
    control_.honest_inertia = 1;
 
    numneg_ = 0;
@@ -382,6 +382,10 @@ ESymSolverStatus SmfSolverInterface::MultiSolve(
    if( new_matrix || pivtol_changed_ )
    {
       smf_ipm_control_t fc = control_;
+      /* IPOPT perturbs a singular matrix and never solves with its factor, so none
+       * has to be finished. Only here: a solve that falls back to another factor
+       * (slack elimination) must not fail because that one is singular. */
+      fc.continue_on_singular = 0;
       double* scale_ptr = NULL;
       const bool did_rescale = (scaling_mode_ == SCALE_MODE_DYNAMIC && dynamic_active_ && rescale_);
 
