@@ -577,8 +577,9 @@ TEST(SkipTrialFallback, AFactorizationThatCannotFallBackGetsTheTrial) {
         Info ir;
         const auto ref = s.analyse(*A, gate_off, ir);
         ASSERT_NE(ref, nullptr);
+        const RunResult alone = run(*A, on);
         for (std::size_t k = 0; k < no.size(); ++k) {
-            Info ia, i1, i2, j1;
+            Info ia, i1, i2, i3, j1;
             const auto ak = s.analyse(*A, on, ia);
             ASSERT_NE(ak, nullptr);
             ASSERT_TRUE(ia.matching_trial_skipped);
@@ -593,9 +594,16 @@ TEST(SkipTrialFallback, AFactorizationThatCannotFallBackGetsTheTrial) {
             EXPECT_EQ(i1.delayed_pivots, j1.delayed_pivots) << k;
             EXPECT_EQ(factor_by_steps(f1), factor_by_steps(g1)) << k;
             // Once per analysis; a factorization that can fall back takes it too.
+            // Deterministic mode: once per FactorKeep, and another one decides
+            // for itself, as if it were the analysis' first.
             EXPECT_EQ(s.factor(*ak, on, i2, f2), FactorStatus::Success) << k;
-            EXPECT_EQ(i2.skip_trial_fallbacks, 0) << k;
+            EXPECT_EQ(i2.skip_trial_fallbacks, deterministic_mode(on) ? alone.ifac.skip_trial_fallbacks : 0) << k;
             EXPECT_EQ(i2.num_zero, 0) << k;
+            if (deterministic_mode(on)) {
+                EXPECT_EQ(factor_by_steps(f2), factor_by_steps(alone.fk)) << k;
+            }
+            EXPECT_EQ(s.factor(*ak, on, i3, f1), FactorStatus::Success) << k;
+            EXPECT_EQ(i3.skip_trial_fallbacks, 0) << k;
         }
     }
     // A skip the plain gate makes too: nothing is owed.

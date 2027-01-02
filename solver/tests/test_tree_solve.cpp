@@ -6,6 +6,7 @@
 #include "optional_libraries.hpp"
 #include "parallel/tree_solve.hpp"
 #include "smf/control.hpp"
+#include "smf/determinism.hpp"
 #include "smf/info.hpp"
 #include "smf/ipm_session.hpp"
 #include "smf/solve_pool.hpp"
@@ -139,6 +140,25 @@ TEST(SolvePool, OpenJobDoesNotWaitForLateWorkers) {
 
 #if SMF_SOLVE_KERNELS
 
+namespace {
+
+// x := the solution on `threads` threads: tree_solve on several. Deterministic
+// mode's factors have no layout for it, and Solver::solve takes one thread.
+void solve_on(const Solver &solver, const FactorKeep &fk, Control ctrl, std::vector<double> &x, int threads,
+              SolveWorkspace &sws) {
+  const int n = static_cast<int>(x.size());
+  if (threads > 1 && !deterministic_mode(ctrl)) {
+    tree_solve(fk, x.data(), n, threads, sws);
+    return;
+  }
+  ctrl.num_threads = threads;
+  Info info;
+  ASSERT_EQ(solver.solve(fk, ctrl, info, x.data(), n, 1, sws), 0);
+  if (deterministic_mode(ctrl)) { EXPECT_EQ(sws.pool, nullptr) << threads << " threads"; }
+}
+
+}  // namespace
+
 // On one thread and on several, against the matrix and against a solve with
 // two right-hand sides, which takes other kernels.
 TEST(TreeSolve, SolvesLikeTheOtherKernels) {
@@ -163,7 +183,7 @@ TEST(TreeSolve, SolvesLikeTheOtherKernels) {
       for (const CscLower *A : run) {
         ASSERT_EQ(solver.factor(*ak, *A, ctrl, info, fk, nws), FactorStatus::Success);
         const int n = static_cast<int>(A->n);
-        ASSERT_TRUE(tree_solve_supported(fk, n));
+        ASSERT_EQ(tree_solve_supported(fk, n), !deterministic_mode(ctrl));
         for (int rep = 0; rep < 4; ++rep) {
           std::vector<double> b(static_cast<std::size_t>(n));
           for (std::size_t i = 0; i < b.size(); ++i) b[i] = std::sin(0.013 * static_cast<double>(i) + rep) + 0.5;
@@ -171,10 +191,7 @@ TEST(TreeSolve, SolvesLikeTheOtherKernels) {
           other.insert(other.end(), b.begin(), b.end());
           Control one = ctrl;
           one.num_threads = 1;
-          if (rep == 0)
-            ASSERT_EQ(solver.solve(fk, one, info, x.data(), n, 1, sws), 0);
-          else
-            tree_solve(fk, x.data(), n, 1 + rep, sws);
+          solve_on(solver, fk, ctrl, x, 1 + rep, sws);
           SolveWorkspace own;
           ASSERT_EQ(solver.solve(fk, one, info, other.data(), n, 2, own), 0);
           EXPECT_LT(bench::validate(*A, b, x, 1).eta_inf, 1e-12);
@@ -194,6 +211,7 @@ TEST(TreeSolve, SolvesLikeTheOtherKernels) {
 // layout the solve reads covers those fronts too, on every number of threads.
 TEST(TreeSolve, DelaysOutOfSubtreesAndMappedFronts) {
   SMF_NEEDS_AMD();
+  if (deterministic_mode(Control{})) GTEST_SKIP() << "an SMF_DETERMINISTIC build has no parallel solve layout";
   if (SMF_KERNEL_VARIANTS && !avx2_kernels()) GTEST_SKIP() << "the processor has no AVX2 and FMA";
   const CscLower easy = cascade_kkt(90, 300, 2.5, 0.0), hard = cascade_kkt(90, 300, 2.5, 1.5);
   int delayed_out = 0;
@@ -302,7 +320,7 @@ TEST(TreeSolve, SessionSolvesOnTheFactorizationsThreads) {
   ASSERT_EQ(session.analyse(A, {}, ctrl, IpmControl{}), ErrorCode::Success);
   ASSERT_EQ(session.factor(A.values), IpmFactorStatus::Ok);
   const int n = static_cast<int>(A.n);
-  ASSERT_TRUE(tree_solve_supported(session.factor_keep(), n));
+  ASSERT_EQ(tree_solve_supported(session.factor_keep(), n), !deterministic_mode(ctrl));
   const long long before = SolvePool::threads_started();
   for (int rep = 0; rep < 3; ++rep) {
     std::vector<double> b(static_cast<std::size_t>(n));
@@ -332,16 +350,7 @@ TEST(TreeSolve, NonFiniteRightHandSideLeavesNothingBehind) {
   FactorKeep fk;
   ASSERT_EQ(solver.factor(*ak, A, ctrl, info, fk, nws), FactorStatus::Success);
   const int n = static_cast<int>(A.n);
-  ASSERT_TRUE(tree_solve_supported(fk, n));
-  Control one = ctrl;
-  one.num_threads = 1;
-  const auto solve = [&](std::vector<double> &x, int threads) {
-    if (threads == 1) {
-      ASSERT_EQ(solver.solve(fk, one, info, x.data(), n, 1, sws), 0);
-    } else {
-      tree_solve(fk, x.data(), n, threads, sws);
-    }
-  };
+  ASSERT_EQ(tree_solve_supported(fk, n), !deterministic_mode(ctrl));
   const std::vector<double> b(static_cast<std::size_t>(n), 1.0);
   for (const int threads : {1, 2, 4, 8})
     for (int rep = 0; rep < 12; ++rep) {
@@ -349,13 +358,13 @@ TEST(TreeSolve, NonFiniteRightHandSideLeavesNothingBehind) {
       const double values[] = {std::nan(""), HUGE_VAL, 1e308};  // the last one's solution overflows
       std::vector<double> x = b;
       for (std::size_t i = 0; i < x.size(); i += 97) x[i] = values[rep % 3];
-      solve(x, threads);
+      solve_on(solver, fk, ctrl, x, threads, sws);
       for (const auto &t : sws.threads)
         if (const double *const u = t.updates.data()) {
           ASSERT_EQ(std::count_if(u, u + n, [](double v) { return v != 0.0; }), 0);
         }
       x = b;
-      solve(x, threads);
+      solve_on(solver, fk, ctrl, x, threads, sws);
       ASSERT_LT(bench::validate(A, b, x, 1).eta_inf, 1e-12);
     }
 }
