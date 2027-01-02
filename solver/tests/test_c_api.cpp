@@ -1914,3 +1914,48 @@ TEST(CApiFactorAccess, SlackReducedFactorIsRefused) {
     std::vector<double> x(static_cast<std::size_t>(a.n), 1.0);
     EXPECT_EQ(smf_ipm_solve(s.s, SMF_SOLVE_HALF_FORWARD, 1, x.data(), a.n, nullptr, nullptr), SMF_ERR_INVALID_ARG);
 }
+
+/* A pattern in 64-bit integers gives the 32-bit call's factor. */
+TEST(CApiTest, IpmSessionAnalyse64) {
+    const Lower a = grid_kkt(12, false, false);
+    const std::vector<int64_t> cp(a.col_ptr.begin(), a.col_ptr.end()), ri(a.row_idx.begin(), a.row_idx.end());
+    std::vector<int> perm(static_cast<std::size_t>(a.n));
+    for (int k = 0; k < a.n; ++k) perm[static_cast<std::size_t>(k)] = a.n - 1 - k;
+    const std::vector<int64_t> perm64(perm.begin(), perm.end());
+    const std::vector<double> b = random_vector(a.n, 6);
+    for (const bool user_order : {false, true}) {
+        SCOPED_TRACE(user_order);
+        Session wide, narrow;
+        wide.n = narrow.n = a.n;
+        ASSERT_EQ(smf_ipm_analyse_64(wide.s, a.n, cp.data(), ri.data(), a.vals.data(),
+                                     user_order ? perm64.data() : nullptr, &wide.ctrl, &wide.info), SMF_OK);
+        ASSERT_EQ(user_order ? smf_ipm_analyse_user_order(narrow.s, a.n, a.col_ptr.data(), a.row_idx.data(),
+                                                          a.vals.data(), perm.data(), &narrow.ctrl, &narrow.info)
+                             : smf_ipm_analyse(narrow.s, a.n, a.col_ptr.data(), a.row_idx.data(), a.vals.data(),
+                                               &narrow.ctrl, &narrow.info), SMF_OK);
+        for (Session* s : {&wide, &narrow})
+            ASSERT_EQ(smf_ipm_factor(s->s, SMF_INDEF, a.vals.data(), &s->ctrl, &s->info, nullptr), SMF_OK);
+        EXPECT_EQ(wide.info.num_factor, narrow.info.num_factor);
+        EXPECT_EQ(wide.pivots().order, narrow.pivots().order);
+        EXPECT_EQ(wide.solve(SMF_SOLVE_FULL, b), narrow.solve(SMF_SOLVE_FULL, b));
+    }
+
+    Session s;
+    const auto analyse = [&](int64_t n, const std::vector<int64_t>& c, const std::vector<int64_t>& r,
+                             const int64_t* p = nullptr) {
+        const int rc = smf_ipm_analyse_64(s.s, n, c.data(), r.data(), nullptr, p, &s.ctrl, &s.info);
+        EXPECT_EQ(s.info.status, rc);
+        return rc;
+    };
+    const int64_t big = int64_t{1} << 31;
+    EXPECT_EQ(analyse(big, {0}, {0}), SMF_ERR_TOO_LARGE);
+    EXPECT_EQ(analyse(1, {0, big + 1}, {0}), SMF_ERR_TOO_LARGE);
+    EXPECT_EQ(analyse(1, {0, big / 2}, {0}), SMF_ERR_TOO_LARGE);
+    /* Values that would be valid after losing their upper half. */
+    EXPECT_EQ(analyse(2, {0, 1, 2}, {0, 1 + 2 * big}), SMF_ERR_INVALID_ARG);
+    EXPECT_EQ(analyse(2, {0, 1 + 2 * big, 2}, {0, 1}), SMF_ERR_INVALID_ARG);
+    const std::vector<int64_t> bad_perm{0, 1 + 2 * big};
+    EXPECT_EQ(analyse(2, {0, 1, 2}, {0, 1}, bad_perm.data()), SMF_ERR_INVALID_ARG);
+    EXPECT_EQ(analyse(0, {0}, {0}), SMF_ERR_INVALID_ARG);
+    EXPECT_EQ(analyse(2, {0, 1, 2}, {0, 1}), SMF_OK);
+}
