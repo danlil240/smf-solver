@@ -50,7 +50,7 @@ struct SparseForwardWork {
   std::vector<Int> row_step;  // slot -> the solve step that eliminates it
   std::vector<double> x;      // by slots, zero between calls
   std::vector<char> in_reach; // by step, zero between calls
-  std::vector<Int> reach;
+  std::vector<Int> rows, reach;
   std::vector<double> loc, ext;
   void reset() { row_step.clear(); }
 };
