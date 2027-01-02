@@ -579,6 +579,7 @@ TEST(TreeParallel, ThreadPlanCacheFollowsItsInputs) {
 // since auto off partitions the 200 x 200 grid for all 4 threads and it has
 // far more than 4 subtrees (threads = min(4, subtrees)). On, a solve cost of
 // 1e15 per thread keeps the solve serial on the same parallel layout.
+// Deterministic mode: no such layout and a serial solve, whatever auto_threads.
 TEST(TreeParallel, AutoThreadsOffFixesSolveThreads) {
     const CscLower A = laplacian_2d(200);
     Control ctrl;
@@ -598,18 +599,24 @@ TEST(TreeParallel, AutoThreadsOffFixesSolveThreads) {
         Info fi;
         ASSERT_EQ(solver.factor(*ak, A, c, fi, fk, nws), FactorStatus::Success);
         ASSERT_GE(fi.threads_used, 2) << "premise: tree-parallel, auto " << auto_threads;
-        ASSERT_GE(fk.solve_subtrees.size(), 2u) << "premise: parallel solve layout";
+        const bool det = deterministic_mode(c);
+        if (det) {
+            EXPECT_TRUE(fk.solve_subtrees.empty());
+        } else {
+            ASSERT_GE(fk.solve_subtrees.size(), 2u) << "premise: parallel solve layout";
+        }
         if (auto_threads) {
             EXPECT_EQ(fk.solve_threads, 1);
         } else {
             EXPECT_EQ(fi.threads_used, 4);
-            EXPECT_EQ(fk.solve_threads, 4);
+            EXPECT_EQ(fk.solve_threads, det ? 1 : 4);
         }
     }
 }
 
 // FactorKeep::solve_threads (the solve's own cost model) and the call's
 // num_threads both cap the parallel solve: it runs on at most the smaller.
+// Deterministic mode: one thread, no solve pool.
 TEST(TreeParallel, SolveThreadsCappedByCall) {
     const CscLower A = laplacian_2d(200);
     Control ctrl;
@@ -624,8 +631,14 @@ TEST(TreeParallel, SolveThreadsCappedByCall) {
     NumericWorkspace nws;
     FactorKeep fk;
     ASSERT_EQ(solver.factor(*ak, A, ctrl, info, fk, nws), FactorStatus::Success);
-    ASSERT_GE(fk.solve_subtrees.size(), 2u) << "premise: parallel solve layout";
-    EXPECT_GE(fk.solve_threads, 2);
+    const bool det = deterministic_mode(ctrl);
+    if (det) {
+        EXPECT_TRUE(fk.solve_subtrees.empty());
+        EXPECT_EQ(fk.solve_threads, 1);
+    } else {
+        ASSERT_GE(fk.solve_subtrees.size(), 2u) << "premise: parallel solve layout";
+        EXPECT_GE(fk.solve_threads, 2);
+    }
 
     std::vector<double> b(static_cast<std::size_t>(A.n));
     for (std::size_t i = 0; i < b.size(); ++i) b[i] = std::sin(0.013 * static_cast<double>(i)) + 0.5;
@@ -638,8 +651,12 @@ TEST(TreeParallel, SolveThreadsCappedByCall) {
     };
     SolveWorkspace sws;
     solve_on(2, sws);
-    ASSERT_NE(sws.pool.get(), nullptr);
-    EXPECT_LE(sws.pool->size(), 2);
+    if (det) {
+        EXPECT_EQ(sws.pool.get(), nullptr);
+    } else {
+        ASSERT_NE(sws.pool.get(), nullptr);
+        EXPECT_LE(sws.pool->size(), 2);
+    }
 
     // A factor whose solve is serial: no solve pool at any num_threads.
     fk.solve_threads = 1;
@@ -1043,6 +1060,8 @@ TEST(TreeParallel, FrontCostsLeaveTreesAboveTheFloorAlone) {
 namespace {
 // Control::cached_solve_layout on one FactorKeep and workspace: the top of the
 // solve in postorder, its tree and row map reused while nothing moved.
+// Deterministic mode has no parallel solve layout, so nothing to cache: the
+// sequences must factor and solve all the same.
 struct LayoutRun {
     int reused = -1;
     std::vector<Int> top_parent;
@@ -1081,12 +1100,13 @@ TEST(TreeParallel, LayoutCacheReusedOnUnchangedSequence) {
     FactorKeep fk;
     NumericWorkspace ws;
     const LayoutRun a = layout_factor(s, *ak, A, c, fk, ws);
-    ASSERT_FALSE(a.top_parent.empty()) << "premise: a parallel solve layout";
+    const bool det = deterministic_mode(c);
+    ASSERT_EQ(a.top_parent.empty(), det) << "premise: a parallel solve layout";
     const LayoutRun b = layout_factor(s, *ak, A, c, fk, ws);
     const LayoutRun d = layout_factor(s, *ak, A, c, fk, ws);
     EXPECT_EQ(a.reused, 0);
-    EXPECT_EQ(b.reused, 1);
-    EXPECT_EQ(d.reused, 1);
+    EXPECT_EQ(b.reused, det ? 0 : 1);
+    EXPECT_EQ(d.reused, det ? 0 : 1);
     EXPECT_EQ(a.top_parent, b.top_parent);
     EXPECT_EQ(a.top_parent, d.top_parent);
     for (const LayoutRun *r : {&a, &b, &d}) EXPECT_LT(r->resid, 1e-12);
@@ -1177,9 +1197,10 @@ TEST(TreeParallel, LayoutCacheRebuiltWhenDelaysMoveRows) {
     const LayoutRun a = layout_factor(s, *ak, V0, c, fk, ws);
     const LayoutRun b = layout_factor(s, *ak, V1, c, fk, ws);
     const LayoutRun d = layout_factor(s, *ak, V1, c, fk, ws);
-    ASSERT_FALSE(a.top_parent.empty()) << "premise: a parallel solve layout";
+    const bool det = deterministic_mode(c);
+    ASSERT_EQ(a.top_parent.empty(), det) << "premise: a parallel solve layout";
     EXPECT_EQ(b.reused, 0);
-    EXPECT_EQ(d.reused, 1);
+    EXPECT_EQ(d.reused, det ? 0 : 1);
     EXPECT_LT(a.resid, 1e-10);
     EXPECT_LT(b.resid, 1e-8);
     EXPECT_LT(d.resid, 1e-8);
@@ -1393,7 +1414,7 @@ TEST(TreeParallel, CriticalSharesSolveCorrectly) {
 // Control::top_critical_shares: the priorities of a refactorization come from
 // the previous factorization's realized front sizes (delays grow fronts),
 // also on trees above the work floor, where the thread plan keeps the
-// symbolic flops view.
+// symbolic flops view. Deterministic mode takes the top fronts without them.
 TEST(TreeParallel, CriticalSharesUseRealizedSizes) {
     const CscLower V0 = cascade_kkt(40, 600, 2.5, 0.0);
     const CscLower V1 = cascade_kkt(40, 600, 2.5, 1.5);
@@ -1414,10 +1435,11 @@ TEST(TreeParallel, CriticalSharesUseRealizedSizes) {
     ASSERT_GT(info.top_part_fronts, 0) << "premise: a top part";
     EXPECT_EQ(info.top_priority_from_realized, 0) << "nothing realized yet";
     ASSERT_EQ(s.factor(*ak, V1, c, info, fk, ws), FactorStatus::Success);
-    EXPECT_EQ(info.top_priority_from_realized, 1) << "V0's realized sizes were known";
+    const int from_realized = deterministic_mode(c) ? 0 : 1;
+    EXPECT_EQ(info.top_priority_from_realized, from_realized) << "V0's realized sizes were known";
     const int delays_v1 = info.delayed_pivots;
     ASSERT_EQ(s.factor(*ak, V1, c, info, fk, ws), FactorStatus::Success);
-    EXPECT_EQ(info.top_priority_from_realized, 1);
+    EXPECT_EQ(info.top_priority_from_realized, from_realized);
     EXPECT_GT(delays_v1, 0) << "premise: V1 delays";
 }
 

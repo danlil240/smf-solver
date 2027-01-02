@@ -922,7 +922,8 @@ TEST(ThreadPlan, SerialBoundFromPerThreadCost) {
 // tree-parallel buffers or partition are made, at 16 threads with
 // auto_threads on, with a light tree (below kBudgetRegionMinWork) and with
 // a heavier one under a per-thread cost that rules it out. The same heavier
-// tree under the default costs builds its plan.
+// tree under the default costs builds its plan. Deterministic mode keeps its
+// tile scratch with those buffers, at one thread too: there without tiles.
 TEST(ThreadPlan, SerialBoundSkipsPlan) {
     const auto tree_work = [](const AnalysisKeep &keep) {
         double w = 0.0;
@@ -944,6 +945,7 @@ TEST(ThreadPlan, SerialBoundSkipsPlan) {
         ctrl.num_threads = 16;
         ctrl.thread_cost_per_thread = cs.per_thread;
         ctrl.thread_plan_front_costs = false;  // the flops model's floor and bound
+        if (deterministic_mode(ctrl)) ctrl.top_tiles = false;
         Solver solver;
         Info info;
         auto ak = solver.analyse(A, ctrl, info);
