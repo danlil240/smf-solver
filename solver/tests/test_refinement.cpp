@@ -831,6 +831,55 @@ TEST(Matching, StructurallySingular) {
     EXPECT_EQ(compute_matching_scale(A, scale, 0), ErrorCode::SingularMatrix);
 }
 
+// compute_matching_scale_any_rank on random sparse matrices, most of them
+// structurally singular: entries at most 1, the largest of every row that is
+// not empty 1, and the plain scale when there is a perfect matching.
+TEST(Matching, AnyRankScalesStructurallySingularMatrices) {
+    int singular = 0, regular = 0;
+    for (unsigned seed = 0; seed < 400; ++seed) {
+        std::mt19937 rng(seed);
+        const int n = 2 + static_cast<int>(seed % 23);
+        std::uniform_real_distribution<double> uni(0.0, 1.0);
+        const double density = (0.5 + 3.0 * uni(rng)) / n;
+        CscLower A;
+        A.n = n;
+        A.col_ptr.push_back(0);
+        for (int j = 0; j < n; ++j) {
+            for (int i = j; i < n; ++i) {
+                if (uni(rng) >= density) continue;
+                A.row_idx.push_back(i);
+                A.values.push_back(uni(rng) < 0.1 ? 0.0 : std::pow(10.0, 12.0 * uni(rng) - 6.0) * (uni(rng) < 0.5 ? -1 : 1));
+            }
+            A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+        }
+        std::vector<double> plain, s;
+        const ErrorCode ec = compute_matching_scale(A, plain, 0);
+        ASSERT_EQ(compute_matching_scale_any_rank(A, s, 0), ErrorCode::Success) << "seed=" << seed;
+        ASSERT_EQ(s.size(), static_cast<std::size_t>(n));
+        if (ec == ErrorCode::Success) {
+            ++regular;
+            EXPECT_EQ(s, plain) << "seed=" << seed;
+        } else {
+            ++singular;
+        }
+        std::vector<double> peak(static_cast<std::size_t>(n), 0.0);
+        for (int j = 0; j < n; ++j)
+            for (Int p = A.col_ptr[static_cast<std::size_t>(j)]; p < A.col_ptr[static_cast<std::size_t>(j) + 1]; ++p) {
+                const std::size_t i = static_cast<std::size_t>(A.row_idx[static_cast<std::size_t>(p)]);
+                const double v = std::abs(A.values[static_cast<std::size_t>(p)]) * s[i] * s[static_cast<std::size_t>(j)];
+                peak[i] = std::max(peak[i], v);
+                peak[static_cast<std::size_t>(j)] = std::max(peak[static_cast<std::size_t>(j)], v);
+            }
+        for (int i = 0; i < n; ++i) {
+            const double m = peak[static_cast<std::size_t>(i)];
+            EXPECT_TRUE(m == 0.0 || std::abs(m - 1.0) < 1e-9) << "seed=" << seed << " row " << i << " peak " << m;
+            if (m == 0.0) EXPECT_EQ(s[static_cast<std::size_t>(i)], 1.0) << "seed=" << seed;
+        }
+    }
+    EXPECT_GT(singular, 100);
+    EXPECT_GT(regular, 50);
+}
+
 TEST(Matching, ExplicitZerosKeepLaterEntries) {
     // [[0 1 0] [1 0 1] [0 1 1]] with explicit zeros at (0,0) and (2,0), as
     // IPOPT passes them. Dropping column 0's zeros used to leave stale slots

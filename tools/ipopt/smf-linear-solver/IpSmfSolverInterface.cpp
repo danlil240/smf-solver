@@ -286,7 +286,7 @@ bool SmfSolverInterface::InitializeImpl(
    options.GetStringValue("smf_deterministic", opt, prefix);
    control_.deterministic = (opt == "yes") ? 1 : 0;
 
-   control_.continue_on_singular = 1;
+   control_.continue_on_singular = 0;
    control_.honest_inertia = 1;
 
    numneg_ = 0;

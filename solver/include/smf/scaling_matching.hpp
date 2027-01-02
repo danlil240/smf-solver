@@ -182,6 +182,18 @@ ErrorCode compute_matching_scale(const CscLower &A,
                                  std::vector<double> &scale,
                                  int print_level = 0);
 
+/// compute_matching_scale that also scales a structurally singular matrix
+/// (no matching covers every row). The rows R of a maximum matching are
+/// scaled as the submatrix A(R, R), which has a perfect matching (Duff and
+/// Pralet, SIAM J. Matrix Anal. Appl. 27, 2005); each other row by the
+/// inverse of its largest entry in the scaled columns R, an empty row by 1.
+/// Every entry of S A S is at most 1, and every row that is not empty has
+/// one of 1. The same scale as compute_matching_scale when that succeeds.
+/// A: cleaned lower CSC.
+ErrorCode compute_matching_scale_any_rank(const CscLower &A,
+                                          std::vector<double> &scale,
+                                          int print_level = 0);
+
 /// Approximate maximum-product matching scaling for scale-on-delay rescue:
 /// runs the greedy initial phase and shortest-path searches up to
 /// `max_free_share * n` free columns, switching past a small search work

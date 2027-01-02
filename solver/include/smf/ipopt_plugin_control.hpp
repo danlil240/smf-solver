@@ -321,6 +321,7 @@ inline bool apply_ma97_options(Control &out_ctrl, const Ma97Options &opt, int de
     out_ctrl.solve_use_blas3_single_rhs = (opt.solve_blas3 != 0);
     out_ctrl.solve_multifrontal_forward = (opt.solve_mf != 0);
     out_ctrl.continue_on_singular = (opt.action == 0);
+    out_ctrl.matching_required = true;
     out_ctrl.print_level = opt.print_level;
     out_ctrl.expected_refactors = kIpoptExpectedRefactors;
     // No delay budget: delays are never traded for static pivots (inexact

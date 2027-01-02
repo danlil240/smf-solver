@@ -1267,6 +1267,7 @@ TEST(IpmSession, ProbationIgnoresAFactorThatNeverRan) {
     Control none = delay_ctrl();
     Control matching = none;
     matching.scaling = ScalingMethod::Matching;
+    matching.matching_required = true;
     IpmSession s;
     ASSERT_EQ(s.analyse(A, {}, none, reanalyse_eager()), ErrorCode::Success);
     factor_and_solve(s, A);
@@ -1309,6 +1310,7 @@ TEST(IpmSession, SolveRefusesAFactorThatNeverRan) {
     none.continue_on_singular = true;
     Control matching = none;
     matching.scaling = ScalingMethod::Matching;
+    matching.matching_required = true;
     IpmControl ipm = features_off();
     ipm.learn_inertia = true;
     const std::vector<double> b = rhs(A.n);

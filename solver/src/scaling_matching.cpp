@@ -1200,6 +1200,133 @@ ErrorCode compute_matching_scale(const CscLower &A,
     return ErrorCode::Success;
 }
 
+namespace {
+
+// A(kept, kept) without its zeros; kept is increasing, so it stays a cleaned
+// lower CSC.
+CscLower principal_submatrix(const CscLower &A, const std::vector<Int> &kept) {
+    std::vector<Int> index(static_cast<std::size_t>(A.n), -1);
+    for (std::size_t k = 0; k < kept.size(); ++k) index[static_cast<std::size_t>(kept[k])] = static_cast<Int>(k);
+    CscLower C;
+    C.n = static_cast<Int>(kept.size());
+    C.col_ptr.reserve(kept.size() + 1);
+    C.col_ptr.push_back(0);
+    for (const Int j : kept) {
+        for (Int p = A.col_ptr[static_cast<std::size_t>(j)]; p < A.col_ptr[static_cast<std::size_t>(j) + 1]; ++p) {
+            const Int i = index[static_cast<std::size_t>(A.row_idx[static_cast<std::size_t>(p)])];
+            const double v = A.values[static_cast<std::size_t>(p)];
+            if (i < 0 || v == 0.0) continue;
+            C.row_idx.push_back(i);
+            C.values.push_back(v);
+        }
+        C.col_ptr.push_back(static_cast<Int>(C.row_idx.size()));
+    }
+    return C;
+}
+
+// The rows (increasing) of a maximum matching of A's nonzeros, grown from
+// the matching col_to_row (empty: none) along augmenting paths.
+std::vector<Int> maximum_matching_rows(const CscLower &A, std::vector<Int> col_to_row) {
+    const std::size_t n = static_cast<std::size_t>(A.n);
+    // Both triangles.
+    std::vector<Int> ptr(n + 1, 0);
+    const auto each = [&](auto &&f) {
+        for (std::size_t j = 0; j < n; ++j)
+            for (Int p = A.col_ptr[j]; p < A.col_ptr[j + 1]; ++p) {
+                const std::size_t i = static_cast<std::size_t>(A.row_idx[static_cast<std::size_t>(p)]);
+                if (A.values[static_cast<std::size_t>(p)] == 0.0) continue;
+                f(i, j);
+                if (i != j) f(j, i);
+            }
+    };
+    each([&](std::size_t, std::size_t j) { ++ptr[j + 1]; });
+    for (std::size_t j = 0; j < n; ++j) ptr[j + 1] += ptr[j];
+    std::vector<Int> row(static_cast<std::size_t>(ptr[n])), next(ptr.begin(), ptr.end() - 1);
+    each([&](std::size_t i, std::size_t j) { row[static_cast<std::size_t>(next[j]++)] = static_cast<Int>(i); });
+
+    if (col_to_row.size() != n) col_to_row.assign(n, -1);
+    std::vector<Int> row_to_col(n, -1);
+    for (std::size_t j = 0; j < n; ++j)
+        if (col_to_row[j] >= 0) row_to_col[static_cast<std::size_t>(col_to_row[j])] = static_cast<Int>(j);
+
+    // Breadth first from each free column. The rows of a failed search reach
+    // no free row, and no later augmentation changes that: they stay marked,
+    // so all failed searches together are one pass over the entries.
+    std::vector<char> seen(n, 0);
+    std::vector<Int> from(n, -1);  // the column a row was reached from
+    std::vector<Int> queue, rows;
+    for (std::size_t start = 0; start < n; ++start) {
+        if (col_to_row[start] >= 0) continue;
+        queue.assign(1, static_cast<Int>(start));
+        rows.clear();
+        Int end = -1;
+        for (std::size_t q = 0; q < queue.size() && end < 0; ++q) {
+            const std::size_t j = static_cast<std::size_t>(queue[q]);
+            for (Int p = ptr[j]; p < ptr[j + 1]; ++p) {
+                const Int i = row[static_cast<std::size_t>(p)];
+                const std::size_t si = static_cast<std::size_t>(i);
+                if (seen[si]) continue;
+                seen[si] = 1;
+                from[si] = static_cast<Int>(j);
+                rows.push_back(i);
+                if (row_to_col[si] < 0) {
+                    end = i;
+                    break;
+                }
+                queue.push_back(row_to_col[si]);
+            }
+        }
+        if (end < 0) continue;
+        for (const Int i : rows) seen[static_cast<std::size_t>(i)] = 0;
+        while (end >= 0) {
+            const Int j = from[static_cast<std::size_t>(end)];
+            const Int before = col_to_row[static_cast<std::size_t>(j)];
+            col_to_row[static_cast<std::size_t>(j)] = end;
+            row_to_col[static_cast<std::size_t>(end)] = j;
+            end = before;
+        }
+    }
+    std::vector<Int> matched;
+    for (std::size_t i = 0; i < n; ++i)
+        if (row_to_col[i] >= 0) matched.push_back(static_cast<Int>(i));
+    return matched;
+}
+
+} // namespace
+
+ErrorCode compute_matching_scale_any_rank(const CscLower &A,
+                                          std::vector<double> &scale,
+                                          int /*print_level*/) {
+    MatchingResult mr = compute_symmetric_matching(A);
+    if (mr.status == ErrorCode::Success) {
+        scale = std::move(mr.scale);
+        return ErrorCode::Success;
+    }
+    if (mr.status != ErrorCode::SingularMatrix) return mr.status;
+    const std::size_t n = static_cast<std::size_t>(A.n);
+    // The failed searches' matching is a start: it prefers large entries.
+    const std::vector<Int> kept = maximum_matching_rows(A, std::move(mr.col_to_row));
+    std::vector<double> out(n, 0.0);
+    if (!kept.empty()) {
+        const MatchingResult sub = compute_symmetric_matching(principal_submatrix(A, kept));
+        if (sub.status != ErrorCode::Success) return sub.status;
+        for (std::size_t k = 0; k < kept.size(); ++k) out[static_cast<std::size_t>(kept[k])] = sub.scale[k];
+    }
+    // No entry joins two rows left out (the matching would not be maximum).
+    std::vector<double> largest(n, 0.0);
+    for (std::size_t j = 0; j < n; ++j)
+        for (Int p = A.col_ptr[j]; p < A.col_ptr[j + 1]; ++p) {
+            const std::size_t i = static_cast<std::size_t>(A.row_idx[static_cast<std::size_t>(p)]);
+            const double v = std::abs(A.values[static_cast<std::size_t>(p)]);
+            largest[i] = std::max(largest[i], v * out[j]);
+            largest[j] = std::max(largest[j], v * out[i]);
+        }
+    for (std::size_t i = 0; i < n; ++i)
+        if (out[i] == 0.0) out[i] = largest[i] > 0.0 ? std::clamp(1.0 / largest[i], 1e-147, 1e147) : 1.0;
+    scale = std::move(out);
+    return ErrorCode::Success;
+}
+
 MatchingResult compute_rescue_matching_scale(const CscLower &A,
                                              double max_free_share,
                                              int num_threads) {

@@ -268,6 +268,7 @@ TEST(Singular, NoSolveAfterStoppedFactor) {
     // Row and column 3 all zero: no matching to scale with.
     ctrl.matrix_type = MatrixType::RealSymmetricIndefinite;
     ctrl.scaling     = ScalingMethod::Matching;
+    ctrl.matching_required = true;
     const CscLower good = tridiagonal({4.0, -4.0, 4.0, -4.0, 4.0, -4.0});
     CscLower       bad  = good;
     for (Int j = 0; j < bad.n; ++j)
@@ -285,4 +286,30 @@ TEST(Singular, NoSolveAfterStoppedFactor) {
         expect_no_solve(tridiagonal({4.0, 4.0, 4.0, 4.0, 4.0, 4.0}), tridiagonal({4.0, 4.0, 4.0, -4.0, 4.0, 4.0}), ctrl,
                         FactorStatus::NotPositiveDefinite, ErrorCode::NotPositiveDefinite);
     }
+}
+
+// A positive semidefinite matrix with an empty row, scaled by a matching: a
+// factor with one zero eigenvalue, as without scaling.
+TEST(Singular, SemidefiniteEmptyRowWithMatchingScaling) {
+    CscLower A = tridiagonal({4.0, 4.0, 4.0, 0.0, 4.0, 4.0});
+    for (Int j = 0; j < A.n; ++j)
+        for (Int p = A.col_ptr[static_cast<std::size_t>(j)]; p < A.col_ptr[static_cast<std::size_t>(j) + 1]; ++p)
+            if (j == 3 || A.row_idx[static_cast<std::size_t>(p)] == 3) A.values[static_cast<std::size_t>(p)] = 0.0;
+    std::vector<FactorStatus> status;
+    std::vector<int> raised;
+    for (const ScalingMethod scaling : {ScalingMethod::None, ScalingMethod::Matching}) {
+        Control ctrl;
+        ctrl.matrix_type = MatrixType::RealSymmetricPositiveDefinite;
+        ctrl.scaling     = scaling;
+        Solver solver;
+        Info info;
+        const auto ak = solver.analyse(A, ctrl, info);
+        ASSERT_NE(ak.get(), nullptr);
+        FactorKeep fk;
+        NumericWorkspace ws;
+        status.push_back(solver.factor(*ak, A, ctrl, info, fk, ws));
+        raised.push_back(info.static_pivots);
+    }
+    EXPECT_EQ(status[1], status[0]);
+    EXPECT_EQ(raised[1], raised[0]);
 }

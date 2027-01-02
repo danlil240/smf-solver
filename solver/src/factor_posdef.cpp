@@ -429,7 +429,7 @@ FactorStatus factor_posdef(const AnalysisKeep &keep, const FactorValues &values,
     clean_mat.row_idx = keep.cleaned.row_idx;
     clean_mat.values = ws.clean_values;
     const ErrorCode sc_err = compute_scaling_for_method(
-        clean_mat, scaling, fkeep.scale, ctrl.print_level, ctrl.user_scale);
+        clean_mat, scaling, fkeep.scale, ctrl.print_level, ctrl.user_scale, ctrl.matching_required);
     if (sc_err != ErrorCode::Success)
       return fail(FactorStatus::NotPositiveDefinite, sc_err);
     apply_scale_to_matrix(clean_mat, fkeep.scale);

@@ -22,7 +22,8 @@ ErrorCode compute_scaling_for_method(const CscLower& A,
                                      ScalingMethod method,
                                      std::vector<double>& scale_out,
                                      int print_level,
-                                     const double* user_scale) {
+                                     const double* user_scale,
+                                     bool matching_required) {
     scale_out.clear();
     if (method == ScalingMethod::None) {
         return ErrorCode::Success;
@@ -43,7 +44,8 @@ ErrorCode compute_scaling_for_method(const CscLower& A,
                    : ErrorCode::IllegalValue;
     }
     if (method == ScalingMethod::Matching) {
-        const ErrorCode ec = compute_matching_scale(A, scale_out, print_level);
+        const ErrorCode ec = matching_required ? compute_matching_scale(A, scale_out, print_level)
+                                               : compute_matching_scale_any_rank(A, scale_out, print_level);
         if (ec != ErrorCode::Success) {
             return ec;
         }

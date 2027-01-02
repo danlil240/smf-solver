@@ -244,7 +244,9 @@ typedef struct {
     int    nemin;                /**< Supernode amalgamation threshold (default: 8) */
     int    num_threads;          /**< 0 = auto (SMF_NUM_THREADS/OMP/P-cores), >=1   */
     int    deterministic;        /**< 0 = default, 1 = bitwise deterministic        */
-    int    continue_on_singular; /**< 1 = continue past zero pivots (default: 1)    */
+    int    continue_on_singular; /**< 1 = continue past zero pivots (default: 1). 0: a singular
+                                      matrix needs no factor, and SMF_SCALE_MATCHING ends at once
+                                      when no permutation gives a zero-free diagonal */
     int    honest_inertia;       /**< 1 = return SMF_ERR_INEXACT_INERTIA if static  */
     int    print_level;          /**< <= 0 silent                                   */
     double u;                    /**< Pivot threshold in [0, 0.5] (default: 1e-8)   */

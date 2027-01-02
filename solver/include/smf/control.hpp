@@ -196,6 +196,13 @@ struct Control {
 
     // Scaling
     ScalingMethod  scaling       = ScalingMethod::Auto;
+    // ScalingMethod::Matching on a structurally singular matrix, where no
+    // matching covers every row. false: the rows left out are scaled to fit,
+    // and the factor has the zero pivots. true: the factorization ends before
+    // it starts, as Singular and without a factor. The IPOPT plugin sets it:
+    // IPOPT never solves with a singular factor, it changes the matrix and
+    // factors again, so the factor would be wasted time.
+    bool           matching_required = false;
     // ScalingMethod::UserSupplied: n positive factors in original index
     // order, read during factor() (MA97's user `scale` argument).
     const double*  user_scale    = nullptr;
