@@ -178,21 +178,31 @@ Int solve_forward_sparse(const FactorKeep &fkeep, SparseForwardWork &w, std::spa
     x_val[z(nx)] = v;
     ++nx;
   };
-  Int first = fkeep.n;
-  for (std::size_t t = 0; t < idx.size(); ++t) {
-    const Int s = fkeep.iperm[z(idx[t])];
-    w.x[z(s)] += scaled ? val[t] * fkeep.scale[z(idx[t])] : val[t];
-    first = std::min(first, s);
-  }
+  for (std::size_t t = 0; t < idx.size(); ++t)
+    w.x[z(fkeep.iperm[z(idx[t])])] += scaled ? val[t] * fkeep.scale[z(idx[t])] : val[t];
 
   if (fkeep.use_banded_spd) {
     const Int kd = fkeep.band_kd, lda = kd + 1;
-    for (Int j = first; j < fkeep.n; ++j) {
-      const double *col = fkeep.band_factor.data() + z(j) * z(lda);
-      const double xj = w.x[z(j)] /= col[0];
-      if (xj != 0.0)
-        for (Int i = 1; i <= std::min(kd, fkeep.n - 1 - j); ++i) w.x[z(j + i)] -= col[i] * xj;
-      take(j);
+    w.reach.clear();
+    for (const Int i : idx) w.reach.push_back(fkeep.iperm[z(i)]);
+    std::sort(w.reach.begin(), w.reach.end());
+    Int j = 0; // the slots below it are done
+    for (const Int start : w.reach) {
+      if (start < j) continue;
+      // `last`: the last slot that the updates reach. The columns from there to
+      // the next nonzero of b are skipped.
+      for (Int last = j = start; j <= last; ++j) {
+        if (w.x[z(j)] == 0.0) continue;
+        const double *col = fkeep.band_factor.data() + z(j) * z(lda);
+        const double xj = w.x[z(j)] /= col[0];
+        for (Int i = 1; i <= std::min(kd, fkeep.n - 1 - j); ++i) {
+          const double update = col[i] * xj;
+          if (update == 0.0) continue;
+          w.x[z(j + i)] -= update;
+          last = std::max(last, j + i);
+        }
+        take(j);
+      }
     }
     return nx;
   }

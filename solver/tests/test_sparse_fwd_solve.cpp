@@ -7,6 +7,7 @@
 
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
+#include "smf/factor_access.hpp"
 #include "smf/factor_posdef.hpp"
 #include "smf/info.hpp"
 #include "smf/solve_forward.hpp"
@@ -345,6 +346,52 @@ TEST(SparseFwdSolve, BandedSpdAutoParallelMatchesDenseAndKeepsSmallReach) {
             EXPECT_NEAR(x_sparse[static_cast<std::size_t>(i)],
                         x_dense[static_cast<std::size_t>(i)], tol)
                 << "kd=20 mismatch at " << i;
+        }
+    }
+}
+
+// ===========================================================================
+// Test 3c — BandedSpdSolveForwardSparseVisitsOnlyItsReach
+//
+// The banded factor of independent 2x2 blocks: solve_forward_sparse matches the
+// dense solve and does not look at the columns of the other blocks. Each of
+// those gets a mark in the work vector, which a scan would pick up.
+// ===========================================================================
+TEST(SparseFwdSolve, BandedSpdSolveForwardSparseVisitsOnlyItsReach) {
+    const int n = 1000;
+    Control ctrl;
+    ctrl.matrix_type = MatrixType::RealSymmetricPositiveDefinite;
+    ctrl.ordering = OrderingMethod::AutoParallel;
+    Info info;
+    Solver s;
+    FactorKeep fk;
+    const auto ak = s.analyse(make_block_diag(n, 2), ctrl, info);
+    ASSERT_NE(ak.get(), nullptr);
+    ASSERT_EQ(s.factor(*ak, ctrl, info, fk), FactorStatus::Success);
+    ASSERT_TRUE(fk.use_banded_spd) << "premise: takes the banded path";
+
+    SparseForwardWork work;
+    std::vector<Int> slot(static_cast<std::size_t>(n));
+    std::vector<double> val(static_cast<std::size_t>(n));
+    solve_forward_sparse(fk, work, {}, {}, slot, val); // sizes the work vector
+
+    // Row r twice, the last row twice as well, and a row far from both.
+    for (int r = 0; r < n; ++r) {
+        const std::vector<Int> rows = {r, n - 1, r, (r + n / 2) % n, n - 1};
+        const std::vector<double> b_val = {1.0, 3.0, 0.5, -2.0, 1.0};
+        std::vector<double> b(static_cast<std::size_t>(n), 0.0);
+        for (std::size_t t = 0; t < rows.size(); ++t) b[static_cast<std::size_t>(rows[t])] += b_val[t];
+        const std::vector<double> x = dense_fwd(fk, b);
+
+        for (std::size_t i = 0; i < x.size(); ++i)
+            if (x[i] == 0.0) work.x[i] = 1.0;
+        const Int nx = solve_forward_sparse(fk, work, rows, b_val, slot, val);
+        ASSERT_EQ(nx, static_cast<Int>(std::count_if(x.begin(), x.end(), [](double v) { return v != 0.0; }))) << r;
+        for (std::size_t k = 0; k < static_cast<std::size_t>(nx); ++k)
+            EXPECT_NEAR(val[k], x[static_cast<std::size_t>(slot[k])], 1e-14) << r;
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            ASSERT_EQ(work.x[i], x[i] == 0.0 ? 1.0 : 0.0) << r << ", slot " << i;
+            work.x[i] = 0.0;
         }
     }
 }
