@@ -2138,6 +2138,7 @@ TEST(CApiFactorAccess, SparseForwardMatchesDense) {
 }
 
 TEST(CApiFactorAccess, ReplacedDIsUsedByEverySolve) {
+    int nearly_singular = 0;
     for (const AccessCase& c : access_cases()) {
         SCOPED_TRACE(c.name);
         Session s;
@@ -2175,6 +2176,21 @@ TEST(CApiFactorAccess, ReplacedDIsUsedByEverySolve) {
             const double off = p.kind[k] == 2 ? std::abs(p.d[2 * k + 1]) : (p.kind[k] == -2 ? std::abs(p.d[2 * k - 1]) : 0.0);
             p.d[2 * k] = std::abs(p.d[2 * k]) + 1.5 * off + 0.5;
         }
+        /* A 2x2 pivot one rounding error from singular: [2 2; 2 2 -+ ulp]. */
+        for (std::size_t k = 0; k < p.kind.size(); ++k) {
+            if (p.kind[k] != 2) continue;
+            for (const double last : {std::nextafter(2.0, 0.0), std::nextafter(2.0, 3.0)}) {
+                std::vector<double> d = p.d, x = b1;
+                d[2 * k] = d[2 * k + 1] = 2.0;
+                d[2 * k + 2] = last;
+                ASSERT_EQ(smf_ipm_set_d(s.s, d.data()), SMF_OK);
+                for (const int job : {SMF_SOLVE_HALF_FORWARD, SMF_SOLVE_HALF_BACKWARD})
+                    EXPECT_EQ(smf_ipm_solve(s.s, job, 1, x.data(), s.n, nullptr, nullptr),
+                              last < 2.0 ? SMF_ERR_WRONG_INERTIA : SMF_OK);
+            }
+            ++nearly_singular;
+            break;
+        }
         ASSERT_EQ(smf_ipm_set_d(s.s, p.d.data()), SMF_OK);
         for (const std::vector<double>& b : {b1, b5}) {
             const std::vector<double> full = s.solve(SMF_SOLVE_FULL, b), y = s.solve(SMF_SOLVE_FORWARD, b);
@@ -2205,6 +2221,7 @@ TEST(CApiFactorAccess, ReplacedDIsUsedByEverySolve) {
         ASSERT_EQ(smf_ipm_factor(s.s, c.mtype, c.a.vals.data(), &s.ctrl, &s.info, nullptr), SMF_OK);
         expect_close(s.solve(SMF_SOLVE_FULL, b1), x1, 1e-9);
     }
+    EXPECT_GT(nearly_singular, 0);
 }
 
 TEST(CApiFactorAccess, FredholmAlternative) {
