@@ -382,6 +382,10 @@ ESymSolverStatus SmfSolverInterface::MultiSolve(
    if( new_matrix || pivtol_changed_ )
    {
       smf_ipm_control_t fc = control_;
+      /* IPOPT perturbs a singular matrix and never solves with its factor, so none
+       * has to be finished. Only here: a solve that falls back to another factor
+       * (slack elimination) must not fail because that one is singular. */
+      fc.continue_on_singular = 0;
       double* scale_ptr = NULL;
       const bool did_rescale = (scaling_mode_ == SCALE_MODE_DYNAMIC && dynamic_active_ && rescale_);
 

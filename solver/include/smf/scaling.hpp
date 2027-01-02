@@ -22,11 +22,14 @@ bool scale_amplifies(const std::vector<double>& scale) noexcept;
 bool validate_positive_scale(const std::vector<double>& scale, int n) noexcept;
 
 // UserSupplied copies `user_scale` (length A.n), which must be positive.
+// Matching with `matching_required`: SingularMatrix when no matching covers
+// every row (Control::matching_required), else a scale for any rank.
 ErrorCode compute_scaling_for_method(const CscLower& A,
                                      ScalingMethod method,
                                      std::vector<double>& scale_out,
                                      int print_level = 0,
-                                     const double* user_scale = nullptr);
+                                     const double* user_scale = nullptr,
+                                     bool matching_required = false);
 
 // Apply scaling in-place: A_ij <- scale[i] * A_ij * scale[j]
 void apply_scale_to_matrix(CscLower& A, const std::vector<double>& scale);

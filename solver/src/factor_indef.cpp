@@ -783,7 +783,7 @@ FactorStatus factor_indef_pass(const AnalysisKeep &keep, const FactorValues &val
       }
       clean_mat.values.swap(ws.clean_values);
       sc_err = compute_scaling_for_method(clean_mat, scaling, fkeep.scale,
-                                          ctrl.print_level, user_scale);
+                                          ctrl.print_level, user_scale, ctrl.matching_required);
       clean_mat.values.swap(ws.clean_values);
     }
     if (sc_err != ErrorCode::Success) {

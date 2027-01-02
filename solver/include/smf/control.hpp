@@ -196,6 +196,13 @@ struct Control {
 
     // Scaling
     ScalingMethod  scaling       = ScalingMethod::Auto;
+    // ScalingMethod::Matching on a structurally singular matrix, where no
+    // matching covers every row. false: the rows left out are scaled to fit,
+    // and the factor has the zero pivots. true: the factorization ends before
+    // it starts, as Singular and without a factor. The IPOPT plugin sets it:
+    // IPOPT never solves with a singular factor, it changes the matrix and
+    // factors again, so the factor would be wasted time.
+    bool           matching_required = false;
     // ScalingMethod::UserSupplied: n positive factors in original index
     // order, read during factor() (MA97's user `scale` argument).
     const double*  user_scale    = nullptr;
@@ -437,8 +444,8 @@ struct Control {
     // (exact_zero_pivots off), and the first one solves a test system. The
     // dependent constraints are then zero pivots (Info::num_zero). 0 turns
     // this off. Not used with
-    // static pivots, by the tree_parallel engine, or by the IPOPT plugin and
-    // smf_ipm_*, where ma97_small and `small` alone decide.
+    // static pivots, by the tree_parallel engine, or by the IPOPT plugin, where
+    // ma97_small alone decides; smf_ipm_control_t has it off by default.
     double         zero_pivot_tol = 1e-13;
     // With continue_on_singular: factor again also when the first factor
     // solves the test system, so that Info::num_zero counts the dependent

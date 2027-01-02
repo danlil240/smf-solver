@@ -244,14 +244,29 @@ typedef struct {
     int    nemin;                /**< Supernode amalgamation threshold (default: 8) */
     int    num_threads;          /**< 0 = auto (SMF_NUM_THREADS/OMP/P-cores), >=1   */
     int    deterministic;        /**< 0 = default, 1 = bitwise deterministic        */
-    int    continue_on_singular; /**< 1 = continue past zero pivots (default: 1)    */
+    int    continue_on_singular; /**< 1 = continue past zero pivots (default: 1). 0: a singular
+                                      matrix needs no factor, and SMF_SCALE_MATCHING ends at once
+                                      when no permutation gives a zero-free diagonal */
     int    honest_inertia;       /**< 1 = return SMF_ERR_INEXACT_INERTIA if static  */
     int    print_level;          /**< <= 0 silent                                   */
     double u;                    /**< Pivot threshold in [0, 0.5] (default: 1e-8)   */
     double small;                /**< Zero-pivot threshold (default: 1e-20)         */
     double multiplier;           /**< Factor memory multiplier (default: 1.2)       */
     int    reserved_i[8];        /**< Reserved for future ABI-compatible fields     */
-    double reserved_d[8];        /**< Reserved for future ABI-compatible fields     */
+    /**
+     * Relative zero-pivot tolerance in [0, 1); 0 (default) = off, `small` alone
+     * decides. `small` is absolute, so in a singular matrix a pivot that is only
+     * rounding error usually passes it and counts as a nonzero eigenvalue. Set
+     * this (1e-13 is a good value) where num_zero and matrix_rank matter: pivots
+     * that are rounding errors at this tolerance are then taken as zero, which
+     * costs a second factorization when there are any. Use it with a scaling:
+     * without one, badly scaled matrices can still hide zero pivots. With
+     * continue_on_singular = 0 a factor that solves as it is stays. Ignored
+     * for SMF_POSDEF, with SMF_PIVOTING_STATIC and by the tree-parallel
+     * factorization of large matrices on several threads.
+     */
+    double zero_pivot_tol;
+    double reserved_d[7];        /**< Reserved for future ABI-compatible fields     */
 } smf_ipm_control_t;
 
 /**
@@ -323,7 +338,8 @@ SMF_C_API int smf_ipm_analyse(smf_ipm_session_t        session,
  * @return SMF_OK, SMF_ERR_SINGULAR, SMF_ERR_INEXACT_INERTIA,
  *         SMF_ERR_WRONG_INERTIA, SMF_ERR_INVALID_ARG, or SMF_ERR_INTERNAL.
  *         SMF_ERR_SINGULAR: a factor with zero pivots (info->num_zero > 0);
- *         smf_ipm_solve() accepts it. For SMF_POSDEF it means a positive
+ *         smf_ipm_solve() accepts it. Which pivots count as zero depends on
+ *         ctrl->small and ctrl->zero_pivot_tol. For SMF_POSDEF it means a positive
  *         semidefinite matrix, singular to working precision; a matrix that
  *         is not positive definite gives SMF_ERR_INTERNAL and no factor
  *         (smf_factor() reports that case as SMF_ERR_SINGULAR).

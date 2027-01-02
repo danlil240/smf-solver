@@ -22,6 +22,7 @@
 #include <gtest/gtest.h>
 #include <random>
 #include <span>
+#include <string>
 #include <vector>
 
 /* =========================================================================
@@ -878,6 +879,130 @@ TEST(CApiTest, IpmSessionSingularAndHonestInertiaGuard) {
 }
 
 /* The simple API: a semidefinite matrix gives a factor, and the inertia tells. */
+/* SMF_ERR_SINGULAR comes with a factor that has the zero pivots, whatever the
+ * scaling: no matching covers every row of these matrices. */
+TEST(CApiTest, IpmSessionStructurallySingularInEveryScaling) {
+    struct Case {
+        const char*         name;
+        std::vector<int>    col_ptr, row_idx;
+        std::vector<double> vals, x;
+        int                 pos, neg, zero;
+        double              zero_pivot_tol;
+    };
+    const std::vector<Case> cases = {
+        /* [2 1 0; 1 0 0; 0 0 0]: an empty row. */
+        {"empty row", {0, 2, 3, 4}, {0, 1, 1, 2}, {2.0, 1.0, 0.0, 0.0}, {1.0, 1.0, 0.0}, 1, 1, 1, 0.0},
+        /* Rows 1 and 2 have their only entry in column 0: no empty row. The
+         * small diagonal makes a 2x2 pivot, which leaves an exact zero. */
+        {"two rows on one column", {0, 3, 3, 3}, {0, 1, 2}, {1e-3, 2.0, 2e-3}, {1.0, 1.0, 1.0}, 1, 1, 1, 0.0},
+        /* The same with a 1x1 pivot first: equilibrated, the last pivot is a
+         * rounding error, which only the relative tolerance takes as zero. */
+        {"rounding error left", {0, 3, 3, 3}, {0, 1, 2}, {1e3, 2.0, 2e-3}, {1.0, 1.0, 1.0}, 1, 1, 1, 1e-13},
+    };
+    for (const Case& c : cases) {
+        const int n = static_cast<int>(c.x.size());
+        std::vector<double> b(c.x.size(), 0.0);
+        for (int j = 0; j < n; ++j)
+            for (int p = c.col_ptr[static_cast<std::size_t>(j)]; p < c.col_ptr[static_cast<std::size_t>(j) + 1]; ++p) {
+                const std::size_t i = static_cast<std::size_t>(c.row_idx[static_cast<std::size_t>(p)]);
+                const double v = c.vals[static_cast<std::size_t>(p)];
+                b[i] += v * c.x[static_cast<std::size_t>(j)];
+                if (i != static_cast<std::size_t>(j)) b[static_cast<std::size_t>(j)] += v * c.x[i];
+            }
+        for (const int scaling : {SMF_SCALE_NONE, SMF_SCALE_MATCHING, SMF_SCALE_EQUILIBRATION, SMF_SCALE_AUTO}) {
+            SCOPED_TRACE(std::string(c.name) + ", scaling " + std::to_string(scaling));
+            smf_ipm_control_t ctrl;
+            smf_ipm_default_control(&ctrl);
+            ctrl.num_threads = 1;
+            ctrl.scaling = scaling;
+            ctrl.u = 0.01;
+            ctrl.zero_pivot_tol = c.zero_pivot_tol;
+            smf_ipm_session_t sess = nullptr;
+            smf_ipm_info_t info;
+            ASSERT_EQ(smf_ipm_create(&sess), SMF_OK);
+            ASSERT_EQ(smf_ipm_analyse(sess, n, c.col_ptr.data(), c.row_idx.data(), c.vals.data(), &ctrl, &info), SMF_OK);
+            EXPECT_EQ(smf_ipm_factor(sess, SMF_INDEF, c.vals.data(), &ctrl, &info, nullptr), SMF_ERR_SINGULAR);
+            EXPECT_EQ(info.num_pos, c.pos);
+            EXPECT_EQ(info.num_neg, c.neg);
+            EXPECT_EQ(info.num_zero, c.zero);
+            EXPECT_EQ(info.matrix_rank, n - c.zero);
+            std::vector<double> x = b;
+            EXPECT_EQ(smf_ipm_solve(sess, SMF_SOLVE_FULL, 1, x.data(), n, &ctrl, nullptr), SMF_OK);
+            /* One of many solutions: compare A x with b. */
+            std::vector<double> r = b;
+            for (int j = 0; j < n; ++j)
+                for (int p = c.col_ptr[static_cast<std::size_t>(j)]; p < c.col_ptr[static_cast<std::size_t>(j) + 1]; ++p) {
+                    const std::size_t i = static_cast<std::size_t>(c.row_idx[static_cast<std::size_t>(p)]);
+                    const double v = c.vals[static_cast<std::size_t>(p)];
+                    r[i] -= v * x[static_cast<std::size_t>(j)];
+                    if (i != static_cast<std::size_t>(j)) r[static_cast<std::size_t>(j)] -= v * x[i];
+                }
+            for (std::size_t i = 0; i < r.size(); ++i) EXPECT_NEAR(r[i], 0.0, 1e-10);
+
+            /* A caller that wants no singular factor gets none to solve with.
+             * (A pivot that is a rounding error can stay one then.) */
+            if (c.zero_pivot_tol > 0.0) {
+                smf_ipm_free(&sess);
+                continue;
+            }
+            ctrl.continue_on_singular = 0;
+            EXPECT_EQ(smf_ipm_factor(sess, SMF_INDEF, c.vals.data(), &ctrl, &info, nullptr), SMF_ERR_SINGULAR);
+            x = b;
+            EXPECT_NE(smf_ipm_solve(sess, SMF_SOLVE_FULL, 1, x.data(), n, &ctrl, nullptr), SMF_OK);
+            smf_ipm_free(&sess);
+        }
+    }
+}
+
+/* Rank 2: column 0 holds every entry. Over many value ranges, the relative
+ * tolerance finds the rank that `small` alone misses in rounding errors. */
+TEST(CApiTest, IpmSessionRankWithZeroPivotTol) {
+    int missed_without = 0;
+    for (unsigned seed = 0; seed < 200; ++seed) {
+        std::mt19937 gen(seed);
+        const int n = 3 + static_cast<int>(seed % 8);
+        std::vector<int> col_ptr(static_cast<std::size_t>(n) + 1, n), row_idx;
+        std::vector<double> vals;
+        col_ptr[0] = 0;
+        for (int i = 0; i < n; ++i) {
+            row_idx.push_back(i);
+            vals.push_back(std::pow(10.0, 6.0 * (static_cast<double>(gen()) / 4294967296.0) - 3.0));
+        }
+        for (const double tol : {0.0, 1e-13}) {
+            SCOPED_TRACE("seed " + std::to_string(seed) + ", tolerance " + std::to_string(tol));
+            smf_ipm_control_t ctrl;
+            smf_ipm_default_control(&ctrl);
+            EXPECT_EQ(ctrl.zero_pivot_tol, 0.0);
+            ctrl.num_threads = 1;
+            ctrl.scaling = SMF_SCALE_MATCHING;
+            ctrl.u = 0.01;
+            ctrl.zero_pivot_tol = tol;
+            smf_ipm_session_t sess = nullptr;
+            smf_ipm_info_t info;
+            ASSERT_EQ(smf_ipm_create(&sess), SMF_OK);
+            ASSERT_EQ(smf_ipm_analyse(sess, n, col_ptr.data(), row_idx.data(), vals.data(), &ctrl, &info), SMF_OK);
+            smf_ipm_factor(sess, SMF_INDEF, vals.data(), &ctrl, &info, nullptr);
+            if (tol == 0.0) missed_without += info.num_zero != n - 2;
+            else EXPECT_EQ(info.num_zero, n - 2);
+            smf_ipm_free(&sess);
+        }
+    }
+    EXPECT_GT(missed_without, 0);
+
+    smf_ipm_control_t bad;
+    smf_ipm_default_control(&bad);
+    static const int    col_ptr[] = {0, 1};
+    static const int    row_idx[] = {0};
+    static const double one[]     = {1.0};
+    for (const double tol : {-1e-13, 1.0, std::nan("")}) {
+        bad.zero_pivot_tol = tol;
+        smf_ipm_session_t sess = nullptr;
+        ASSERT_EQ(smf_ipm_create(&sess), SMF_OK);
+        EXPECT_EQ(smf_ipm_analyse(sess, 1, col_ptr, row_idx, one, &bad, nullptr), SMF_ERR_INVALID_ARG);
+        smf_ipm_free(&sess);
+    }
+}
+
 TEST(CApiTest, CApiSemidefiniteAsPosdef) {
     static const int    col_ptr[] = {0, 2, 3};
     static const int    row_idx[] = {0, 1, 1};

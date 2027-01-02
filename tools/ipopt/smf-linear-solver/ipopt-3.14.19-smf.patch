@@ -214,10 +214,10 @@ index 465cfe3..34a6013 100644
  #ifdef IPOPT_HAS_PARDISO_MKL
 diff --git a/src/Algorithm/LinearSolvers/IpSmfSolverInterface.cpp b/src/Algorithm/LinearSolvers/IpSmfSolverInterface.cpp
 new file mode 100755
-index 0000000..8cd68a3
+index 0000000..ed57271
 --- /dev/null
 +++ b/src/Algorithm/LinearSolvers/IpSmfSolverInterface.cpp
-@@ -0,0 +1,525 @@
+@@ -0,0 +1,529 @@
 +// Copyright (C) 2026 smf authors
 +// All Rights Reserved.
 +// This code is published under the Eclipse Public License.
@@ -602,6 +602,10 @@ index 0000000..8cd68a3
 +   if( new_matrix || pivtol_changed_ )
 +   {
 +      smf_ipm_control_t fc = control_;
++      /* IPOPT perturbs a singular matrix and never solves with its factor, so none
++       * has to be finished. Only here: a solve that falls back to another factor
++       * (slack elimination) must not fail because that one is singular. */
++      fc.continue_on_singular = 0;
 +      double* scale_ptr = NULL;
 +      const bool did_rescale = (scaling_mode_ == SCALE_MODE_DYNAMIC && dynamic_active_ && rescale_);
 +
