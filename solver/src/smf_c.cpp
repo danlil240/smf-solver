@@ -429,6 +429,7 @@ static void append_control(std::string& o, const smf::Control& c) {
     smf::append_option(o, c.matrix_type);
     smf::append_option(o, c.pivot_u);
     smf::append_option(o, c.small_pivot);
+    smf::append_option(o, c.zero_pivot_tol);
     smf::append_option(o, c.nemin);
     smf::append_option(o, c.factor_memory_multiplier);
     smf::append_option(o, c.continue_on_singular);
@@ -489,6 +490,7 @@ static bool validate_and_apply_ipm_control(const smf_ipm_control_t* c,
     if (!std::isfinite(c->u) || c->u < 0.0 || c->u > 0.5) return false;
     if (!std::isfinite(c->small) || c->small <= 0.0) return false;
     if (!std::isfinite(c->multiplier) || c->multiplier <= 0.0) return false;
+    if (!(c->zero_pivot_tol >= 0.0) || c->zero_pivot_tol >= 1.0) return false;
     if (c->nemin <= 0 || c->num_threads < 0) return false;
 
     out = smf::Control{};
@@ -497,7 +499,7 @@ static bool validate_and_apply_ipm_control(const smf_ipm_control_t* c,
                           : smf::MatrixType::RealSymmetricIndefinite;
     out.pivot_u = c->u;
     out.small_pivot = c->small;
-    out.zero_pivot_tol = 0.0;  // `small` is the zero threshold
+    out.zero_pivot_tol = c->zero_pivot_tol;  // 0: `small` alone is the zero threshold
     out.nemin = c->nemin;
     out.factor_memory_multiplier = c->multiplier;
     out.continue_on_singular = (c->continue_on_singular != 0);
