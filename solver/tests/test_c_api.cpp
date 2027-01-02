@@ -954,6 +954,149 @@ TEST(CApiTest, IpmSessionStructurallySingularInEveryScaling) {
     }
 }
 
+/* An arrow matrix (row and column 0 dense): eliminating 0 last gives no fill,
+ * eliminating it first fills the factor. */
+TEST(CApiTest, IpmSessionUserOrder) {
+    const int n = 60;
+    std::vector<int> col_ptr{0}, row_idx;
+    std::vector<double> vals;
+    for (int j = 0; j < n; ++j) {
+        for (int i = j; i < (j == 0 ? n : j + 1); ++i) {
+            row_idx.push_back(i);
+            /* Alternating signs: an indefinite matrix. */
+            vals.push_back(i == j ? (j % 2 ? -4.0 - j : 4.0 + j) : 1.0);
+        }
+        col_ptr.push_back(static_cast<int>(row_idx.size()));
+    }
+    std::vector<double> b(static_cast<std::size_t>(n), 0.0);
+    for (int j = 0; j < n; ++j)
+        for (int p = col_ptr[static_cast<std::size_t>(j)]; p < col_ptr[static_cast<std::size_t>(j) + 1]; ++p) {
+            const std::size_t i = static_cast<std::size_t>(row_idx[static_cast<std::size_t>(p)]);
+            b[i] += vals[static_cast<std::size_t>(p)];
+            if (i != static_cast<std::size_t>(j)) b[static_cast<std::size_t>(j)] += vals[static_cast<std::size_t>(p)];
+        }
+    std::vector<int> hub_last(static_cast<std::size_t>(n)), hub_first(static_cast<std::size_t>(n));
+    for (int k = 0; k < n; ++k) {
+        hub_first[static_cast<std::size_t>(k)] = k;
+        hub_last[static_cast<std::size_t>(k)] = (k + 1) % n;
+    }
+
+    smf_ipm_control_t ctrl;
+    smf_ipm_default_control(&ctrl);
+    ctrl.num_threads = 1;
+    ctrl.nemin = 1;
+    ctrl.scaling = SMF_SCALE_NONE;
+    const std::vector<double> x1(static_cast<std::size_t>(n), 1.0);
+    /* Entries of the factor with the order; deferred: analysis inside factor.
+     * The session must keep a copy of the order. */
+    const auto entries = [&](std::vector<int> perm, bool deferred, smf_ipm_session_t sess) -> int64_t {
+        smf_ipm_info_t info;
+        EXPECT_EQ(smf_ipm_analyse_user_order(sess, n, col_ptr.data(), row_idx.data(), deferred ? nullptr : vals.data(),
+                                             perm.data(), &ctrl, &info), SMF_OK);
+        std::fill(perm.begin(), perm.end(), -1);
+        for (int refactor = 0; refactor < 2; ++refactor) {
+            EXPECT_EQ(smf_ipm_factor(sess, SMF_INDEF, vals.data(), &ctrl, &info, nullptr), SMF_OK);
+            EXPECT_EQ(info.ordering_used, static_cast<int>(smf::OrderingMethod::UserSupplied));
+            EXPECT_EQ(info.num_pos, n / 2);
+            EXPECT_EQ(info.num_neg, n / 2);
+            std::vector<double> x = b;
+            EXPECT_EQ(smf_ipm_solve(sess, SMF_SOLVE_FULL, 1, x.data(), n, &ctrl, nullptr), SMF_OK);
+            for (std::size_t i = 0; i < x.size(); ++i) EXPECT_NEAR(x[i], x1[i], 1e-10);
+        }
+        return info.num_factor;
+    };
+    for (const bool deferred : {false, true}) {
+        SCOPED_TRACE(deferred ? "deferred analysis" : "analysis with values");
+        /* New sessions of the same pattern: the analysis cache must not mix
+         * their orders. */
+        int64_t last = 0, first = 0;
+        for (const bool hub_is_last : {true, false}) {
+            smf_ipm_session_t sess = nullptr;
+            ASSERT_EQ(smf_ipm_create(&sess), SMF_OK);
+            (hub_is_last ? last : first) = entries(hub_is_last ? hub_last : hub_first, deferred, sess);
+            smf_ipm_free(&sess);
+        }
+        EXPECT_LE(last, 3 * n);
+        EXPECT_GE(first, n * n / 2);
+        /* One session, one order after the other, then a computed one. */
+        smf_ipm_session_t sess = nullptr;
+        ASSERT_EQ(smf_ipm_create(&sess), SMF_OK);
+        EXPECT_EQ(entries(hub_first, deferred, sess), first);
+        EXPECT_EQ(entries(hub_last, deferred, sess), last);
+        smf_ipm_info_t info;
+        EXPECT_EQ(entries(hub_first, deferred, sess), first);
+        smf_ipm_control_t amd = ctrl; /* AUTO keeps a small matrix in its own order */
+        amd.ordering = SMF_ORDER_AMD;
+        ASSERT_EQ(smf_ipm_analyse(sess, n, col_ptr.data(), row_idx.data(), deferred ? nullptr : vals.data(), &amd, &info),
+                  SMF_OK);
+        ASSERT_EQ(smf_ipm_factor(sess, SMF_INDEF, vals.data(), &amd, &info, nullptr), SMF_OK);
+        EXPECT_EQ(info.ordering_used, static_cast<int>(smf::OrderingMethod::AMD));
+        EXPECT_LE(info.num_factor, 3 * n);
+        smf_ipm_free(&sess);
+    }
+
+    /* Not a permutation: refused at once, also without values. */
+    smf_ipm_session_t sess = nullptr;
+    ASSERT_EQ(smf_ipm_create(&sess), SMF_OK);
+    std::vector<int> bad = hub_first;
+    bad[3] = 4;
+    EXPECT_EQ(smf_ipm_analyse_user_order(sess, n, col_ptr.data(), row_idx.data(), nullptr, bad.data(), &ctrl, nullptr),
+              SMF_ERR_INVALID_ARG);
+    bad[3] = n;
+    EXPECT_EQ(smf_ipm_analyse_user_order(sess, n, col_ptr.data(), row_idx.data(), nullptr, bad.data(), &ctrl, nullptr),
+              SMF_ERR_INVALID_ARG);
+    EXPECT_EQ(smf_ipm_analyse_user_order(sess, n, col_ptr.data(), row_idx.data(), nullptr, nullptr, &ctrl, nullptr),
+              SMF_ERR_INVALID_ARG);
+    EXPECT_EQ(smf_ipm_factor(sess, SMF_INDEF, vals.data(), &ctrl, nullptr, nullptr), SMF_ERR_INVALID_ARG);
+    smf_ipm_free(&sess);
+}
+
+/* A KKT matrix whose zero-diagonal rows come first in the user's order: every
+ * such pivot is delayed or paired, and the solution is still right. */
+TEST(CApiTest, IpmSessionUserOrderWithDelayedPivots) {
+    const int m = 40, n = 3 * m; /* 2m variables, m constraints */
+    std::vector<int> col_ptr{0}, row_idx;
+    std::vector<double> vals;
+    for (int j = 0; j < n; ++j) {
+        row_idx.push_back(j);
+        vals.push_back(j < 2 * m ? 1.0 + 0.1 * (j % 7) : 0.0);
+        if (j < 2 * m)
+            for (int c : {j % m, (j * 7 + 3) % m}) {
+                if (c == j % m && (j * 7 + 3) % m == c) { row_idx.push_back(2 * m + c); vals.push_back(1.5); break; }
+                row_idx.push_back(2 * m + c);
+                vals.push_back((1.0 + 0.01 * j) * (c == j % m ? 1.0 : 0.3)); /* equal ones: singular */
+            }
+        col_ptr.push_back(static_cast<int>(row_idx.size()));
+    }
+    std::vector<int> perm;
+    for (int k = 0; k < n; ++k) perm.push_back((2 * m + k) % n);
+    std::vector<double> b(static_cast<std::size_t>(n), 0.0);
+    for (int j = 0; j < n; ++j)
+        for (int p = col_ptr[static_cast<std::size_t>(j)]; p < col_ptr[static_cast<std::size_t>(j) + 1]; ++p) {
+            const std::size_t i = static_cast<std::size_t>(row_idx[static_cast<std::size_t>(p)]);
+            b[i] += vals[static_cast<std::size_t>(p)];
+            if (i != static_cast<std::size_t>(j)) b[static_cast<std::size_t>(j)] += vals[static_cast<std::size_t>(p)];
+        }
+    for (const int threads : {1, 4}) {
+        smf_ipm_control_t ctrl;
+        smf_ipm_default_control(&ctrl);
+        ctrl.num_threads = threads;
+        ctrl.u = 0.01;
+        smf_ipm_session_t sess = nullptr;
+        smf_ipm_info_t info;
+        ASSERT_EQ(smf_ipm_create(&sess), SMF_OK);
+        ASSERT_EQ(smf_ipm_analyse_user_order(sess, n, col_ptr.data(), row_idx.data(), nullptr, perm.data(), &ctrl, &info),
+                  SMF_OK);
+        ASSERT_EQ(smf_ipm_factor(sess, SMF_INDEF, vals.data(), &ctrl, &info, nullptr), SMF_OK);
+        EXPECT_EQ(info.num_neg, m);
+        EXPECT_GT(info.num_delay + info.num_two, 0);
+        std::vector<double> x = b;
+        ASSERT_EQ(smf_ipm_solve(sess, SMF_SOLVE_FULL, 1, x.data(), n, &ctrl, nullptr), SMF_OK);
+        for (const double v : x) EXPECT_NEAR(v, 1.0, 1e-9);
+        smf_ipm_free(&sess);
+    }
+}
+
 /* Rank 2: column 0 holds every entry. Over many value ranges, the relative
  * tolerance finds the rank that `small` alone misses in rounding errors. */
 TEST(CApiTest, IpmSessionRankWithZeroPivotTol) {

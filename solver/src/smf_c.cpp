@@ -377,6 +377,7 @@ struct smf_ipm_session_s {
     smf::Ma97CascadeState cascade;
     smf::CscLower        mat;
     std::vector<int>     sort_perm;     ///< empty when input was already sorted lower-CSC
+    std::vector<smf::Int> user_perm;    ///< smf_ipm_analyse_user_order's order; empty: none
     std::vector<double>  rhs_pack;      ///< scratch when ldx > n
     smf::Control         last_ctrl;
     int                  n = 0;
@@ -637,6 +638,26 @@ static bool build_ipm_csc_pattern(smf_ipm_session_s* s,
     return true;
 }
 
+// Whether perm is a permutation of 0..n-1.
+static bool is_permutation(const int* perm, int n) {
+    if (!perm || n <= 0) return false;
+    std::vector<char> seen(static_cast<std::size_t>(n), 0);
+    for (int k = 0; k < n; ++k) {
+        const int i = perm[k];
+        if (i < 0 || i >= n || seen[static_cast<std::size_t>(i)]) return false;
+        seen[static_cast<std::size_t>(i)] = 1;
+    }
+    return true;
+}
+
+// The session's own order, when it has one, instead of the control's ordering.
+// For every control handed to the session: an analysis may run inside factor().
+static void apply_user_order(const smf_ipm_session_s* s, smf::Control& c) noexcept {
+    if (s->user_perm.empty()) return;
+    c.ordering = smf::OrderingMethod::UserSupplied;
+    c.user_perm = s->user_perm.data();
+}
+
 static void fill_ipm_values(smf_ipm_session_s* s, const double* values) noexcept {
     if (s->sort_perm.empty()) {
         std::copy(values, values + s->mat.values.size(), s->mat.values.begin());
@@ -659,13 +680,15 @@ int smf_ipm_create(smf_ipm_session_t* out) {
     }
 }
 
-int smf_ipm_analyse(smf_ipm_session_t        session,
-                    int                      n,
-                    const int*               col_ptr,
-                    const int*               row_idx,
-                    const double*            values,
-                    const smf_ipm_control_t* ctrl,
-                    smf_ipm_info_t*          info) {
+static int ipm_analyse(smf_ipm_session_t        session,
+                       int                      n,
+                       const int*               col_ptr,
+                       const int*               row_idx,
+                       const double*            values,
+                       bool                     user_order,
+                       const int*               perm,
+                       const smf_ipm_control_t* ctrl,
+                       smf_ipm_info_t*          info) {
     reset_ipm_info(info, SMF_ERR_INVALID_ARG);
     if (!session) return SMF_ERR_INVALID_ARG;
 
@@ -674,9 +697,15 @@ int smf_ipm_analyse(smf_ipm_session_t        session,
         if (!validate_and_apply_ipm_control(ctrl, SMF_INDEF, smf_ctrl)) {
             return SMF_ERR_INVALID_ARG;
         }
-        // The cache: a session analysed for this same call.
+        if (user_order && !is_permutation(perm, n)) return SMF_ERR_INVALID_ARG;
+        // The cache: a session analysed for this same call. It compares no
+        // user order, so an analysis with one neither comes from it nor goes
+        // to it.
         release_to_cache(session);
-        const bool cacheable = ipm_cache().enabled() && values == nullptr && n > 0 && col_ptr && row_idx &&
+        if (user_order) session->user_perm.assign(perm, perm + n);
+        else session->user_perm.clear();
+        apply_user_order(session, smf_ctrl);
+        const bool cacheable = !user_order && ipm_cache().enabled() && values == nullptr && n > 0 && col_ptr && row_idx &&
                                col_ptr[0] == 0 && col_ptr[n] >= 0;
         std::string options;
         smf::IpmSessionCache::Taken hit;
@@ -758,6 +787,27 @@ int smf_ipm_analyse(smf_ipm_session_t        session,
     }
 }
 
+int smf_ipm_analyse(smf_ipm_session_t        session,
+                    int                      n,
+                    const int*               col_ptr,
+                    const int*               row_idx,
+                    const double*            values,
+                    const smf_ipm_control_t* ctrl,
+                    smf_ipm_info_t*          info) {
+    return ipm_analyse(session, n, col_ptr, row_idx, values, false, nullptr, ctrl, info);
+}
+
+int smf_ipm_analyse_user_order(smf_ipm_session_t        session,
+                               int                      n,
+                               const int*               col_ptr,
+                               const int*               row_idx,
+                               const double*            values,
+                               const int*               perm,
+                               const smf_ipm_control_t* ctrl,
+                               smf_ipm_info_t*          info) {
+    return ipm_analyse(session, n, col_ptr, row_idx, values, true, perm, ctrl, info);
+}
+
 int smf_ipm_factor(smf_ipm_session_t        session,
                    int                      mtype,
                    const double*            values,
@@ -773,6 +823,7 @@ int smf_ipm_factor(smf_ipm_session_t        session,
         if (!validate_and_apply_ipm_control(ctrl, mtype, smf_ctrl)) {
             return SMF_ERR_INVALID_ARG;
         }
+        apply_user_order(session, smf_ctrl);
         const bool honest_inertia = (!ctrl || ctrl->honest_inertia != 0);
 
         // Caller-managed scaling (dynamic/reuse strategies) vs native Auto.
@@ -962,6 +1013,7 @@ int smf_ipm_solve(smf_ipm_session_t        session,
             if (!validate_and_apply_ipm_control(ctrl, mtype, solve_ctrl)) {
                 return SMF_ERR_INVALID_ARG;
             }
+            apply_user_order(session, solve_ctrl);
             session->session->set_control(solve_ctrl);
             restore_ctrl = true;
         }

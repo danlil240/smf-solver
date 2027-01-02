@@ -324,6 +324,30 @@ SMF_C_API int smf_ipm_analyse(smf_ipm_session_t        session,
                               smf_ipm_info_t*          info);
 
 /**
+ * smf_ipm_analyse() with the caller's elimination order instead of a computed
+ * one: perm[k] is the 0-based row and column eliminated k-th (perm[new] = old),
+ * a permutation of 0..n-1. It is copied. Anything else, NULL included, gives
+ * SMF_ERR_INVALID_ARG.
+ *
+ * ctrl->ordering is ignored here and in the session's later calls, until the
+ * next smf_ipm_analyse(). The order is used as given up to what leaves the fill
+ * unchanged or is asked for by the other options: the assembly tree is put in
+ * postorder, small supernodes are merged (ctrl->nemin), and numerical pivoting
+ * may take a pivot within its front in another order, or delay it. Rows that
+ * should form a 2x2 pivot (a zero diagonal and the variable it is coupled to)
+ * are best placed next to each other; this is not required. No matching is run,
+ * so SMF_SCALE_AUTO scales only when many pivots are delayed.
+ */
+SMF_C_API int smf_ipm_analyse_user_order(smf_ipm_session_t        session,
+                                         int                      n,
+                                         const int*               col_ptr,
+                                         const int*               row_idx,
+                                         const double*            values,
+                                         const int*               perm,
+                                         const smf_ipm_control_t* ctrl,
+                                         smf_ipm_info_t*          info);
+
+/**
  * Factorize new numerical values (in the same entry order passed to
  * smf_ipm_analyse) reusing the session's analysis and workspaces.
  *
