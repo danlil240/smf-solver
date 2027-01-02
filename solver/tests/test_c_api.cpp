@@ -1435,3 +1435,482 @@ TEST(CApiTest, IpmSessionReusesTheAnalysisOfAFreedSession) {
     ipm_solve_twice(4, cp, ri2, v3, v2);
     ipm_solve_twice(4, cp, ri, v2, v3);
 }
+
+/* =========================================================================
+ * Access to the factors (smf_ipm_get_pivots, smf_ipm_set_d, half solves,
+ * smf_ipm_solve_forward_sparse, smf_ipm_solve_fredholm)
+ * ========================================================================= */
+
+namespace {
+
+/* A symmetric matrix as its lower triangle, sorted CSC. */
+struct Lower {
+    int n = 0;
+    std::vector<int> col_ptr{0}, row_idx;
+    std::vector<double> vals;
+    void entry(int row, double v) { row_idx.push_back(row); vals.push_back(v); }
+    void end_column() { col_ptr.push_back(static_cast<int>(row_idx.size())); ++n; }
+    std::vector<double> times(const std::vector<double>& x) const {
+        std::vector<double> y(x.size(), 0.0);
+        for (int j = 0; j < n; ++j)
+            for (int p = col_ptr[static_cast<std::size_t>(j)]; p < col_ptr[static_cast<std::size_t>(j) + 1]; ++p) {
+                const std::size_t i = static_cast<std::size_t>(row_idx[static_cast<std::size_t>(p)]);
+                const std::size_t uj = static_cast<std::size_t>(j);
+                const double v = vals[static_cast<std::size_t>(p)];
+                y[i] += v * x[uj];
+                if (i != uj) y[uj] += v * x[i];
+            }
+        return y;
+    }
+};
+
+/* [H J^T; J 0]: H a k x k grid with diagonal entries of both signs, one
+ * constraint per row of the grid. dependent: the last constraint repeats the
+ * first. spread: a badly scaled matrix. */
+Lower grid_kkt(int k, bool dependent, bool spread) {
+    Lower a;
+    const int nv = k * k;
+    std::vector<double> s(static_cast<std::size_t>(nv + k), 1.0);
+    if (spread)
+        for (std::size_t i = 0; i < s.size(); ++i) s[i] = std::pow(10.0, static_cast<double>((i * 7) % 5) - 2.0);
+    const auto put = [&](int i, int j, double v) { a.entry(i, v * s[static_cast<std::size_t>(i)] * s[static_cast<std::size_t>(j)]); };
+    for (int j = 0; j < nv; ++j) {
+        const int r = j / k, c = j % k;
+        put(j, j, j % 5 == 0 ? 0.0 : (j % 3 == 0 ? -2.5 : 4.0) + 0.01 * (j % 11));
+        if (c + 1 < k) put(j + 1, j, -1.0);
+        if (r + 1 < k) put(j + k, j, -1.0 - 0.1 * (j % 4));
+        const double v = 1.0 + 0.2 * (j % 3);
+        if (!(dependent && r == k - 1)) put(nv + r, j, v);
+        if (dependent && r == 0) put(nv + k - 1, j, v);
+        a.end_column();
+    }
+    for (int j = nv; j < nv + k; ++j) {
+        a.entry(j, 0.0);
+        a.end_column();
+    }
+    return a;
+}
+
+std::vector<double> random_vector(int n, unsigned seed) {
+    std::mt19937 gen(seed);
+    std::vector<double> x(static_cast<std::size_t>(n));
+    for (double& v : x) v = static_cast<double>(gen()) / 2147483648.0 - 1.0;
+    return x;
+}
+
+double largest(const std::vector<double>& x) {
+    double m = 0.0;
+    for (const double v : x) m = std::max(m, std::abs(v));
+    return m;
+}
+
+void expect_close(const std::vector<double>& a, const std::vector<double>& b, double tol) {
+    ASSERT_EQ(a.size(), b.size());
+    double worst = 0.0;
+    for (std::size_t i = 0; i < a.size(); ++i) worst = std::max(worst, std::abs(a[i] - b[i]));
+    EXPECT_LE(worst, tol * std::max(largest(b), 1e-300));
+}
+
+struct Pivots {
+    std::vector<int> order, slot, kind;
+    std::vector<double> d;
+};
+
+struct Session {
+    smf_ipm_session_t s = nullptr;
+    smf_ipm_control_t ctrl;
+    smf_ipm_info_t info;
+    int n = 0;
+    Session() {
+        smf_ipm_default_control(&ctrl);
+        ctrl.u = 0.01;
+        ctrl.num_threads = 1;
+        EXPECT_EQ(smf_ipm_create(&s), SMF_OK);
+    }
+    ~Session() { smf_ipm_free(&s); }
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+    int factor(const Lower& a, int mtype = SMF_INDEF, double* scale = nullptr) {
+        n = a.n;
+        EXPECT_EQ(smf_ipm_analyse(s, n, a.col_ptr.data(), a.row_idx.data(), a.vals.data(), &ctrl, &info), SMF_OK);
+        return smf_ipm_factor(s, mtype, a.vals.data(), &ctrl, &info, scale);
+    }
+    std::vector<double> solve(int job, std::vector<double> b) {
+        const int nrhs = static_cast<int>(b.size()) / n;
+        EXPECT_EQ(smf_ipm_solve(s, job, nrhs, b.data(), n, nullptr, nullptr), SMF_OK);
+        return b;
+    }
+    Pivots pivots() {
+        const std::size_t m = static_cast<std::size_t>(n);
+        Pivots p{std::vector<int>(m), std::vector<int>(m), std::vector<int>(m), std::vector<double>(2 * m)};
+        EXPECT_EQ(smf_ipm_get_pivots(s, p.order.data(), p.slot.data(), p.kind.data(), p.d.data()), SMF_OK);
+        return p;
+    }
+};
+
+/* D^-1 x for x by slots, from the pivot list alone. */
+std::vector<double> divide_by(const Pivots& p, std::vector<double> x) {
+    for (std::size_t k = 0; k < p.kind.size(); ++k) {
+        double& a = x[static_cast<std::size_t>(p.slot[k])];
+        if (p.kind[k] == 1) a = p.d[2 * k] == 0.0 ? 0.0 : a / p.d[2 * k];
+        if (p.kind[k] != 2) continue;
+        double& b = x[static_cast<std::size_t>(p.slot[k + 1])];
+        const double d00 = p.d[2 * k], d10 = p.d[2 * k + 1], d11 = p.d[2 * k + 2], det = d00 * d11 - d10 * d10;
+        const double y0 = (d11 * a - d10 * b) / det;
+        b = (d00 * b - d10 * a) / det;
+        a = y0;
+    }
+    return x;
+}
+
+struct AccessCase {
+    std::string name;
+    Lower a;
+    int mtype, scaling, threads;
+};
+
+std::vector<AccessCase> access_cases() {
+    std::vector<AccessCase> cases;
+    for (const int scaling : {SMF_SCALE_NONE, SMF_SCALE_MATCHING, SMF_SCALE_EQUILIBRATION, SMF_SCALE_AUTO})
+        for (const int threads : {1, 8}) {
+            const std::string how = ", scaling " + std::to_string(scaling) + ", threads " + std::to_string(threads);
+            cases.push_back({"KKT" + how, grid_kkt(12, false, false), SMF_INDEF, scaling, threads});
+            cases.push_back({"spread KKT" + how, grid_kkt(12, false, true), SMF_INDEF, scaling, threads});
+        }
+    cases.push_back({"large KKT, threads 1", grid_kkt(110, false, false), SMF_INDEF, SMF_SCALE_MATCHING, 1});
+    cases.push_back({"large KKT, threads 8", grid_kkt(110, false, false), SMF_INDEF, SMF_SCALE_MATCHING, 8});
+    for (const int reach : {1, 30}) { /* a band, and a matrix that is none */
+        Lower a;
+        const int n = 300;
+        for (int j = 0; j < n; ++j) {
+            a.entry(j, 5.0 + 0.01 * j);
+            if (j + 1 < n) a.entry(j + 1, -1.0);
+            if (reach > 1 && j + 1 < (j * 37) % n) a.entry((j * 37) % n, 0.5);
+            a.end_column();
+        }
+        cases.push_back({"positive definite, reach " + std::to_string(reach), a, SMF_POSDEF, SMF_SCALE_NONE, 1});
+    }
+    return cases;
+}
+
+} // namespace
+
+TEST(CApiFactorAccess, PivotsAreTheFactorsD) {
+    int two = 0, delays = 0;
+    for (const AccessCase& c : access_cases()) {
+        SCOPED_TRACE(c.name);
+        Session s;
+        s.ctrl.scaling = c.scaling;
+        s.ctrl.num_threads = c.threads;
+        ASSERT_EQ(s.factor(c.a, c.mtype), SMF_OK);
+        const Pivots p = s.pivots();
+        two += s.info.num_two;
+        delays += s.info.num_delay;
+        std::vector<char> row(p.order.size(), 0), slot(p.order.size(), 0);
+        int pos = 0, neg = 0, blocks = 0;
+        for (std::size_t k = 0; k < p.order.size(); ++k) {
+            ASSERT_TRUE(p.order[k] >= 0 && p.order[k] < s.n && p.slot[k] >= 0 && p.slot[k] < s.n);
+            row[static_cast<std::size_t>(p.order[k])] = slot[static_cast<std::size_t>(p.slot[k])] = 1;
+            if (p.kind[k] == 1) ++(p.d[2 * k] > 0.0 ? pos : neg);
+            if (p.kind[k] != 2) {
+                EXPECT_EQ(p.d[2 * k + 1], 0.0);
+                continue;
+            }
+            ASSERT_LT(k + 1, p.order.size());
+            EXPECT_EQ(p.kind[k + 1], -2);
+            const double det = p.d[2 * k] * p.d[2 * k + 2] - p.d[2 * k + 1] * p.d[2 * k + 1];
+            pos += det < 0.0 ? 1 : (p.d[2 * k] > 0.0 ? 2 : 0);
+            neg += det < 0.0 ? 1 : (p.d[2 * k] > 0.0 ? 0 : 2);
+            ++blocks;
+        }
+        EXPECT_EQ(std::count(row.begin(), row.end(), 1), s.n);
+        EXPECT_EQ(std::count(slot.begin(), slot.end(), 1), s.n);
+        EXPECT_EQ(pos, s.info.num_pos);
+        EXPECT_EQ(neg, s.info.num_neg);
+        EXPECT_EQ(blocks, s.info.num_two);
+        const std::vector<double> b = random_vector(s.n, 1);
+        const std::vector<double> y = s.solve(SMF_SOLVE_FORWARD, b);
+        expect_close(s.solve(SMF_SOLVE_DIAGONAL, y), divide_by(p, y), 1e-12);
+        expect_close(s.solve(SMF_SOLVE_BACKWARD, divide_by(p, y)), s.solve(SMF_SOLVE_FULL, b), 1e-7);
+    }
+    EXPECT_GT(two, 0);
+    EXPECT_GT(delays, 0);
+}
+
+TEST(CApiFactorAccess, SparseForwardMatchesDense) {
+    for (const AccessCase& c : access_cases()) {
+        SCOPED_TRACE(c.name);
+        Session s;
+        s.ctrl.scaling = c.scaling;
+        s.ctrl.num_threads = c.threads;
+        for (int refactor = 0; refactor < 2; ++refactor) {
+            ASSERT_EQ(s.factor(c.a, c.mtype), SMF_OK);
+            const Pivots p = s.pivots();
+            std::vector<int> position(p.order.size());
+            for (std::size_t k = 0; k < p.order.size(); ++k)
+                position[static_cast<std::size_t>(p.slot[k])] = static_cast<int>(k) - (p.kind[k] == -2 ? 1 : 0);
+            std::vector<int> x_slot(p.order.size());
+            std::vector<double> x_val(p.order.size());
+            for (std::size_t k = 0; k < p.order.size(); k += 1 + p.order.size() / 40) {
+                /* A single nonzero, then three with a duplicate. */
+                const int i = p.order[k], i2 = (i * 31 + 7) % s.n;
+                for (const std::vector<int>& rows : {std::vector<int>{i}, std::vector<int>{i2, i, i2}}) {
+                    std::vector<double> val(rows.size()), b(p.order.size(), 0.0), x(p.order.size(), 0.0);
+                    for (std::size_t t = 0; t < rows.size(); ++t) {
+                        val[t] = 1.0 + static_cast<double>(t);
+                        b[static_cast<std::size_t>(rows[t])] += val[t];
+                    }
+                    int nx = -1;
+                    ASSERT_EQ(smf_ipm_solve_forward_sparse(s.s, static_cast<int>(rows.size()), rows.data(), val.data(),
+                                                           &nx, x_slot.data(), x_val.data()), SMF_OK);
+                    for (int t = 0; t < nx; ++t) {
+                        const std::size_t at = static_cast<std::size_t>(x_slot[static_cast<std::size_t>(t)]);
+                        EXPECT_EQ(x[at], 0.0);
+                        x[at] = x_val[static_cast<std::size_t>(t)];
+                        /* L is lower triangular in the pivots' order. */
+                        if (rows.size() == 1) {
+                            EXPECT_GE(position[at], static_cast<int>(k) - (p.kind[k] == -2 ? 1 : 0));
+                        }
+                    }
+                    expect_close(x, s.solve(SMF_SOLVE_FORWARD, b), 1e-12);
+                }
+            }
+            int nx = -1;
+            EXPECT_EQ(smf_ipm_solve_forward_sparse(s.s, 0, nullptr, nullptr, &nx, x_slot.data(), x_val.data()), SMF_OK);
+            EXPECT_EQ(nx, 0);
+            const int out = s.n;
+            const double one = 1.0;
+            EXPECT_EQ(smf_ipm_solve_forward_sparse(s.s, 1, &out, &one, &nx, x_slot.data(), x_val.data()),
+                      SMF_ERR_INVALID_ARG);
+        }
+    }
+}
+
+TEST(CApiFactorAccess, ReplacedDIsUsedByEverySolve) {
+    for (const AccessCase& c : access_cases()) {
+        SCOPED_TRACE(c.name);
+        Session s;
+        s.ctrl.scaling = c.scaling;
+        s.ctrl.num_threads = c.threads;
+        ASSERT_EQ(s.factor(c.a, c.mtype), SMF_OK);
+        Pivots p = s.pivots();
+        if (c.mtype == SMF_POSDEF) {
+            EXPECT_EQ(smf_ipm_set_d(s.s, p.d.data()), SMF_ERR_INVALID_ARG);
+            const std::vector<double> b = random_vector(s.n, 2);
+            expect_close(s.solve(SMF_SOLVE_HALF_BACKWARD, s.solve(SMF_SOLVE_HALF_FORWARD, b)),
+                         s.solve(SMF_SOLVE_FULL, b), 1e-12);
+            continue;
+        }
+        std::vector<double> b1 = random_vector(s.n, 2), b5 = random_vector(5 * s.n, 3);
+        const std::vector<double> x1 = s.solve(SMF_SOLVE_FULL, b1), x5 = s.solve(SMF_SOLVE_FULL, b5);
+
+        /* Not positive definite yet: the half solves refuse, b unchanged. */
+        std::vector<double> kept = b1;
+        EXPECT_EQ(smf_ipm_solve(s.s, SMF_SOLVE_HALF_FORWARD, 1, kept.data(), s.n, nullptr, nullptr),
+                  SMF_ERR_WRONG_INERTIA);
+        EXPECT_EQ(kept, b1);
+
+        /* 4 D: a quarter of the solution. */
+        std::vector<double> d4 = p.d;
+        for (double& v : d4) v *= 4.0;
+        ASSERT_EQ(smf_ipm_set_d(s.s, d4.data()), SMF_OK);
+        EXPECT_EQ(s.pivots().d, d4);
+        const auto quarter = [](std::vector<double> x) { for (double& v : x) v *= 0.25; return x; };
+        expect_close(s.solve(SMF_SOLVE_FULL, b1), quarter(x1), 1e-12);
+        expect_close(s.solve(SMF_SOLVE_FULL, b5), quarter(x5), 1e-12);
+
+        /* Another D, positive definite: every solve agrees with it. */
+        for (std::size_t k = 0; k < p.kind.size(); ++k) {
+            const double off = p.kind[k] == 2 ? std::abs(p.d[2 * k + 1]) : (p.kind[k] == -2 ? std::abs(p.d[2 * k - 1]) : 0.0);
+            p.d[2 * k] = std::abs(p.d[2 * k]) + 1.5 * off + 0.5;
+        }
+        ASSERT_EQ(smf_ipm_set_d(s.s, p.d.data()), SMF_OK);
+        for (const std::vector<double>& b : {b1, b5}) {
+            const std::vector<double> full = s.solve(SMF_SOLVE_FULL, b), y = s.solve(SMF_SOLVE_FORWARD, b);
+            expect_close(s.solve(SMF_SOLVE_BACKWARD, s.solve(SMF_SOLVE_DIAGONAL, y)), full, 1e-10);
+            expect_close(s.solve(SMF_SOLVE_HALF_BACKWARD, s.solve(SMF_SOLVE_HALF_FORWARD, b)), full, 1e-10);
+            if (b.size() == b1.size()) {
+                expect_close(s.solve(SMF_SOLVE_BACKWARD, divide_by(p, y)), full, 1e-10);
+            }
+        }
+
+        /* Refused, and nothing changed. */
+        const std::vector<double> before = s.solve(SMF_SOLVE_FULL, b1);
+        std::vector<double> bad = p.d;
+        bad[0] = std::nan("");
+        EXPECT_EQ(smf_ipm_set_d(s.s, bad.data()), SMF_ERR_INVALID_ARG);
+        for (std::size_t k = 0; k < p.kind.size(); ++k) {
+            bad = p.d;
+            if (p.kind[k] == 2) bad[2 * k] = bad[2 * k + 1] = bad[2 * k + 2] = 1.0;
+            else bad[2 * k + 1] = 1.0;
+            if (k % (1 + p.kind.size() / 50) == 0) {
+                EXPECT_EQ(smf_ipm_set_d(s.s, bad.data()), SMF_ERR_INVALID_ARG);
+            }
+        }
+        /* Solves on several threads differ in the last bits between runs. */
+        expect_close(s.solve(SMF_SOLVE_FULL, b1), before, c.threads == 1 ? 0.0 : 1e-9);
+
+        /* The next factorization has its own D. */
+        ASSERT_EQ(smf_ipm_factor(s.s, c.mtype, c.a.vals.data(), &s.ctrl, &s.info, nullptr), SMF_OK);
+        expect_close(s.solve(SMF_SOLVE_FULL, b1), x1, 1e-9);
+    }
+}
+
+TEST(CApiFactorAccess, FredholmAlternative) {
+    for (const int scaling : {SMF_SCALE_NONE, SMF_SCALE_MATCHING, SMF_SCALE_EQUILIBRATION})
+        for (const bool singular : {true, false}) {
+            SCOPED_TRACE("scaling " + std::to_string(scaling) + (singular ? ", singular" : ", regular"));
+            const Lower a = grid_kkt(12, singular, false);
+            Session s;
+            s.ctrl.scaling = scaling;
+            s.ctrl.zero_pivot_tol = 1e-13;
+            ASSERT_EQ(s.factor(a), singular ? SMF_ERR_SINGULAR : SMF_OK);
+            EXPECT_EQ(s.info.num_zero, singular ? 1 : 0);
+
+            const std::vector<double> in_range = a.times(random_vector(s.n, 4));
+            std::vector<double> x = in_range;
+            int consistent = -1;
+            ASSERT_EQ(smf_ipm_solve_fredholm(s.s, x.data(), 0.0, &consistent), SMF_OK);
+            EXPECT_EQ(consistent, 1);
+            expect_close(a.times(x), in_range, 1e-9);
+
+            const std::vector<double> b = random_vector(s.n, 5);
+            x = b;
+            ASSERT_EQ(smf_ipm_solve_fredholm(s.s, x.data(), 0.0, &consistent), SMF_OK);
+            EXPECT_EQ(consistent, singular ? 0 : 1);
+            if (!singular) {
+                expect_close(a.times(x), b, 1e-9);
+                continue;
+            }
+            double btx = 0.0;
+            for (std::size_t i = 0; i < x.size(); ++i) btx += b[i] * x[i];
+            EXPECT_GT(btx, 1e-6 * largest(x));
+            EXPECT_LE(largest(a.times(x)), 1e-10 * largest(x));
+        }
+}
+
+/* scale[] with SMF_SCALE_NONE: S A S is factorized and solves apply S. */
+/* A zero pivot is a pivot like any other: listed, replaceable, and no obstacle
+ * to the forward solves. */
+TEST(CApiFactorAccess, SingularFactor) {
+    for (const int k : {12, 60})
+        for (const int threads : {1, 8})
+            for (const int scaling : {SMF_SCALE_NONE, SMF_SCALE_MATCHING, SMF_SCALE_EQUILIBRATION}) {
+                SCOPED_TRACE("grid " + std::to_string(k) + ", threads " + std::to_string(threads) + ", scaling " +
+                             std::to_string(scaling));
+                const Lower a = grid_kkt(k, true, false);
+                Session s;
+                s.ctrl.scaling = scaling;
+                s.ctrl.num_threads = threads;
+                s.ctrl.zero_pivot_tol = 1e-13;
+                ASSERT_EQ(s.factor(a), SMF_ERR_SINGULAR);
+                ASSERT_EQ(s.info.num_zero, 1);
+                Pivots p = s.pivots();
+                std::vector<std::size_t> zero;
+                for (std::size_t i = 0; i < p.kind.size(); ++i)
+                    if (p.kind[i] == 1 && p.d[2 * i] == 0.0) zero.push_back(i);
+                ASSERT_EQ(zero.size(), std::size_t{1});
+
+                for (std::size_t t = 0; t < p.order.size(); t += 1 + p.order.size() / 20) {
+                    std::vector<double> b(p.order.size(), 0.0), x(p.order.size(), 0.0), x_val(p.order.size());
+                    std::vector<int> x_slot(p.order.size());
+                    b[static_cast<std::size_t>(p.order[t])] = 1.0;
+                    const double one = 1.0;
+                    int nx = -1;
+                    ASSERT_EQ(smf_ipm_solve_forward_sparse(s.s, 1, &p.order[t], &one, &nx, x_slot.data(), x_val.data()),
+                              SMF_OK);
+                    for (int i = 0; i < nx; ++i)
+                        x[static_cast<std::size_t>(x_slot[static_cast<std::size_t>(i)])] = x_val[static_cast<std::size_t>(i)];
+                    expect_close(x, s.solve(SMF_SOLVE_FORWARD, b), 1e-12);
+                }
+
+                /* The same D again changes nothing, the zero included. */
+                const std::vector<double> in_range = a.times(random_vector(s.n, 7));
+                const std::vector<double> x0 = s.solve(SMF_SOLVE_FULL, in_range);
+                expect_close(a.times(x0), in_range, 1e-9);
+                ASSERT_EQ(smf_ipm_set_d(s.s, p.d.data()), SMF_OK);
+                expect_close(a.times(s.solve(SMF_SOLVE_FULL, in_range)), in_range, 1e-9);
+
+                /* Every block positive definite, the zero one too: all solves use it. */
+                for (std::size_t i = 0; i < p.kind.size(); ++i) {
+                    const double off = p.kind[i] == 2 ? std::abs(p.d[2 * i + 1])
+                                                      : (p.kind[i] == -2 ? std::abs(p.d[2 * i - 1]) : 0.0);
+                    p.d[2 * i] = std::abs(p.d[2 * i]) + 1.5 * off + 0.5;
+                }
+                ASSERT_EQ(smf_ipm_set_d(s.s, p.d.data()), SMF_OK);
+                const std::vector<double> b = random_vector(s.n, 8), y = s.solve(SMF_SOLVE_FORWARD, b);
+                const std::vector<double> full = s.solve(SMF_SOLVE_FULL, b);
+                expect_close(s.solve(SMF_SOLVE_BACKWARD, divide_by(p, y)), full, 1e-9);
+                expect_close(s.solve(SMF_SOLVE_HALF_BACKWARD, s.solve(SMF_SOLVE_HALF_FORWARD, b)), full, 1e-9);
+            }
+}
+
+TEST(CApiFactorAccess, CallerScale) {
+    Lower diag;
+    for (int j = 0; j < 4; ++j) {
+        diag.entry(j, j % 2 ? -3.0 : 5.0);
+        diag.end_column();
+    }
+    std::vector<double> scale{2.0, 0.5, 4.0, 3.0};
+    const std::vector<double> given = scale;
+    {
+        Session s;
+        s.ctrl.scaling = SMF_SCALE_NONE;
+        ASSERT_EQ(s.factor(diag, SMF_INDEF, scale.data()), SMF_OK);
+        EXPECT_EQ(scale, given);
+        const Pivots p = s.pivots();
+        for (std::size_t k = 0; k < 4; ++k) {
+            const std::size_t i = static_cast<std::size_t>(p.order[k]);
+            EXPECT_DOUBLE_EQ(p.d[2 * k], given[i] * given[i] * diag.vals[i]);
+        }
+        expect_close(s.solve(SMF_SOLVE_FULL, {5.0, -3.0, 10.0, 3.0}), {1.0, 1.0, 2.0, -1.0}, 1e-15);
+    }
+    diag.vals[2] = 0.0;
+    for (const int keep : {1, 0}) {
+        SCOPED_TRACE(keep);
+        scale = given;
+        Session s;
+        s.ctrl.scaling = SMF_SCALE_NONE;
+        s.ctrl.keep_scale = keep;
+        EXPECT_EQ(s.factor(diag, SMF_INDEF, scale.data()), SMF_ERR_SINGULAR);
+        EXPECT_EQ(s.info.num_zero, 1);
+        EXPECT_EQ(scale == given, keep == 1);
+    }
+}
+
+TEST(CApiFactorAccess, PredictionsAndRefusals) {
+    const Lower a = grid_kkt(12, false, false);
+    Session s;
+    std::vector<double> d(2 * static_cast<std::size_t>(a.n));
+    std::vector<double> x(static_cast<std::size_t>(a.n), 1.0);
+    int consistent = 0;
+    EXPECT_EQ(smf_ipm_get_pivots(s.s, nullptr, nullptr, nullptr, d.data()), SMF_ERR_INVALID_ARG);
+    ASSERT_EQ(smf_ipm_analyse(s.s, a.n, a.col_ptr.data(), a.row_idx.data(), nullptr, &s.ctrl, &s.info), SMF_OK);
+    EXPECT_EQ(s.info.predicted_factor, 0.0); /* deferred */
+    EXPECT_EQ(smf_ipm_get_pivots(s.s, nullptr, nullptr, nullptr, d.data()), SMF_ERR_INVALID_ARG);
+    EXPECT_EQ(smf_ipm_set_d(s.s, d.data()), SMF_ERR_INVALID_ARG);
+    EXPECT_EQ(smf_ipm_solve_fredholm(s.s, x.data(), 0.0, &consistent), SMF_ERR_INVALID_ARG);
+    ASSERT_EQ(s.factor(a), SMF_OK);
+    EXPECT_GE(s.info.predicted_factor, static_cast<double>(a.n));
+    EXPECT_GT(s.info.predicted_flops, 0.0);
+    EXPECT_EQ(smf_ipm_get_pivots(s.s, nullptr, nullptr, nullptr, nullptr), SMF_OK);
+    EXPECT_EQ(smf_ipm_solve_fredholm(s.s, x.data(), -1.0, &consistent), SMF_ERR_INVALID_ARG);
+}
+
+/* Slack elimination leaves the factor of a smaller matrix: refused. */
+TEST(CApiFactorAccess, SlackReducedFactorIsRefused) {
+    /* min over (x, s): each constraint row couples one slack. */
+    Lower a;
+    const int m = 200;
+    for (int j = 0; j < m; ++j) { a.entry(j, 2.0); if (j + 1 < m) a.entry(j + 1, -0.5); a.entry(2 * m + j, 1.0); a.end_column(); }
+    for (int j = 0; j < m; ++j) { a.entry(m + j, 3.0 + j); a.entry(2 * m + j, -1.0); a.end_column(); }
+    for (int j = 0; j < m; ++j) { a.entry(2 * m + j, 0.0); a.end_column(); }
+    Session s;
+    s.ctrl.slack_elimination = SMF_SLACK_ON;
+    s.ctrl.u = 1e-8; /* not used above 1e-6 */
+    ASSERT_EQ(s.factor(a), SMF_OK);
+    std::vector<int> order(static_cast<std::size_t>(a.n));
+    EXPECT_EQ(smf_ipm_get_pivots(s.s, order.data(), nullptr, nullptr, nullptr), SMF_ERR_INVALID_ARG);
+    std::vector<double> x(static_cast<std::size_t>(a.n), 1.0);
+    EXPECT_EQ(smf_ipm_solve(s.s, SMF_SOLVE_HALF_FORWARD, 1, x.data(), a.n, nullptr, nullptr), SMF_ERR_INVALID_ARG);
+}

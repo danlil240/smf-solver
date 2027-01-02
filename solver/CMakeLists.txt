@@ -615,6 +615,7 @@ add_library(smf STATIC
     src/parallel/tree_solve.cpp
     src/coo_to_csc.cpp
     src/solve_sparse_fwd.cpp
+    src/factor_access.cpp
     src/matrix_market.cpp
 )
 

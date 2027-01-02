@@ -11,6 +11,7 @@
 #include "smf/blas_thread_guard.hpp"
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
+#include "smf/factor_access.hpp"
 #include "smf/info.hpp"
 #include "smf/ipm_session.hpp"
 #include "smf/ipm_session_cache.hpp"
@@ -378,6 +379,8 @@ struct smf_ipm_session_s {
     smf::CscLower        mat;
     std::vector<int>     sort_perm;     ///< empty when input was already sorted lower-CSC
     std::vector<smf::Int> user_perm;    ///< smf_ipm_analyse_user_order's order; empty: none
+    smf::SparseForwardWork sparse_forward; ///< of the factor numbered sparse_forward_of
+    std::uint64_t        sparse_forward_of = 0;
     std::vector<double>  rhs_pack;      ///< scratch when ldx > n
     smf::Control         last_ctrl;
     int                  n = 0;
@@ -705,6 +708,8 @@ static int ipm_analyse(smf_ipm_session_t        session,
         if (user_order) session->user_perm.assign(perm, perm + n);
         else session->user_perm.clear();
         apply_user_order(session, smf_ctrl);
+        session->sparse_forward.reset();  // a new session numbers its factors from 1 again
+        session->sparse_forward_of = 0;
         const bool cacheable = !user_order && ipm_cache().enabled() && values == nullptr && n > 0 && col_ptr && row_idx &&
                                col_ptr[0] == 0 && col_ptr[n] >= 0;
         std::string options;
@@ -778,6 +783,8 @@ static int ipm_analyse(smf_ipm_session_t        session,
                 info->maxsupernode    = si.max_supernode_size;
                 info->ordering_used   = si.ordering_used;
                 info->analyse_seconds = si.analyse_seconds;
+                info->predicted_factor = static_cast<double>(si.predicted_factor_entries);
+                info->predicted_flops  = si.predicted_flops;
             }
         }
         return SMF_OK;
@@ -888,7 +895,7 @@ int smf_ipm_factor(smf_ipm_session_t        session,
 
         // Stale-scale retry: if a reused caller scale causes singularity,
         // recompute a fresh matching scale once and return it in scale[].
-        if (reuse_scaling && status == smf::IpmFactorStatus::Singular) {
+        if (reuse_scaling && !(ctrl && ctrl->keep_scale != 0) && status == smf::IpmFactorStatus::Singular) {
             smf::Control fresh = smf_ctrl;
             fresh.scaling = smf::ScalingMethod::Matching;
             smf::Control ffc = fresh;
@@ -972,6 +979,8 @@ int smf_ipm_factor(smf_ipm_session_t        session,
             info->static_pivots   = si.static_pivots;
             info->num_factor      = static_cast<int64_t>(si.actual_factor_entries);
             info->num_flops       = static_cast<int64_t>(si.actual_flops);
+            info->predicted_factor = static_cast<double>(si.predicted_factor_entries);
+            info->predicted_flops  = si.predicted_flops;
             info->analyse_seconds = analyse_s;
             info->factor_seconds  = factor_s;
         }
@@ -1000,10 +1009,21 @@ int smf_ipm_solve(smf_ipm_session_t        session,
     case SMF_SOLVE_FORWARD:  sjob = smf::SolveJob::Forward;  break;
     case SMF_SOLVE_DIAGONAL: sjob = smf::SolveJob::DiagOnly; break;
     case SMF_SOLVE_BACKWARD: sjob = smf::SolveJob::Backward; break;
+    case SMF_SOLVE_HALF_FORWARD:  sjob = smf::SolveJob::Forward;  break;
+    case SMF_SOLVE_HALF_BACKWARD: sjob = smf::SolveJob::Backward; break;
     default: return SMF_ERR_INVALID_ARG;
     }
+    const bool half = job == SMF_SOLVE_HALF_FORWARD || job == SMF_SOLVE_HALF_BACKWARD;
 
     try {
+        if (half) {
+            if (!session->session->factor_accessible()) return SMF_ERR_INVALID_ARG;
+            // Checked before anything is solved: rhs stays as it is.
+            if (!smf::solve_half_diag(session->session->factor_keep(), nullptr, session->n, 0, false)) {
+                reset_ipm_info(info, SMF_ERR_WRONG_INERTIA);
+                return SMF_ERR_WRONG_INERTIA;
+            }
+        }
         smf::Control solve_ctrl = session->last_ctrl;
         bool restore_ctrl = false;
         if (ctrl) {
@@ -1030,8 +1050,16 @@ int smf_ipm_solve(smf_ipm_session_t        session,
         const auto t0 = std::chrono::steady_clock::now();
         int rc = 0;
         const int n = session->n;
+        const auto run = [&](double* x) {
+            if (job == SMF_SOLVE_HALF_BACKWARD)
+                smf::solve_half_diag(session->session->factor_keep(), x, n, nrhs, true);
+            const int r = session->session->solve(x, n, nrhs, sjob);
+            if (r == 0 && job == SMF_SOLVE_HALF_FORWARD)
+                smf::solve_half_diag(session->session->factor_keep(), x, n, nrhs, false);
+            return r;
+        };
         if (ldx == n || nrhs == 1) {
-            rc = session->session->solve(rhs, n, nrhs, sjob);
+            rc = run(rhs);
         } else {
             session->rhs_pack.resize(static_cast<std::size_t>(n) * static_cast<std::size_t>(nrhs));
             for (int r = 0; r < nrhs; ++r) {
@@ -1039,7 +1067,7 @@ int smf_ipm_solve(smf_ipm_session_t        session,
                           rhs + static_cast<std::size_t>(r) * static_cast<std::size_t>(ldx) + n,
                           session->rhs_pack.data() + static_cast<std::size_t>(r) * static_cast<std::size_t>(n));
             }
-            rc = session->session->solve(session->rhs_pack.data(), n, nrhs, sjob);
+            rc = run(session->rhs_pack.data());
             if (rc == 0) {
                 for (int r = 0; r < nrhs; ++r) {
                     std::copy(session->rhs_pack.data() + static_cast<std::size_t>(r) * static_cast<std::size_t>(n),
@@ -1062,6 +1090,86 @@ int smf_ipm_solve(smf_ipm_session_t        session,
         return SMF_OK;
     } catch (...) {
         reset_ipm_info(info, SMF_ERR_INTERNAL);
+        return SMF_ERR_INTERNAL;
+    }
+}
+
+int smf_ipm_get_pivots(smf_ipm_session_t session, int* order, int* slot, int* kind, double* d) {
+    if (!session || !session->factored || !session->session->factor_accessible()) return SMF_ERR_INVALID_ARG;
+    try {
+        const std::size_t n = static_cast<std::size_t>(session->n);
+        const auto ints = [n](int* p) { return std::span<smf::Int>(p, p ? n : 0); };
+        smf::get_pivots(session->session->factor_keep(), ints(order), ints(slot), ints(kind),
+                        std::span<double>(d, d ? 2 * n : 0));
+        return SMF_OK;
+    } catch (...) {
+        return SMF_ERR_INTERNAL;
+    }
+}
+
+int smf_ipm_set_d(smf_ipm_session_t session, const double* d) {
+    if (!session || !session->factored || !d) return SMF_ERR_INVALID_ARG;
+    try {
+        return session->session->set_factor_pivots({d, 2 * static_cast<std::size_t>(session->n)}) ? SMF_OK
+                                                                                                  : SMF_ERR_INVALID_ARG;
+    } catch (...) {
+        return SMF_ERR_INTERNAL;
+    }
+}
+
+int smf_ipm_solve_forward_sparse(smf_ipm_session_t session,
+                                 int               nb,
+                                 const int*        b_row,
+                                 const double*     b_val,
+                                 int*              nx,
+                                 int*              x_slot,
+                                 double*           x_val) {
+    if (!session || !session->factored || nb < 0 || (nb > 0 && (!b_row || !b_val)) || !nx || !x_slot || !x_val)
+        return SMF_ERR_INVALID_ARG;
+    if (std::any_of(b_row, b_row + nb, [&](int i) { return i < 0 || i >= session->n; })) return SMF_ERR_INVALID_ARG;
+    try {
+        smf::IpmSession& s = *session->session;
+        if (session->sparse_forward_of != s.factor_generation()) {
+            if (!s.factor_accessible()) return SMF_ERR_INVALID_ARG;
+            session->sparse_forward.reset();
+            session->sparse_forward_of = s.factor_generation();
+        }
+        const std::size_t n = static_cast<std::size_t>(session->n), m = static_cast<std::size_t>(nb);
+        *nx = smf::solve_forward_sparse(s.factor_keep(), session->sparse_forward, {b_row, m}, {b_val, m}, {x_slot, n},
+                                        {x_val, n});
+        return SMF_OK;
+    } catch (...) {
+        session->sparse_forward.reset();
+        return SMF_ERR_INTERNAL;
+    }
+}
+
+int smf_ipm_solve_fredholm(smf_ipm_session_t session, double* x, double tol, int* consistent) {
+    if (!session || !session->factored || !x || !consistent || !(tol >= 0.0) || !(tol < 1.0))
+        return SMF_ERR_INVALID_ARG;
+    try {
+        smf::IpmSession& s = *session->session;
+        if (!s.factor_accessible() || s.factor_keep().is_posdef) return SMF_ERR_INVALID_ARG;
+        const int n = session->n;
+        const smf::BlasThreadGuard blas(session->last_ctrl.num_threads);
+        // With L y = P^T S b, L^T P^T S^{-1} x = z and z nonzero only at zero
+        // pivots: A x = S^{-1} P L D z = 0, and b^T x = y^T z.
+        std::vector<double> y(x, x + n), z(static_cast<std::size_t>(n), 0.0);
+        if (s.solve(y.data(), n, 1, smf::SolveJob::Forward) != 0) return SMF_ERR_INTERNAL;
+        double largest = 0.0, at_zero = 0.0;
+        for (const double v : y) largest = std::max(largest, std::abs(v));
+        for (const smf::DiagSolveEntry& e : s.factor_keep().diag())
+            if (e.tag == 1 && e.d00 == 0.0) {
+                const std::size_t i = static_cast<std::size_t>(e.row0);
+                z[i] = y[i];
+                at_zero = std::max(at_zero, std::abs(y[i]));
+            }
+        const bool solvable = at_zero <= (tol > 0.0 ? tol : 1e-10) * largest;
+        if (!solvable) std::copy(z.begin(), z.end(), x);
+        if (s.solve(x, n, 1, solvable ? smf::SolveJob::Full : smf::SolveJob::Backward) != 0) return SMF_ERR_INTERNAL;
+        *consistent = solvable ? 1 : 0;
+        return SMF_OK;
+    } catch (...) {
         return SMF_ERR_INTERNAL;
     }
 }

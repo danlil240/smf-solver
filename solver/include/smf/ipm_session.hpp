@@ -424,6 +424,12 @@ class IpmSession {
   bool row_is_constraint(Int i) const;
 
   const FactorKeep& factor_keep() const { return fk_; }
+  /// Whether factor_access.hpp's functions can read factor_keep(): a complete
+  /// factor of the last values, not slack-reduced.
+  bool factor_accessible() const;
+  /// set_pivots() on the last factor. Until the next factor(), solves use the
+  /// new D and are not refined (the factor is no longer that of the values).
+  bool set_factor_pivots(std::span<const double> d);
   /// The current analysis; null before it has run or after it failed.
   const AnalysisKeep* analysis_keep() const { return ak_.get(); }
   /// Feature 2: the analysis kept while an adopted one is on probation, or
@@ -577,6 +583,7 @@ class IpmSession {
   bool user_scale_once_ = false;
   bool user_scale_amplifies_ = false;    // set_user_scale's `amplifies`, for the next factor
   bool solvable_ = false;        // last factor Ok or Singular
+  bool pivots_replaced_ = false; // set_factor_pivots() since the last factor()
   bool aborted_ = false;         // last factor WrongInertia: complete it before solving
   bool pending_accept_ = false;  // last factor usable and not yet solved with
   bool last_spd_ok_ = false;     // last factor a successful SPD one
