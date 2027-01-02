@@ -1,6 +1,7 @@
 // The interleaved full solve (solve_interleaved.cpp) and the precomputed
 // D^-1 (FactorKeep::dinv) against the per-column partial jobs (Forward then
 // DiagBack), which still run the original front kernels.
+#include "smf/determinism.hpp"
 #include "smf/factor_posdef.hpp"
 #include "smf/solve_diag.hpp"
 #include "smf/solve_interleaved.hpp"
@@ -360,7 +361,8 @@ TEST(SolveInterleaved, ManyRightHandSidesAreSplitOverThreads) {
     SolveWorkspace ws;
     std::vector<double> x = b;
     ASSERT_EQ(s.solve(F.fk, F.ctrl, info, x.data(), n, kRhs, ws), 0);
-    EXPECT_EQ(ws.column_ws.size(), 3u);  // blocks of 16 columns
+    // Blocks of 16 columns; every solve of an SMF_DETERMINISTIC build is unsplit.
+    EXPECT_EQ(ws.column_ws.size(), deterministic_mode(F.ctrl) ? 0u : 3u);
     for (int run = 0; run < 5; ++run) {
       std::vector<double> y = b;
       ASSERT_EQ(s.solve(F.fk, F.ctrl, info, y.data(), n, kRhs, ws), 0);

@@ -4,6 +4,7 @@
 // L as multifrontal_serial stores it).
 
 #include "smf/blas_thread_guard.hpp"
+#include "smf/determinism.hpp"
 #include "smf/ipm_session.hpp"
 #include "smf/ldlt_kernel.hpp"
 #include "smf/solver.hpp"
@@ -322,6 +323,10 @@ struct E2E {
     int pos = 0, neg = 0, zero = 0;
 };
 
+// Whether PosdefFrontKernel::Lapack has an effect: deterministic mode keeps
+// every front on the Ldlt kernel (Control::posdef_front_kernel).
+bool lapack_kernel_used() { return !deterministic_mode(Control{}); }
+
 E2E run_e2e(const CscLower &A, MatrixType type, PosdefFrontKernel kernel, int threads,
             int lapack_min_front = 0) {
     Control ctrl;
@@ -377,7 +382,8 @@ TEST(PosdefFrontKernel, SolveAccuracyAndFactorMatch) {
             ASSERT_EQ(ld.status, FactorStatus::Success);
             ASSERT_EQ(lp.status, FactorStatus::Success);
             EXPECT_EQ(ld.lapack_fronts, 0);
-            EXPECT_GT(lp.lapack_fronts, 0) << "max front " << lp.max_front;
+            EXPECT_EQ(lp.lapack_fronts > 0, lapack_kernel_used()) << "max front " << lp.max_front;
+            if (!lapack_kernel_used()) EXPECT_TRUE(lp.x == ld.x);
             EXPECT_LT(ld.resid, 1e-14);
             EXPECT_LT(lp.resid, 1e-14);
             std::printf("[SolveAccuracy] %s %dT: %d lapack fronts, max front %d, resid ldlt %.2e "
@@ -422,7 +428,7 @@ TEST(PosdefFrontKernel, IpmSessionInertia) {
         EXPECT_EQ(in.positive, static_cast<int>(A.n));
         EXPECT_EQ(in.negative, 0);
         EXPECT_EQ(in.zero, 0);
-        if (k == PosdefFrontKernel::Lapack) EXPECT_GT(s.info().posdef_lapack_fronts, 0);
+        if (k == PosdefFrontKernel::Lapack) EXPECT_EQ(s.info().posdef_lapack_fronts > 0, lapack_kernel_used());
     }
 }
 
@@ -444,7 +450,7 @@ TEST(PosdefFrontKernel, NotPositiveDefiniteAndIndefiniteFallback) {
         EXPECT_EQ(lp.status, FactorStatus::NotPositiveDefinite);
         EXPECT_EQ(ld.info_status, ErrorCode::NotPositiveDefinite);
         EXPECT_EQ(lp.info_status, ld.info_status);
-        if (threads == 1) EXPECT_GT(lp.lapack_fronts, 0) << "no Lapack-path front ran";
+        if (threads == 1) EXPECT_EQ(lp.lapack_fronts > 0, lapack_kernel_used()) << lp.lapack_fronts << " Lapack-path fronts ran";
 
         // Fallback: the indefinite path, untouched by the SPD knob.
         const E2E il = run_e2e(A, MatrixType::RealSymmetricIndefinite, PosdefFrontKernel::Ldlt,
@@ -514,7 +520,7 @@ TEST(PosdefFrontKernel, LapackMinFrontThreshold) {
             EXPECT_EQ(bf.info_status, ErrorCode::NotPositiveDefinite);
         }
         // Every front of the 1-thread run on the Lapack kernel at threshold 1.
-        if (threads == 1) EXPECT_GT(prev, 0);
+        if (threads == 1) EXPECT_EQ(prev > 0, lapack_kernel_used());
     }
 }
 

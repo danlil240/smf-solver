@@ -260,6 +260,36 @@ jobs:
           OPENBLAS_CORETYPE: Haswell
         run: ctest --test-dir build --output-on-failure --timeout 180 -j 4
 
+  # Deterministic mode in every call, where the other jobs' tests ask for it one by one.
+  linux-deterministic:
+    name: Linux (GCC, OpenBLAS, SMF_DETERMINISTIC)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build libopenblas-dev libsuitesparse-dev
+
+      - name: Configure & build
+        run: |
+          cmake -S solver -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSMF_DETERMINISTIC=ON \
+            -DSMF_USE_MKL=OFF \
+            -DSMF_MARCH=x86-64-v3 \
+            -DSMF_BUILD_C_API=ON \
+            -DSMF_BUILD_MA97_PLUGIN=ON \
+            -DSMF_BUILD_TESTS=ON \
+            -DSMF_BUILD_BATCH=ON \
+            -DSMF_BUILD_BENCHMARKS=OFF
+          cmake --build build -j
+
+      - name: Run C++ test suite
+        run: ctest --test-dir build --output-on-failure --timeout 180 -j 4
+
   # The build of the conda-forge and Julia packages: for every x86-64 processor, with the AVX2 kernels chosen at run time.
   linux-baseline:
     name: Linux (GCC, x86-64 baseline, kernels chosen at run time)

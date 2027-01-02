@@ -11,6 +11,7 @@
 #include "kkt_test_matrices.hpp"
 #include "smf/control.hpp"
 #include "smf/csc_matrix.hpp"
+#include "smf/determinism.hpp"
 #include "smf/info.hpp"
 #include "smf/solve_pool.hpp"
 #include "smf/solver.hpp"
@@ -219,7 +220,8 @@ void sweep_solve(const CscLower &A, const Control &c, int nrhs) {
         g_armed.store(false);
         total = g_count.load();
         ASSERT_EQ(rc, 0);
-        ASSERT_EQ(sws.pool != nullptr, c.num_threads > 1) << "premise: solved on the pool";
+        // Deterministic mode solves on one thread, whatever num_threads.
+        ASSERT_EQ(sws.pool != nullptr, c.num_threads > 1 && !deterministic_mode(c)) << "premise: solved on the pool";
     }
 
     int failures = 0;
@@ -429,6 +431,7 @@ static void sweep_threaded_solve(bool kernels) {
 }
 
 TEST(OutOfMemory, ThreadedSolve) {
+    if (deterministic_mode(Control{})) GTEST_SKIP() << "an SMF_DETERMINISTIC build solves on one thread";
     for (const bool kernels : {true, false}) {
         SCOPED_TRACE(kernels ? "solve kernels" : "without the solve kernels");
         sweep_threaded_solve(kernels);
@@ -437,6 +440,7 @@ TEST(OutOfMemory, ThreadedSolve) {
 
 // The same solve on a processor without AVX2.
 TEST(OutOfMemory, ThreadedSolveBaselineKernels) {
+    if (deterministic_mode(Control{})) GTEST_SKIP() << "an SMF_DETERMINISTIC build solves on one thread";
     if (!use_kernel_isa("baseline")) GTEST_SKIP() << "a build that has AVX2 anyway";
     sweep_threaded_solve(true);
     use_kernel_isa("");
