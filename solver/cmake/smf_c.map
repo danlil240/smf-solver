@@ -15,6 +15,7 @@ SMF_1.0 {
     smf_ipm_default_control;
     smf_ipm_create;
     smf_ipm_analyse;
+    smf_ipm_analyse_user_order;
     smf_ipm_factor;
     smf_ipm_solve;
     smf_ipm_free;
