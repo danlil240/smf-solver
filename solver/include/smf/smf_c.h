@@ -85,7 +85,8 @@ typedef struct smf_ipm_session_s* smf_ipm_session_t;
 #define SMF_ERR_SINGULAR         2   /**< Singular matrix; smf_factor: also not positive definite,
                                           smf_ipm_factor: the factor is usable (see there) */
 #define SMF_ERR_INTERNAL         3   /**< Unexpected internal error                        */
-#define SMF_ERR_WRONG_INERTIA    4   /**< Factor aborted early after exceeding target negs */
+#define SMF_ERR_WRONG_INERTIA    4   /**< Factor aborted early after exceeding target negs;
+                                          SMF_SOLVE_HALF_*: D is not positive definite     */
 #define SMF_ERR_INEXACT_INERTIA  5   /**< Static pivot perturbed inertia; regularize       */
 
 /* -------------------------------------------------------------------------
@@ -105,6 +106,10 @@ typedef struct smf_ipm_session_s* smf_ipm_session_t;
 #define SMF_SOLVE_BACKWARD 3   /**< Backward sweep only  ((PL)^T S^{-1}X=B) */
 #define SMF_SOLVE_FULL_UNCHECKED 4   /**< smf_solve() only: SMF_SOLVE_FULL without the
                                           accuracy check and without refinement */
+/* smf_ipm_solve() only, for a positive definite D = M M^T (M lower triangular
+ * within each pivot block, D^(1/2) for 1x1 pivots): */
+#define SMF_SOLVE_HALF_FORWARD  5   /**< P L M X = S B: forward, then M^{-1}        */
+#define SMF_SOLVE_HALF_BACKWARD 6   /**< (P L M)^T S^{-1} X = B: M^{-T}, then backward */
 
 /* -------------------------------------------------------------------------
  * Pivoting policy  (passed to smf_set_pivoting / smf_ipm_control_t)
@@ -252,7 +257,10 @@ typedef struct {
     double u;                    /**< Pivot threshold in [0, 0.5] (default: 1e-8)   */
     double small;                /**< Zero-pivot threshold (default: 1e-20)         */
     double multiplier;           /**< Factor memory multiplier (default: 1.2)       */
-    int    reserved_i[8];        /**< Reserved for future ABI-compatible fields     */
+    int    keep_scale;           /**< 1 = a caller's scale[] stays as given also when the
+                                      matrix is singular with it (default: 0, see
+                                      smf_ipm_factor)                               */
+    int    reserved_i[7];        /**< Reserved for future ABI-compatible fields     */
     /**
      * Relative zero-pivot tolerance in [0, 1); 0 (default) = off, `small` alone
      * decides. `small` is absolute, so in a singular matrix a pivot that is only
@@ -295,7 +303,11 @@ typedef struct {
     double  factor_seconds;  /**< Wall time of numeric factorization (seconds)     */
     double  solve_seconds;   /**< Wall time of triangular solve (seconds)          */
     int     reserved_i[8];
-    double  reserved_d[8];
+    /** The analysis' predictions, before any delayed pivot, in the fronts the
+     *  factorization uses; 0 while the analysis is deferred. */
+    double  predicted_factor; /**< Predicted factor entries                        */
+    double  predicted_flops;  /**< Predicted factorization flops                   */
+    double  reserved_d[6];
 } smf_ipm_info_t;
 
 /** Fill ctrl with defaults suitable for interior-point KKT systems. */
@@ -361,6 +373,14 @@ SMF_C_API int smf_ipm_analyse_user_order(smf_ipm_session_t        session,
  * @param scale    Optional length-n scaling vector for caller-managed dynamic
  *                 scaling (e.g. IPOPT reuse strategies). Pass NULL when using
  *                 SMF_SCALE_AUTO or unscaled factorizations.
+ *                 With SMF_SCALE_NONE it is an input: S A S is factorized,
+ *                 S = diag(scale), positive and finite, and solves apply S
+ *                 themselves (all ones: no scaling). When the matrix is
+ *                 singular with it, it is taken for outdated: the matrix is
+ *                 factorized again with a matching scaling, which replaces
+ *                 scale[]. ctrl->keep_scale = 1 turns that off.
+ *                 With SMF_SCALE_MATCHING or SMF_SCALE_EQUILIBRATION it is an
+ *                 output: the scaling used.
  * @return SMF_OK, SMF_ERR_SINGULAR, SMF_ERR_INEXACT_INERTIA,
  *         SMF_ERR_WRONG_INERTIA, SMF_ERR_INVALID_ARG, or SMF_ERR_INTERNAL.
  *         SMF_ERR_SINGULAR: a factor with zero pivots (info->num_zero > 0);
@@ -381,8 +401,13 @@ SMF_C_API int smf_ipm_factor(smf_ipm_session_t        session,
  * Solve A X = B in-place using the session's latest factorization.
  *
  * @param session  Session handle with a completed factorization.
- * @param job      SMF_SOLVE_FULL, SMF_SOLVE_FORWARD, SMF_SOLVE_DIAGONAL, or
- *                 SMF_SOLVE_BACKWARD.
+ * The factorization is P^T S A S P = L D L^T. FORWARD, DIAGONAL and BACKWARD
+ * one after the other make a FULL solve. The vectors between them are in the
+ * analysis' elimination order, not in the rows' (smf_ipm_get_pivots: slot).
+ *
+ * @param job      SMF_SOLVE_FULL, SMF_SOLVE_FORWARD, SMF_SOLVE_DIAGONAL,
+ *                 SMF_SOLVE_BACKWARD, SMF_SOLVE_HALF_FORWARD or
+ *                 SMF_SOLVE_HALF_BACKWARD.
  * @param nrhs     Number of right-hand sides (>= 1).
  * @param rhs      Column-major array of leading dimension ldx (at least n).
  * @param ldx      Leading dimension of rhs (>= n).
@@ -396,6 +421,77 @@ SMF_C_API int smf_ipm_solve(smf_ipm_session_t        session,
                             int                      ldx,
                             const smf_ipm_control_t* ctrl,
                             smf_ipm_info_t*          info);
+
+/* The four calls below work on the session's latest factorization. Without one
+ * that can be solved with, or after slack elimination
+ * (ctrl->slack_elimination), they give SMF_ERR_INVALID_ARG. */
+
+/**
+ * The pivots in the order they were eliminated, delays included, and D of
+ * P^T S A S P = L D L^T (S the scaling used). Each array may be NULL.
+ *
+ * @param order  Length n: order[k] is the 0-based row of A eliminated k-th.
+ * @param slot   Length n: where pivot k is in the vectors between partial solves
+ *               (smf_ipm_solve) and in smf_ipm_solve_forward_sparse's x_slot.
+ * @param kind   Length n: 1 for a 1x1 pivot, 2 and -2 for the first and second
+ *               row of a 2x2 pivot, which are next to each other.
+ * @param d      Length 2n: d[2k] = D(k,k) (0 for a zero pivot) and
+ *               d[2k+1] = D(k+1,k), nonzero only where kind[k] = 2. D itself, not
+ *               its inverse. SMF_POSDEF: the factor is L L^T, D = I.
+ */
+SMF_C_API int smf_ipm_get_pivots(smf_ipm_session_t session,
+                                 int*              order,
+                                 int*              slot,
+                                 int*              kind,
+                                 double*           d);
+
+/**
+ * Replace D, in smf_ipm_get_pivots' layout: later solves, until the next
+ * smf_ipm_factor(), use L D_new L^T, without refinement. The pivot blocks stay as
+ * they are. SMF_ERR_INVALID_ARG, and nothing changed, for a value that is not
+ * finite, one off the diagonal outside a 2x2 pivot, a singular 2x2 block, or
+ * an SMF_POSDEF factor. A zero 1x1 pivot is allowed: solves give 0 there.
+ */
+SMF_C_API int smf_ipm_set_d(smf_ipm_session_t session, const double* d);
+
+/**
+ * SMF_SOLVE_FORWARD for a sparse right-hand side, in time proportional to the
+ * part of the factor it reaches (after a first call per factorization that
+ * also takes O(n) and one pass over the pivots).
+ *
+ * @param nb     Nonzeros of b (>= 0).
+ * @param b_row  Length nb: their 0-based rows, in any order; duplicates are summed.
+ * @param b_val  Length nb: their values.
+ * @param nx     Output: nonzeros of the result.
+ * @param x_slot Room for n: their positions in the dense call's result.
+ * @param x_val  Room for n: their values.
+ */
+SMF_C_API int smf_ipm_solve_forward_sparse(smf_ipm_session_t session,
+                                           int               nb,
+                                           const int*        b_row,
+                                           const double*     b_val,
+                                           int*              nx,
+                                           int*              x_slot,
+                                           double*           x_val);
+
+/**
+ * Solve A x = b, or show that it has no solution (the Fredholm alternative).
+ *
+ * *consistent = 1: x solves A x = b. *consistent = 0: A x = 0 and b^T x > 0, so no
+ * solution exists. It is decided by the forward solve's entries at the zero
+ * pivots, which vanish when b is in the range of A: consistent when none is above
+ * tol times the largest entry. tol = 0 takes 1e-10; a small pivot threshold
+ * (ctrl->u) or a badly scaled matrix may need more. Zero pivots must have been
+ * recognised as such: see zero_pivot_tol in smf_ipm_control_t. SMF_INDEF
+ * factors only. SMF_ERR_INVALID_ARG, x unchanged, when b has a NaN or an infinity
+ * or its forward solve overflows.
+ *
+ * @param x  Length n: b on input, the result on output.
+ */
+SMF_C_API int smf_ipm_solve_fredholm(smf_ipm_session_t session,
+                                     double*           x,
+                                     double            tol,
+                                     int*              consistent);
 
 /** Free an IPM session handle and set *session = NULL. */
 SMF_C_API void smf_ipm_free(smf_ipm_session_t* session);
