@@ -11,7 +11,8 @@
 //
 //   - ordering: AutoParallel's METIS candidate is parallel nested dissection
 //     for every thread count (its permutation does not depend on the thread
-//     count), not serial METIS at 1 thread;
+//     count), not serial METIS at 1 thread, and the trial of it for the
+//     threads' sake (Control::auto_threads) is off;
 //   - factor: each front is assembled from its children in the fixed
 //     assembly-tree order (never completion order), every BLAS call runs on
 //     one thread, and the plain threshold fronts of >= 512 rows are factored

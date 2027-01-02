@@ -5,7 +5,19 @@ static library, `smf_metis` (`CMakeLists.txt` here; upstream's CMake is not used
 `-DSMF_VENDORED_METIS=OFF` links an external METIS through `find_package(METIS)`
 instead, whose calls smf then serialises with a process-wide mutex.
 
-## Why vendored
+It also builds AMD from these sources, as `smf_amd` (`amd/CMakeLists.txt`),
+when it finds no SuiteSparse AMD on the system or is told not to use it
+(`SMF_USE_SUITESPARSE_AMD=OFF`). `-DSMF_VENDORED_AMD=OFF` turns that off.
+
+## Why AMD is vendored
+
+smf's choice of an ordering starts from AMD, and the matching ordering, which
+keeps the 2x2 pivots of a saddle-point matrix together, needs it. A build
+without AMD orders every matrix above 8192 rows with METIS alone. On the KKT
+matrices of some PDE control problems that delays most of the pivots: the
+factorization does twice the work and the solves lose accuracy.
+
+## Why METIS is vendored
 
 The conda-forge `metis` 5.2.1 package on Windows (MSVC) is built with GKlib's
 `__thread` defined to nothing: upstream's CMake thread-local-storage check
@@ -26,8 +38,15 @@ serial orderings are bitwise those of the conda-forge DLL
 |---|---|---|---|---|
 | `metis/` | https://github.com/KarypisLab/METIS | tag `v5.2.1` | https://github.com/KarypisLab/METIS/archive/v5.2.1.tar.gz | `1a4665b2cd07edc2f734e30d7460afb19c1217c2547c2ac7bf6e1848d50aff7a` |
 | `gklib/` | https://github.com/KarypisLab/GKlib | commit `8bd6bad750b2b0d90800c632cf18e8ee93ad72d7` | https://github.com/KarypisLab/GKlib/archive/8bd6bad750b2b0d90800c632cf18e8ee93ad72d7.tar.gz | `e1d59de12336731e6dde8465f05de7b907fae5d72c921cffcde217a89eaab654` |
+| `amd/` | https://github.com/DrTimothyAldenDavis/SuiteSparse | tag `v7.10.1` (AMD 3.3.3) | https://github.com/DrTimothyAldenDavis/SuiteSparse/archive/refs/tags/v7.10.1.tar.gz | `9e2974e22dba26a3cffe269731339ae8e01365cfe921b06be6359902bd05862c` |
 
-These are the versions and tarballs conda-forge's `metis` 5.2.1 recipe builds
+From AMD: the 32-bit sources smf needs (`AMD/Source/amd_{1,2,aat,defaults,order,post_tree,postorder,preprocess,valid}.c`),
+`amd.h`, `amd_internal.h` and the licence (`AMD/Doc/License.txt`, here `LICENSE.txt`),
+all unmodified. `amd/SuiteSparse_config.h` is smf's own short replacement for
+SuiteSparse's header of that name. It also gives AMD's functions names that
+start with `smf_`, so a program can link smf and SuiteSparse's `libamd`.
+
+The METIS and GKlib versions and tarballs are those conda-forge's `metis` 5.2.1 recipe builds
 (its MSVC DLL links GKlib statically). Copied: `metis/include/metis.h`,
 `metis/libmetis/*.{c,h}`, `gklib/*.{c,h}`, `gklib/win32/adapt.{c,h}` and the
 licence files; upstream's programs, tests, graphs, manuals and build files are
@@ -47,11 +66,13 @@ Removed from that copy since, so that nothing under LGPL is built or shipped
 ## Licences
 
 smf itself is MIT. The vendored code is linked statically into smf's
-libraries (`smf_metis`, `libsmf`, `libsmf_ma97`); `install` copies these
+libraries (`smf_metis`, `smf_amd`, `libsmf`, `libsmf_ma97`); `install` copies these
 notices to `share/doc/smf/third_party`.
 
-- **Apache License 2.0** (`LICENSE-Apache-2.0.txt`), all of it except the
-  headers below:
+- **BSD 3-clause** (`amd/LICENSE.txt`): AMD, Copyright 1996-2022, Timothy A.
+  Davis, Patrick R. Amestoy, and Iain S. Duff.
+- **Apache License 2.0** (`LICENSE-Apache-2.0.txt`), all of METIS and GKlib
+  except the headers below:
   - METIS: Copyright 1995-2013, Regents of the University of Minnesota (`metis/LICENSE`).
   - GKlib: Copyright 1995-2018, Regents of the University of Minnesota (`gklib/LICENSE.txt`).
   - `gklib/gk_mksort.h` is smf's own code (patch 4), Apache-2.0 as well.
@@ -68,7 +89,7 @@ notices to `share/doc/smf/third_party`.
 
 Nothing under the LGPL or GPL is left in this directory.
 
-## smf's patches
+## smf's patches to METIS and GKlib
 
 Five, all in `patches/smf-metis.patch`: `git diff -B -D` against the
 unmodified copy, paths from the repository root. Deleted and rewritten files
@@ -125,7 +146,7 @@ did with conda-forge's DLL; `METIS_PartMeshNodal/Dual` (`meshpart.c`, unused
 by smf) call `raise(SIGERR)` directly, which now terminates instead of being
 caught.
 
-## Build flags (`CMakeLists.txt`)
+## Build flags of METIS (`CMakeLists.txt`)
 
 - MSVC: `WIN32 MSC _CRT_SECURE_NO_DEPRECATE __thread=__declspec(thread)`,
   upstream's set with real TLS and without `USE_GKREGEX` (patch 5).

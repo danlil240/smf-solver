@@ -8,7 +8,9 @@
 #include "smf/smf_c.h"
 
 #include "kkt_test_matrices.hpp"
+#include "optional_libraries.hpp"
 #include "smf/control.hpp"
+#include "smf/determinism.hpp"
 #include "smf/info.hpp"
 #include "smf/refinement.hpp"
 #include "smf/solver.hpp"
@@ -1434,6 +1436,448 @@ TEST(CApiTest, IpmSessionReusesTheAnalysisOfAFreedSession) {
     /* Both are cached now; each still solves its own pattern. */
     ipm_solve_twice(4, cp, ri2, v3, v2);
     ipm_solve_twice(4, cp, ri, v2, v3);
+}
+
+namespace {
+
+// Lower triangle (CSC, 0-based) built entry by entry.
+struct LowerCsc {
+    int n = 0;
+    std::vector<int> col_ptr, row_idx;
+    std::vector<double> values;
+    explicit LowerCsc(std::vector<std::vector<std::pair<int, double>>> cols) : n(static_cast<int>(cols.size())), col_ptr(1, 0) {
+        for (auto& c : cols) {
+            std::sort(c.begin(), c.end());
+            for (const auto& [i, v] : c) {
+                row_idx.push_back(i);
+                values.push_back(v);
+            }
+            col_ptr.push_back(static_cast<int>(row_idx.size()));
+        }
+    }
+};
+
+// KKT matrix [D A'; A 0] of a discretized PDE with k x ny states (ny 0: k): A
+// is a 5-point stencil, D is far too small to pivot on.
+LowerCsc pde_kkt(int k, int ny = 0) {
+    if (ny == 0) ny = k;
+    const int m = k * ny;
+    std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(2) * m);
+    const auto at = [k](int x, int y) { return x + k * y; };
+    for (int y = 0; y < ny; ++y)
+        for (int x = 0; x < k; ++x) {
+            const int s = at(x, y);
+            auto& c = cols[static_cast<std::size_t>(s)];
+            c.emplace_back(s, 1e-12);
+            c.emplace_back(m + s, 4.0);
+            if (x > 0) c.emplace_back(m + at(x - 1, y), -1.0);
+            if (x + 1 < k) c.emplace_back(m + at(x + 1, y), -1.0);
+            if (y > 0) c.emplace_back(m + at(x, y - 1), -1.0);
+            if (y + 1 < ny) c.emplace_back(m + at(x, y + 1), -1.0);
+            cols[static_cast<std::size_t>(m + s)].emplace_back(m + s, 0.0);
+        }
+    return LowerCsc(std::move(cols));
+}
+
+}  // namespace
+
+// The matching ordering, which needs AMD, keeps the 2x2 pivots of such a
+// matrix together: METIS alone delays most of them. And a session refactors
+// its pattern many times, so its analysis looks for the cheaper factor.
+TEST(CApiTest, IpmSessionOrdersAPdeKktForManyFactorizations) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_METIS();
+    const LowerCsc a = pde_kkt(300);
+    const auto factor_flops = [&](int refactors) {
+        smf::CscLower m;
+        m.n = a.n;
+        m.col_ptr.assign(a.col_ptr.begin(), a.col_ptr.end());
+        m.row_idx.assign(a.row_idx.begin(), a.row_idx.end());
+        m.values = a.values;
+        smf::Control ctrl;
+        ctrl.matrix_type = smf::MatrixType::RealSymmetricIndefinite;
+        ctrl.pivot_u = 1e-8;
+        ctrl.num_threads = 1;
+        ctrl.expected_refactors = refactors;
+        smf::Info info;
+        smf::Solver solver;
+        const auto ak = solver.analyse(m, ctrl, info);
+        smf::FactorKeep fk;
+        if (!ak || solver.factor(*ak, ctrl, info, fk) != smf::FactorStatus::Success) return 0.0;
+        return static_cast<double>(info.actual_flops);
+    };
+    const double once = factor_flops(1);
+    const double many = factor_flops(25);
+    ASSERT_GT(many, 0.0);
+    ASSERT_LT(many, 0.9 * once) << "the matrix does not tell the two apart";
+
+    smf_ipm_control_t ctrl;
+    smf_ipm_default_control(&ctrl);
+    ctrl.num_threads = 1;
+    smf_ipm_session_t session = nullptr;
+    ASSERT_EQ(smf_ipm_create(&session), SMF_OK);
+    smf_ipm_info_t info;
+    std::memset(&info, 0, sizeof(info));
+    info.struct_size = static_cast<int>(sizeof(info));
+    ASSERT_EQ(smf_ipm_analyse(session, a.n, a.col_ptr.data(), a.row_idx.data(), nullptr, &ctrl, &info), SMF_OK);
+    ASSERT_EQ(smf_ipm_factor(session, SMF_INDEF, a.values.data(), &ctrl, &info, nullptr), SMF_OK);
+    EXPECT_EQ(info.num_neg, a.n / 2);
+    EXPECT_LT(info.num_delay, a.n / 100);
+    EXPECT_LT(static_cast<double>(info.num_flops), 0.9 * once);
+    smf_ipm_free(&session);
+}
+
+namespace {
+
+// KKT matrix [D A'; A 0] of a multi-commodity flow on a k x k grid: a variable
+// per edge and commodity and a slack per edge, a balance per node and
+// commodity, a shared capacity per edge.
+LowerCsc flow_kkt(int k, int commodities) {
+    std::vector<std::pair<int, int>> edges;
+    for (int y = 0; y < k; ++y)
+        for (int x = 0; x + 1 < k; ++x) edges.emplace_back(x + k * y, x + 1 + k * y);
+    for (int y = 0; y + 1 < k; ++y)
+        for (int x = 0; x < k; ++x) edges.emplace_back(x + k * y, x + k * y + k);
+    const int ne = static_cast<int>(edges.size());
+    const int vars = ne * (commodities + 1);
+    const int balances = commodities * (k * k - 1);  // the first node's is redundant
+    std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(vars + balances + ne));
+    for (int j = 0; j < vars; ++j) {
+        auto& c = cols[static_cast<std::size_t>(j)];
+        const int q = j / ne, e = j % ne;
+        c.emplace_back(j, 1.0 + 0.1 * (j % 7));
+        if (q < commodities) {
+            const auto [from, to] = edges[static_cast<std::size_t>(e)];
+            const int first = vars + q * (k * k - 1) - 1;
+            if (from > 0) c.emplace_back(first + from, 1.0);
+            if (to > 0) c.emplace_back(first + to, -1.0);
+        }
+        c.emplace_back(vars + balances + e, 1.0);
+    }
+    for (int r = vars; r < vars + balances + ne; ++r) cols[static_cast<std::size_t>(r)].emplace_back(r, 0.0);
+    return LowerCsc(std::move(cols));
+}
+
+// The same with one commodity and no capacities, on a k x k x k grid.
+LowerCsc grid_flow_kkt(int k) {
+    std::vector<std::pair<int, int>> edges;
+    const auto at = [k](int x, int y, int z) { return x + k * (y + k * z); };
+    for (int z = 0; z < k; ++z)
+        for (int y = 0; y < k; ++y)
+            for (int x = 0; x < k; ++x) {
+                if (x + 1 < k) edges.emplace_back(at(x, y, z), at(x + 1, y, z));
+                if (y + 1 < k) edges.emplace_back(at(x, y, z), at(x, y + 1, z));
+                if (z + 1 < k) edges.emplace_back(at(x, y, z), at(x, y, z + 1));
+            }
+    const int vars = static_cast<int>(edges.size()), balances = k * k * k - 1;
+    std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(vars + balances));
+    for (int j = 0; j < vars; ++j) {
+        const auto [from, to] = edges[static_cast<std::size_t>(j)];
+        auto& c = cols[static_cast<std::size_t>(j)];
+        c.emplace_back(j, 1.0 + 0.1 * (j % 7));
+        if (from > 0) c.emplace_back(vars + from - 1, 1.0);
+        c.emplace_back(vars + to - 1, -1.0);
+    }
+    for (int r = vars; r < vars + balances; ++r) cols[static_cast<std::size_t>(r)].emplace_back(r, 0.0);
+    return LowerCsc(std::move(cols));
+}
+
+// KKT matrix of an optimal control problem on `steps` intervals: two states
+// and a control per node, two trapezoidal equations per interval. Every
+// variable is a usable pivot.
+LowerCsc trajectory_kkt(int steps) {
+    const int nodes = steps + 1;
+    const double h = 1.0 / steps;
+    std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(3 * nodes + 2 * steps));
+    const auto add = [&cols](int i, int j, double v) { cols[static_cast<std::size_t>(j)].emplace_back(i, v); };
+    for (int j = 0; j < 3 * nodes; ++j) add(j, j, j < 2 * nodes ? 1e-2 : 1e-4);
+    for (int i = 0; i < steps; ++i) {
+        const int angle = 3 * nodes + i, position = angle + steps;
+        for (const int end : {0, 1}) {
+            add(angle, i + end, end ? 1.0 : -1.0);
+            add(angle, 2 * nodes + i + end, -0.5 * h);
+            add(position, nodes + i + end, end ? 1.0 : -1.0);
+            add(position, i + end, -0.5 * h);
+        }
+        add(angle, angle, 0.0);
+        add(position, position, 0.0);
+    }
+    return LowerCsc(std::move(cols));
+}
+
+// The same with 12 states in a row, each coupled to its neighbours, and 4
+// controls per node: larger fronts. free_states: the objective leaves out two
+// states of every node but the first, and half of the diagonal is zero.
+LowerCsc dynamics_kkt(int steps, bool free_states = false) {
+    const int states = 12, width = 16, vars = width * (steps + 1);
+    const double h = 1.0 / steps;
+    std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(vars + states * steps));
+    for (int node = 0; node <= steps; ++node)
+        for (int k = 0; k < width; ++k) {
+            const int j = node * width + k;
+            auto& c = cols[static_cast<std::size_t>(j)];
+            c.emplace_back(j, free_states && node > 0 && k < 2 ? 0.0 : k < states ? 1e-2 : 1e-4);
+            for (const int i : {node - 1, node}) {
+                if (i < 0 || i == steps) continue;
+                const double step = i < node ? 1.0 : -1.0;
+                for (int e = 0; e < states; ++e) {
+                    const int row = vars + i * states + e;
+                    if (k >= states) {
+                        if (e / 3 == k - states) c.emplace_back(row, -0.5 * h);
+                    } else if (std::abs(e - k) <= 1) {
+                        c.emplace_back(row, e == k ? step + h : -0.5 * h);
+                    }
+                }
+            }
+        }
+    for (int r = vars; r < vars + states * steps; ++r) cols[static_cast<std::size_t>(r)].emplace_back(r, 0.0);
+    return LowerCsc(std::move(cols));
+}
+
+// KKT matrix of a heat equation with a boundary control: implicit Euler, nt
+// steps on nx points. The states' diagonal is too small to pivot on.
+LowerCsc heat_kkt(int nx, int nt) {
+    const int m = nx * nt;
+    std::vector<std::vector<std::pair<int, double>>> cols(static_cast<std::size_t>(2 * m + nt));
+    const auto add = [&cols](int i, int j, double v) { cols[static_cast<std::size_t>(j)].emplace_back(i, v); };
+    for (int k = 0; k < nt; ++k) {
+        for (int i = 0; i < nx; ++i) {
+            const int state = k * nx + i, row = m + nt + state;
+            add(state, state, k + 1 == nt ? 1.0 : 1e-10);
+            add(row, state, 3.0);
+            if (i > 0) add(row, state - 1, -1.0);
+            if (i + 1 < nx) add(row, state + 1, -1.0);
+            if (k > 0) add(row, state - nx, -1.0);
+            add(row, row, 0.0);
+        }
+        add(m + k, m + k, 1e-3);
+        add(m + nt + k * nx + nx - 1, m + k, -1.0);
+    }
+    return LowerCsc(std::move(cols));
+}
+
+// The first factorization of a session with the default control.
+smf_ipm_info_t ipm_first_factor(const LowerCsc& a, int ordering, int num_threads = 1) {
+    smf_ipm_control_t ctrl;
+    smf_ipm_default_control(&ctrl);
+    ctrl.num_threads = num_threads;
+    ctrl.ordering = ordering;
+    smf_ipm_info_t info;
+    std::memset(&info, 0, sizeof(info));
+    info.struct_size = static_cast<int>(sizeof(info));
+    smf_ipm_session_t session = nullptr;
+    EXPECT_EQ(smf_ipm_create(&session), SMF_OK);
+    EXPECT_EQ(smf_ipm_analyse(session, a.n, a.col_ptr.data(), a.row_idx.data(), nullptr, &ctrl, &info), SMF_OK);
+    EXPECT_EQ(smf_ipm_factor(session, SMF_INDEF, a.values.data(), &ctrl, &info, nullptr), SMF_OK);
+    smf_ipm_free(&session);
+    return info;
+}
+
+}  // namespace
+
+// Where the variables can be pivots before the balances, METIS alone delays
+// next to nothing, and its factor is cheaper than the matching ordering's.
+TEST(CApiTest, IpmSessionOrdersAFlowKktWithMetis) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_METIS();
+    const LowerCsc a = flow_kkt(24, 12);
+    const smf_ipm_info_t matching = ipm_first_factor(a, SMF_ORDER_MATCHING);
+    const smf_ipm_info_t metis = ipm_first_factor(a, SMF_ORDER_METIS);
+    ASSERT_LT(metis.num_flops, 0.6 * matching.num_flops) << "the matrix does not tell the two apart";
+    const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO);
+    EXPECT_LT(used.num_flops, 1.1 * metis.num_flops);
+    EXPECT_EQ(used.ordering_used, metis.ordering_used);
+    EXPECT_EQ(used.num_neg, metis.num_neg);
+}
+
+// Where AMD puts nearly every variable before the balance it could pivot
+// with, the matching ordering is tried at any size.
+TEST(CApiTest, IpmSessionOrdersASmallPdeKktWithTheMatching) {
+    SMF_NEEDS_AMD();
+    for (const int k : {40, 80}) {
+        const LowerCsc a = pde_kkt(k);
+        const smf_ipm_info_t amd = ipm_first_factor(a, SMF_ORDER_AMD);
+        ASSERT_GT(amd.num_delay, a.n / 2);
+        const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO);
+        EXPECT_LT(used.num_delay, a.n / 100) << "k " << k;
+        EXPECT_LT(used.num_flops, amd.num_flops) << "k " << k;
+        EXPECT_EQ(used.num_neg, a.n / 2) << "k " << k;
+    }
+}
+
+// The same with delays that multiply the predicted flops of AMD's ordering:
+// the matching ordering is the cheaper one at twice these.
+TEST(CApiTest, IpmSessionOrdersAHeatControlKktWithTheMatching) {
+    SMF_NEEDS_AMD();
+    const LowerCsc a = heat_kkt(40, 160);
+    const smf_ipm_info_t amd = ipm_first_factor(a, SMF_ORDER_AMD);
+    const smf_ipm_info_t matching = ipm_first_factor(a, SMF_ORDER_MATCHING);
+    ASSERT_LT(matching.num_flops, 0.6 * amd.num_flops) << "the matrix does not tell the two apart";
+    const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO);
+    EXPECT_LT(used.num_delay, a.n / 100);
+    EXPECT_LT(used.num_flops, 0.6 * amd.num_flops);
+    EXPECT_EQ(used.num_neg, amd.num_neg);
+}
+
+// Where AMD blocks no variable there is no delay to prevent: the matching
+// ordering's extra flops buy nothing.
+TEST(CApiTest, IpmSessionKeepsAmdWhereEveryVariableIsAPivot) {
+    SMF_NEEDS_AMD();
+    const LowerCsc a = trajectory_kkt(4000);
+    const smf_ipm_info_t amd = ipm_first_factor(a, SMF_ORDER_AMD);
+    const smf_ipm_info_t matching = ipm_first_factor(a, SMF_ORDER_MATCHING);
+    ASSERT_GT(matching.num_flops, 1.3 * amd.num_flops) << "the matrix does not tell the two apart";
+    const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO);
+    EXPECT_EQ(used.ordering_used, amd.ordering_used);
+    EXPECT_LE(used.num_flops, amd.num_flops);
+}
+
+// AMD eliminates a trajectory from its ends towards the middle: one path of
+// fronts, which one thread factors alone. At several threads the ordering is a
+// dissection, whose parts are independent; an SMF_DETERMINISTIC build keeps the
+// ordering of one thread.
+TEST(CApiTest, IpmSessionSplitsATrajectoryForItsThreads) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_METIS();
+    const LowerCsc a = dynamics_kkt(3000);
+    const smf_ipm_info_t amd = ipm_first_factor(a, SMF_ORDER_AMD);
+    const smf_ipm_info_t metis = ipm_first_factor(a, SMF_ORDER_METIS);
+    const smf_ipm_info_t serial = ipm_first_factor(a, SMF_ORDER_AUTO);
+    EXPECT_EQ(serial.ordering_used, amd.ordering_used);
+    EXPECT_EQ(serial.num_flops, amd.num_flops);
+    const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO, 8);
+    if (smf::deterministic_mode(smf::Control{})) {
+        EXPECT_EQ(used.ordering_used, serial.ordering_used);
+        EXPECT_EQ(used.num_flops, serial.num_flops);
+    } else {
+        EXPECT_EQ(used.ordering_used, metis.ordering_used);
+    }
+    EXPECT_EQ(used.num_neg, amd.num_neg);
+    EXPECT_LT(used.num_delay, a.n / 100);
+}
+
+// Not where as many columns lack a usable diagonal as have one: the dissection
+// delays too many pivots, and the factors then depend on the threads' timing
+// enough to change an interior point method's steps.
+TEST(CApiTest, IpmSessionKeepsATrajectoryWithFreeStatesWhole) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_METIS();
+    const LowerCsc a = dynamics_kkt(3000, true);
+    const smf_ipm_info_t serial = ipm_first_factor(a, SMF_ORDER_AUTO);
+    const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO, 8);
+    EXPECT_EQ(used.ordering_used, serial.ordering_used);
+    EXPECT_EQ(used.num_flops, serial.num_flops);
+}
+
+// Nor where the fronts are so small that 25 factorizations gain little more
+// than the dissection costs: most runs are not that long.
+TEST(CApiTest, IpmSessionKeepsATrajectoryOfSmallFrontsWhole) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_METIS();
+    const LowerCsc a = trajectory_kkt(20000);
+    const smf_ipm_info_t serial = ipm_first_factor(a, SMF_ORDER_AUTO);
+    const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO, 8);
+    EXPECT_EQ(used.ordering_used, serial.ordering_used);
+    EXPECT_EQ(used.num_flops, serial.num_flops);
+}
+
+// Not where the states have no usable diagonal either: a dissection, without
+// the matching's 2x2 pivots, delays them by the thousand.
+TEST(CApiTest, IpmSessionKeepsTheMatchingOnALongPdeStrip) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_METIS();
+    const LowerCsc a = pde_kkt(10, 4000);
+    const smf_ipm_info_t serial = ipm_first_factor(a, SMF_ORDER_AUTO);
+    const smf_ipm_info_t used = ipm_first_factor(a, SMF_ORDER_AUTO, 8);
+    EXPECT_EQ(used.ordering_used, serial.ordering_used);
+    EXPECT_EQ(used.num_flops, serial.num_flops);
+    EXPECT_LT(used.num_delay, a.n / 100);
+}
+
+// Beyond twice the factorizations the analysis planned for, a session dissects
+// what AMD's cheap columns leave, if its factor shrinks enough.
+TEST(CApiTest, ALongIpmSessionFindsACheaperOrdering) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_THREADSAFE_METIS();
+    const LowerCsc a = grid_flow_kkt(18);
+    smf_ipm_control_t ctrl;
+    smf_ipm_default_control(&ctrl);
+    ctrl.num_threads = 1;
+    smf_ipm_info_t info;
+    std::memset(&info, 0, sizeof(info));
+    info.struct_size = static_cast<int>(sizeof(info));
+    smf_ipm_session_t session = nullptr;
+    ASSERT_EQ(smf_ipm_create(&session), SMF_OK);
+    ASSERT_EQ(smf_ipm_analyse(session, a.n, a.col_ptr.data(), a.row_idx.data(), nullptr, &ctrl, &info), SMF_OK);
+    double first = 0.0;
+    int switched = 0;
+    for (int k = 1; k <= 80; ++k) {
+        ASSERT_EQ(smf_ipm_factor(session, SMF_INDEF, a.values.data(), &ctrl, &info, nullptr), SMF_OK);
+        ASSERT_EQ(info.num_neg, 18 * 18 * 18 - 1);
+        const double flops = static_cast<double>(info.num_flops);
+        if (k == 1) first = flops;
+        if (k <= 50) {
+            ASSERT_EQ(flops, first) << k;
+        }
+        if (switched == 0 && flops != first) switched = k;
+        if (switched > 0) {
+            ASSERT_LT(flops, 0.7 * first) << k;
+        }
+    }
+    EXPECT_GT(switched, 50);
+    std::vector<double> x(static_cast<std::size_t>(a.n), 1.0), r(x);
+    ASSERT_EQ(smf_ipm_solve(session, 0, 1, x.data(), a.n, &ctrl, &info), SMF_OK);
+    for (int j = 0; j < a.n; ++j)
+        for (int q = a.col_ptr[static_cast<std::size_t>(j)]; q < a.col_ptr[static_cast<std::size_t>(j) + 1]; ++q) {
+            const int i = a.row_idx[static_cast<std::size_t>(q)];
+            const double v = a.values[static_cast<std::size_t>(q)];
+            r[static_cast<std::size_t>(i)] -= v * x[static_cast<std::size_t>(j)];
+            if (i != j) r[static_cast<std::size_t>(j)] -= v * x[static_cast<std::size_t>(i)];
+        }
+    for (const double v : r) ASSERT_LT(std::abs(v), 1e-8);
+    smf_ipm_free(&session);
+}
+
+// The same choice in a Solver, and what it depends on: deterministic mode has
+// one ordering at every thread count, and a single factorization does not
+// repay the dissection.
+TEST(CApiTest, ATrajectoryIsSplitOnlyWhereThreadsMayChangeTheOrdering) {
+    SMF_NEEDS_AMD();
+    SMF_NEEDS_METIS();
+    const LowerCsc a = dynamics_kkt(3000);
+    smf::CscLower m;
+    m.n = a.n;
+    m.col_ptr.assign(a.col_ptr.begin(), a.col_ptr.end());
+    m.row_idx.assign(a.row_idx.begin(), a.row_idx.end());
+    m.values = a.values;
+    smf::Control ctrl;
+    ctrl.matrix_type = smf::MatrixType::RealSymmetricIndefinite;
+    ctrl.ordering = smf::OrderingMethod::AutoParallel;
+    ctrl.pivot_u = 1e-8;
+    ctrl.expected_refactors = 25;
+    const auto order = [&] {
+        smf::Info info;
+        smf::Solver solver;
+        const auto ak = solver.analyse(m, ctrl, info);
+        return ak ? std::vector<smf::Int>(ak->perm.begin(), ak->perm.end()) : std::vector<smf::Int>();
+    };
+    ctrl.num_threads = 1;
+    const auto serial = order();
+    ASSERT_EQ(static_cast<int>(serial.size()), a.n);
+    ctrl.num_threads = 8;
+    const auto split = order();
+    EXPECT_EQ(split != serial, !smf::deterministic_mode(ctrl));
+    EXPECT_EQ(order(), split);
+    ctrl.expected_refactors = 1;
+    EXPECT_EQ(order(), serial);
+    ctrl.expected_refactors = 25;
+    ctrl.auto_threads = false;
+    EXPECT_EQ(order(), serial);
+    ctrl.auto_threads = true;
+    ctrl.deterministic = true;
+    const auto deterministic = order();
+    ctrl.num_threads = 1;
+    EXPECT_EQ(order(), deterministic);
 }
 
 /* =========================================================================

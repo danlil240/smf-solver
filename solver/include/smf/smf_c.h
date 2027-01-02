@@ -318,7 +318,9 @@ SMF_C_API int smf_ipm_create(smf_ipm_session_t* out);
 
 /**
  * Store a 0-based lower-triangular CSC sparsity pattern (equivalently 0-based
- * upper-triangular CSR) and run symbolic analysis.
+ * upper-triangular CSR) and run symbolic analysis. The analysis expects the
+ * pattern to be factored many times, as in an interior-point method: it may
+ * take longer to find an ordering with a cheaper factor.
  *
  * If values == NULL, symbolic analysis is deferred to the first
  * smf_ipm_factor() call so saddle-point matching sees real numerical values.

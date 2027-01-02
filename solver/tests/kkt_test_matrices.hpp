@@ -14,6 +14,43 @@
 
 namespace smf {
 
+// KKT of a flow of several commodities on a k x k grid with joint capacities
+// and their slacks: every variable is a usable pivot, no balance or capacity is.
+inline CscLower multicommodity_kkt(Int k, Int commodities) {
+    std::vector<std::pair<Int, Int>> edges;
+    for (Int y = 0; y < k; ++y)
+        for (Int x = 0; x < k; ++x) {
+            if (x + 1 < k) edges.emplace_back(x + k * y, x + 1 + k * y);
+            if (y + 1 < k) edges.emplace_back(x + k * y, x + k * y + k);
+        }
+    const Int ne = static_cast<Int>(edges.size());
+    const Int vars = ne * (commodities + 1), balances = commodities * (k * k - 1);
+    CscLower A;
+    A.n = vars + balances + ne;
+    A.col_ptr.assign(1, 0);
+    for (Int j = 0; j < A.n; ++j) {
+        A.row_idx.push_back(j);
+        A.values.push_back(j < vars ? 1.0 + 0.1 * (j % 7) : 0.0);
+        const Int q = j / ne, e = j % ne;
+        if (q < commodities) {
+            const auto [from, to] = edges[static_cast<std::size_t>(e)];
+            const Int first = vars + q * (k * k - 1) - 1;
+            if (from > 0) {
+                A.row_idx.push_back(first + from);
+                A.values.push_back(1.0);
+            }
+            A.row_idx.push_back(first + to);
+            A.values.push_back(-1.0);
+        }
+        if (j < vars) {
+            A.row_idx.push_back(vars + balances + e);
+            A.values.push_back(1.0);
+        }
+        A.col_ptr.push_back(static_cast<Int>(A.row_idx.size()));
+    }
+    return A;
+}
+
 // OPF-like saddle-point KKT: n_x primal variables (5% with tiny curvature),
 // m constraints with zero diagonal and 2-4 random Jacobian entries each.
 inline CscLower opf_like_kkt(int n_x, int m, unsigned seed) {
